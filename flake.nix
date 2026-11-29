@@ -248,6 +248,8 @@
               pkgs.libxcursor
               pkgs.libxi
               pkgs.libxrandr
+              # libstdc++, for the reason `nix/software-gl.nix` gives.
+              pkgs.stdenv.cc.cc.lib
             ];
             # Make headless Vulkan available alongside the host's GPU drivers.
             VK_ADD_DRIVER_FILES = lib.optionalString pkgs.stdenv.hostPlatform.isLinux softwareVulkanIcd;
