@@ -40,6 +40,36 @@ fn counts(ctx: &mut SceneCtx<'_>, ui: &mut egui::Ui) {
     let mut typed = ui.data_mut(|data| data.get_temp_mut_or_default::<String>(name).clone());
     ui.text_edit_singleline(&mut typed);
     ui.data_mut(|data| data.insert_temp(name, typed));
+    if ctx.toggle("locked", false).get() {
+        ui.add_enabled(false, egui::Button::new("Locked"));
+    }
+    if ctx.toggle("hover", false).get() {
+        ui.label(if ui.rect_contains_pointer(count.rect) {
+            "pointer over Count"
+        } else {
+            "pointer elsewhere"
+        });
+    }
+    if ctx.toggle("window", false).get() {
+        egui::Window::new("Side")
+            .fixed_pos(ui.max_rect().right_top() + egui::vec2(-120.0, 0.0))
+            .show(ui.ctx(), |ui| {
+                _ = ui.button("Win");
+            });
+    }
+    if ctx.toggle("far", false).get() {
+        let far = ui.make_persistent_id("far");
+        let mut text = ui.data_mut(|data| data.get_temp_mut_or_default::<String>(far).clone());
+        ui.label(format!("far: {text}"));
+        egui::ScrollArea::vertical()
+            .max_height(30.0)
+            .show(ui, |ui| {
+                ui.add_space(2000.0);
+                let label = ui.label("far field");
+                ui.text_edit_singleline(&mut text).labelled_by(label.id);
+            });
+        ui.data_mut(|data| data.insert_temp(far, text));
+    }
     if ui.input_mut(|input| input.consume_key(egui::Modifiers::COMMAND, egui::Key::B)) {
         crate::action("bold");
     }
@@ -324,6 +354,271 @@ fn a_gesture_failed_between_its_press_and_release_lets_go_and_the_play_still_pau
         blamed.map(str::trim),
         Some(r#"p.set_knob("night", "yes");"#),
         "refused again on resuming, before the play set it right"
+    );
+}
+
+fn tabs_past_the_last_widget(p: &mut Play<'_>) -> PlayResult {
+    p.focus(crate::play::By::text_input())?;
+    p.press("Tab")?;
+    p.expect("Count").to_be_focused()
+}
+
+fn shift_tabs_before_the_first_widget(p: &mut Play<'_>) -> PlayResult {
+    p.focus("Count")?;
+    p.press("Shift+Tab")?;
+    p.expect(crate::play::By::text_input()).to_be_focused()
+}
+
+fn tabs_after_escape(p: &mut Play<'_>) -> PlayResult {
+    p.focus("Count")?;
+    p.press("Escape")?;
+    p.idle(2)?;
+    p.press("Tab")?;
+    p.expect("Count").to_be_focused()
+}
+
+fn arrows_up_from_the_top(p: &mut Play<'_>) -> PlayResult {
+    p.focus("Count")?;
+    p.press("ArrowUp")?;
+    p.expect("Count").to_be_focused()
+}
+
+fn shift_tabs_into_the_scenes_window(p: &mut Play<'_>) -> PlayResult {
+    p.set_knob("window", true);
+    p.idle(2)?;
+    p.focus("Count")?;
+    p.press("Shift+Tab")?;
+    p.expect("Win").to_be_focused()
+}
+
+fn tabs_out_of_the_scenes_window(p: &mut Play<'_>) -> PlayResult {
+    p.set_knob("window", true);
+    p.idle(2)?;
+    p.focus("Win")?;
+    p.press("Tab")?;
+    p.expect("Count").to_be_focused()
+}
+
+fn tabs_past_a_disabled_last_button(p: &mut Play<'_>) -> PlayResult {
+    p.set_knob("locked", true);
+    p.idle(2)?;
+    p.focus(crate::play::By::text_input())?;
+    p.press("Tab")?;
+    p.expect("Count").to_be_focused()
+}
+
+#[test]
+fn tab_wraps_round_the_scenes_widgets_live_as_headless() {
+    for (name, run) in [
+        (
+            "tabs_past_the_last_widget",
+            tabs_past_the_last_widget as fn(&mut Play<'_>) -> PlayResult,
+        ),
+        (
+            "shift_tabs_before_the_first_widget",
+            shift_tabs_before_the_first_widget,
+        ),
+        ("tabs_after_escape", tabs_after_escape),
+        ("arrows_up_from_the_top", arrows_up_from_the_top),
+        (
+            "shift_tabs_into_the_scenes_window",
+            shift_tabs_into_the_scenes_window,
+        ),
+        (
+            "tabs_out_of_the_scenes_window",
+            tabs_out_of_the_scenes_window,
+        ),
+        (
+            "tabs_past_a_disabled_last_button",
+            tabs_past_a_disabled_last_button,
+        ),
+    ] {
+        let mut harness = shell(vec![entry(name, run)]);
+        harness.state_mut().state.plays.run(KEY, name);
+        until_over(&mut harness);
+        let finished = harness.state().state.plays.finished().expect("over");
+        assert!(
+            finished.failure.is_none(),
+            "{name}: {:?}",
+            finished.failure.as_ref().map(play::PlayError::reason)
+        );
+    }
+}
+
+fn tabs_back_in_its_second_step(p: &mut Play<'_>) -> PlayResult {
+    p.step("focus", |p| p.focus("Count"))?;
+    p.step("tab back", |p| {
+        p.press("Shift+Tab")?;
+        p.expect(crate::play::By::text_input()).to_be_focused()
+    })
+}
+
+#[test]
+fn a_tab_right_after_a_resume_still_wraps_round_the_scenes_widgets() {
+    let mut harness = shell(vec![entry(
+        "tabs_back_in_its_second_step",
+        tabs_back_in_its_second_step,
+    )]);
+    harness
+        .state_mut()
+        .state
+        .plays
+        .run(KEY, "tabs_back_in_its_second_step");
+    until(&mut harness, |harness| {
+        harness.state().state.plays.running()
+    });
+    harness.state().state.plays.step();
+    until(&mut harness, |harness| harness.state().state.plays.paused());
+    harness.run_steps(2);
+    harness.state().state.plays.resume();
+    until_over(&mut harness);
+    let finished = harness.state().state.plays.finished().expect("over");
+    assert!(
+        finished.failure.is_none(),
+        "{:?}",
+        finished.failure.as_ref().map(play::PlayError::reason)
+    );
+}
+
+fn focuses_the_button(p: &mut Play<'_>) -> PlayResult {
+    p.focus("Count")
+}
+
+#[test]
+fn the_focus_a_play_leaves_in_the_scene_outlives_its_run() {
+    let mut harness = shell(vec![entry("focuses_the_button", focuses_the_button)]);
+    harness
+        .state_mut()
+        .state
+        .plays
+        .run(KEY, "focuses_the_button");
+    until_over(&mut harness);
+    harness.run_steps(3);
+    assert!(harness.get_by_label("Count").is_focused());
+}
+
+fn hovers_the_button_in_its_first_step(p: &mut Play<'_>) -> PlayResult {
+    p.set_knob("hover", true);
+    p.step("hover", |p| p.hover("Count"))?;
+    p.step("rest", |p| p.idle(1))
+}
+
+#[test]
+fn paused_the_scene_still_finds_the_plays_pointer_over_its_widgets() {
+    let mut harness = shell(vec![entry(
+        "hovers_the_button_in_its_first_step",
+        hovers_the_button_in_its_first_step,
+    )]);
+    harness
+        .state_mut()
+        .state
+        .plays
+        .run(KEY, "hovers_the_button_in_its_first_step");
+    until(&mut harness, |harness| {
+        harness.state().state.plays.running()
+    });
+    harness.state().state.plays.step();
+    until(&mut harness, |harness| harness.state().state.plays.paused());
+    harness.run_steps(3);
+    assert!(harness.query_by_label("pointer over Count").is_some());
+    harness.key_press(egui::Key::Escape);
+    until(&mut harness, |harness| {
+        !harness.state().state.plays.running()
+    });
+}
+
+/// The sidebar's filter, left of the scene's own field.
+fn filter<'h>(harness: &'h Shell) -> egui_kittest::Node<'h> {
+    harness
+        .query_all_by_role(egui::accesskit::Role::TextInput)
+        .min_by(|one, other| one.rect().left().total_cmp(&other.rect().left()))
+        .expect("the sidebar's filter")
+}
+
+#[test]
+fn paused_the_window_around_the_canvas_answers_the_users_pointer_and_takes_focus() {
+    let mut harness = shell(vec![entry("counts_in_three_steps", counts_in_three_steps)]);
+    harness
+        .state_mut()
+        .state
+        .plays
+        .run(KEY, "counts_in_three_steps");
+    until(&mut harness, |harness| {
+        harness.state().state.plays.running()
+    });
+    harness.state().state.plays.step();
+    until(&mut harness, |harness| harness.state().state.plays.paused());
+    harness.run_steps(2);
+    harness.get_by_label("Pop out").hover();
+    harness.run_steps(60);
+    assert!(
+        harness
+            .query_by_label_contains("Not while a play runs")
+            .is_some(),
+        "the disabled button says why under the pointer"
+    );
+    filter(&harness).click();
+    harness.run_steps(3);
+    assert!(filter(&harness).is_focused(), "a click focuses the filter");
+    harness.key_press(egui::Key::Escape);
+    until(&mut harness, |harness| {
+        !harness.state().state.plays.running()
+    });
+}
+
+#[test]
+fn with_no_play_running_the_wheel_scrolls_inside_the_scene() {
+    let mut harness = shell(Vec::new());
+    harness.get_by_label("far").click();
+    harness.run_steps(3);
+    let top = |harness: &Shell| harness.get_by_label("far field").rect().top();
+    let before = top(&harness);
+    let area = harness
+        .get_by_label_contains("far: ")
+        .rect()
+        .center_bottom()
+        + egui::vec2(0.0, 15.0);
+    harness.hover_at(area);
+    harness.run_steps(2);
+    harness.event(egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta: egui::vec2(0.0, -100.0),
+        phase: egui::TouchPhase::Move,
+        modifiers: egui::Modifiers::NONE,
+    });
+    harness.run_steps(10);
+    assert!(
+        top(&harness) < before - 50.0,
+        "the field moved up from {before} to {}",
+        top(&harness)
+    );
+}
+
+fn types_into_a_field_scrolled_away(p: &mut Play<'_>) -> PlayResult {
+    p.set_knob("far", true);
+    p.idle(2)?;
+    p.focus(crate::play::By::text_input().label("far field"))?;
+    p.type_text("zz")?;
+    p.expect("far: zz").to_exist()
+}
+
+#[test]
+fn a_plays_typing_reaches_a_scene_field_scrolled_out_of_the_canvas() {
+    let mut harness = shell(vec![entry(
+        "types_into_a_field_scrolled_away",
+        types_into_a_field_scrolled_away,
+    )]);
+    harness
+        .state_mut()
+        .state
+        .plays
+        .run(KEY, "types_into_a_field_scrolled_away");
+    until_over(&mut harness);
+    let finished = harness.state().state.plays.finished().expect("over");
+    assert!(
+        finished.failure.is_none(),
+        "{:?}",
+        finished.failure.as_ref().map(play::PlayError::reason)
     );
 }
 

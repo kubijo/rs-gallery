@@ -72,10 +72,10 @@ past a handful of images, and a structural target beside the pixel one.
 - [ ] Auto-re-sync an instance's scaffolded files (`justfile` / `build.rs` / `main.rs`) from upstream as the template
   evolves. Hard to do safely — it must not clobber consumer edits — so `just update`'s "you're behind, here's what
   changed" is the lightweight stand-in for now.
-- [ ] A live play loses the focus of a scene widget scrolled out of the canvas, so its typing goes nowhere, unlike
-  headless: focus outside the canvas is dropped by the widget's rect. Telling the scene's widgets from the shell's by
-  where they were made would keep it.
 - [ ] A play's pointer gesture is checked against the areas over its aim point, by their rects, so a widget another area
   places past its own rect, as `ui.put` can, isn't seen over what lies beneath it there.
+- [ ] A play's `scroll` can pass at a widget on a layer made by hand, though a `ScrollArea` on that layer ignores the
+  wheel: egui finds the pointer over the area beneath. The check can't tell that scroll area from one on the area
+  beneath, which does scroll. A disabled widget's tooltip on such a layer stays shut for the same reason.
 - [ ] Soft checks, Playwright's `expect.soft`: a failed check that lets the play go on and fails it at its end, so one
   run reports every check that failed. The log already keeps every check; what is missing is a play that outlives one.

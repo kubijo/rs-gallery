@@ -304,6 +304,32 @@ pub(crate) struct ShellState {
     build_bar_up: bool,
     /// The room the build bar last took.
     build_bar_height: f32,
+    /// The scene's widgets and which of them had focus
+    /// on the last frame the running play had the window,
+    /// kept while it is parked.
+    scene_focus: Option<SceneFocus>,
+}
+
+/// The scene's widgets as a frame left them,
+/// and the one of them with focus.
+struct SceneFocus {
+    widgets: std::collections::HashSet<egui::Id>,
+    focused: Option<egui::Id>,
+}
+
+impl SceneFocus {
+    /// Take the focus from `focused`, a widget not the scene's,
+    /// back to the scene's widget that had it, else to nothing.
+    ///
+    /// egui's arrow keys still reach the widgets it saw take focus
+    /// before the play ran, modal layer or not; headless,
+    /// an arrow with nothing that way moves none.
+    fn take_back(&self, ctx: &egui::Context, focused: egui::Id) {
+        ctx.memory_mut(|memory| match self.focused {
+            Some(had) => memory.request_focus(had),
+            None => memory.surrender_focus(focused),
+        });
+    }
 }
 
 /// The eframe backend the shell runs on — the host's explicit,
@@ -313,8 +339,9 @@ pub(crate) struct ShellState {
 /// a raw GL context needs to know `gl` is present.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Renderer {
-    /// egui's wgpu backend. [`SceneCtx::render_state`] is `Some`, so a scene can draw
-    /// through a wgpu paint callback; [`SceneCtx::gl_loader`] is `None`.
+    /// egui's wgpu backend. [`SceneCtx::render_state`] is `Some`,
+    /// so a scene can draw through a wgpu paint callback;
+    /// [`SceneCtx::gl_loader`] is `None`.
     Wgpu,
     /// egui's glow (OpenGL) backend. [`SceneCtx::gl_loader`] is `Some`,
     /// so a scene can render non-egui content — femtovg into an offscreen
@@ -689,6 +716,19 @@ impl<S: SceneSource> eframe::App for Gallery<S> {
             // Leave the event for widgets, but do not also move focus
             // when the gallery owns navigation.
             ui.memory_mut(|memory| memory.move_focus(egui::FocusDirection::None));
+        }
+        if !playing {
+            self.state.scene_focus = None;
+        }
+        // Before the shell draws, as egui moves
+        // focus by arrow keys at a frame's end.
+        // Parked, the focus is the user's to put anywhere.
+        if let Some(was) = &self.state.scene_focus
+            && self.state.plays.has_window()
+            && let Some(focused) = ui.memory(|memory| memory.focused())
+            && !was.widgets.contains(&focused)
+        {
+            was.take_back(ui.ctx(), focused);
         }
         let frame_start = Instant::now();
         let gl_loader = self.gl_loader.clone();
@@ -1194,31 +1234,94 @@ impl<S: SceneSource> eframe::App for Gallery<S> {
                     let canvas = ui.available_rect_before_wrap();
                     self.state.plays.report_canvas(canvas);
                     let pins = self.state.plays.hold(key, store);
+                    // While a play has the window the scene draws on a layer of its own,
+                    // just above the shell's, where the play can keep the focus,
+                    // as a modal does.
+                    //
+                    // Only on the frames that layer is the modal one,
+                    // which starts a frame after egui is asked to make it so.
+                    // Beneath a modal layer, the scene's widget with focus would give it up.
+                    // On a layer no `Area` made, with no modal one, egui never finds the pointer:
+                    // nothing on it scrolls, and a disabled widget shows no tooltip.
+                    let scene_layer =
+                        egui::LayerId::new(ui.layer_id().order, egui::Id::new("gallery-scene"));
+                    let on_own_layer =
+                        ui.memory(|memory| memory.top_modal_layer()) == Some(scene_layer);
+                    if playing.is_some() || on_own_layer {
+                        // Ordered before it is first modal.
+                        ui.ctx().set_sublayer(ui.layer_id(), scene_layer);
+                    }
+                    let shell_widgets = playing.is_some().then(|| widget_ids(ui.ctx()));
                     let mut reported = collecting(|| {
-                        // Each play run starts the widgets under the scene's `Ui` with fresh memory.
-                        ui.push_id(run, |ui| {
-                            global_writes = render_canvas_with(
-                                ui, scene, store, &pins, gl_deps, wgpu, revision, globals,
-                            )
-                            .global_writes;
+                        // A scope with or without the layer, for the scene's
+                        // widgets to keep their ids as it changes layer.
+                        let mut scope = egui::UiBuilder::new();
+                        if on_own_layer {
+                            scope = scope.layer_id(scene_layer);
+                        }
+                        ui.scope_builder(scope, |ui| {
+                            // Each play run starts the widgets
+                            // under the scene's `Ui` with fresh memory.
+                            ui.push_id(run, |ui| {
+                                global_writes = render_canvas_with(
+                                    ui, scene, store, &pins, gl_deps, wgpu, revision, globals,
+                                )
+                                .global_writes;
+                            });
                         });
                     });
-                    if playing.is_some() {
-                        ui.painter().rect_stroke(
-                            canvas,
-                            0.0,
-                            egui::Stroke::new(2.0, interactions::PLAYING),
-                            egui::StrokeKind::Inside,
-                        );
-                        // The play's keys are the scene's alone: Tab or typing
-                        // must not land in the window around it.
+                    if let Some(shell_widgets) = shell_widgets {
                         let ctx = ui.ctx();
-                        if let Some(focused) = ctx.memory(|memory| memory.focused())
-                            && ctx
-                                .read_response(focused)
-                                .is_none_or(|response| !canvas.intersects(response.rect))
-                        {
-                            ctx.memory_mut(|memory| memory.surrender_focus(focused));
+                        let over_scene = if on_own_layer {
+                            scene_layer
+                        } else {
+                            ui.layer_id()
+                        };
+                        ctx.layer_painter(over_scene)
+                            .with_clip_rect(ui.clip_rect())
+                            .rect_stroke(
+                                canvas,
+                                0.0,
+                                egui::Stroke::new(2.0, interactions::PLAYING),
+                                egui::StrokeKind::Inside,
+                            );
+                        // The scene's widgets are those it made while it drew, wherever
+                        // they show: scrolled out of the canvas, or in its own windows.
+                        let scene: std::collections::HashSet<egui::Id> = widget_ids(ctx)
+                            .difference(&shell_widgets)
+                            .copied()
+                            .collect();
+                        self.state
+                            .plays
+                            .report_scene(scene.iter().map(|id| id.accesskit_id()).collect());
+                        // Parked, the window is the user's.
+                        // Beneath a modal layer its widgets take no focus,
+                        // and nothing of it there scrolls under the wheel.
+                        if self.state.plays.has_window() {
+                            // The play's keys are the scene's alone: Tab, arrows or typing
+                            // must not land in the window around it. egui moves focus only
+                            // among the widgets on the modal layer and above, which wraps Tab
+                            // round the scene's as it does headless, where they are all there is.
+                            ctx.memory_mut(|memory| memory.set_modal_layer(scene_layer));
+                            // egui heeds the modal layer from the next frame on,
+                            // so on this one a widget of the shell's can still have focus.
+                            if let Some(focused) = ctx.memory(|memory| memory.focused())
+                                && !scene.contains(&focused)
+                            {
+                                match &self.state.scene_focus {
+                                    Some(was) => was.take_back(ctx, focused),
+                                    None => {
+                                        ctx.memory_mut(|memory| memory.surrender_focus(focused));
+                                    }
+                                }
+                            }
+                            let focused = ctx
+                                .memory(|memory| memory.focused())
+                                .filter(|focused| scene.contains(focused));
+                            self.state.scene_focus = Some(SceneFocus {
+                                widgets: scene,
+                                focused,
+                            });
                         }
                     }
                     if let Some(globals) = &mut self.globals
@@ -1403,6 +1506,19 @@ impl PaintRanges {
             }
         });
     }
+}
+
+/// The widgets registered so far this pass, on every layer.
+fn widget_ids(ctx: &egui::Context) -> std::collections::HashSet<egui::Id> {
+    ctx.viewport(|viewport| {
+        viewport
+            .this_pass
+            .widgets
+            .layers()
+            .flat_map(|(_, rects)| rects)
+            .map(|widget| widget.id)
+            .collect()
+    })
 }
 
 fn paint_layers(context: &egui::Context, root: egui::LayerId) -> Vec<egui::LayerId> {

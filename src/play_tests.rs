@@ -1623,6 +1623,9 @@ fn layered(ctx: &mut SceneCtx<'_>, ui: &mut egui::Ui) {
                 ui.add_sized(custom.size(), egui::Button::new("popup"));
             });
     }
+    if ctx.toggle("modal", false).get() {
+        egui::Modal::new(egui::Id::new("modal")).show(ui.ctx(), |ui| ui.label("dialog"));
+    }
     egui::Area::new(egui::Id::new("ghostly"))
         .interactable(false)
         .fixed_pos([0.0, 200.0])
@@ -1642,6 +1645,138 @@ fn layered(ctx: &mut SceneCtx<'_>, ui: &mut egui::Ui) {
             }
         });
     ui.data_mut(|data| data.insert_temp(out_id, outs));
+}
+
+/// A button that slides into place over three frames when `slide` is on,
+/// each step past its height, or jitters for ever when `jitter` is,
+/// and how many clicks reached it.
+///
+/// With `tick`, a button whose label shows the frame;
+/// below, a `banner` label over buttons A to D, and which was picked;
+/// last, a Delete button that asks "Sure?" while hovered.
+fn sliding(ctx: &mut SceneCtx<'_>, ui: &mut egui::Ui) {
+    let id = ui.make_persistent_id("sliding");
+    let (mut left, mut clicks, mut frame, mut slid): (u32, u32, u32, bool) =
+        ui.data_mut(|data| *data.get_temp_mut_or_default(id));
+    if ctx.toggle("slide", false).get() && !slid {
+        slid = true;
+        left = 3;
+    }
+    let jitter = ctx.toggle("jitter", false).get();
+    frame += 1;
+    let offset = if jitter {
+        (frame % 3) as f32 * 20.0
+    } else {
+        left as f32 * 30.0
+    };
+    left = left.saturating_sub(1);
+    ui.label(format!("slid {clicks}"));
+    ui.add_space(offset);
+    if ui.button("mover").clicked() {
+        clicks += 1;
+    }
+    let ticking = ctx.toggle("tick", false).get();
+    if ticking && ui.button(format!("tick {frame}")).clicked() {
+        clicks += 1;
+    }
+    if ctx.toggle("banner", true).get() {
+        ui.label("banner");
+    }
+    let picked = ui.make_persistent_id("picked");
+    for name in ["A", "B", "C", "D"] {
+        if ui.button(name).clicked() {
+            ui.data_mut(|data| data.insert_temp(picked, name));
+        }
+    }
+    let picked: &str = ui.data_mut(|data| *data.get_temp_mut_or(picked, "none"));
+    ui.label(format!("picked {picked}"));
+    let asking = ui.make_persistent_id("asking");
+    let (hovered, mut deleted): (bool, u32) =
+        ui.data_mut(|data| *data.get_temp_mut_or_default(asking));
+    let delete = ui.button(if hovered { "Sure?" } else { "Delete" });
+    if delete.clicked() {
+        deleted += 1;
+    }
+    ui.label(format!("deleted {deleted}"));
+    ui.data_mut(|data| data.insert_temp(asking, (delete.hovered(), deleted)));
+    if left > 0 || jitter || ticking {
+        ui.ctx().request_repaint();
+    }
+    ui.data_mut(|data| data.insert_temp(id, (left, clicks, frame, slid)));
+}
+
+/// What the capture of `sliding` running `run` came to.
+fn slid(name: &'static str, run: PlayFn) -> Result<(), Diagnostic> {
+    let (manifest, plays) = catalog(sliding, &[(name, run)]);
+    let dir = scratch(name);
+    capture(
+        &manifest,
+        &plays,
+        shot("plays::scene", &dir.join("shot.png"), name, Trace::Failing),
+        None,
+    )
+}
+
+#[test]
+fn a_click_follows_a_widget_sliding_into_place() {
+    fn click_while_it_slides(p: &mut Play<'_>) -> PlayResult {
+        p.set_knob("slide", true);
+        p.idle(1)?;
+        p.click("mover")?;
+        p.expect("slid 1").to_exist()
+    }
+    slid("click_while_it_slides", click_while_it_slides)
+        .unwrap_or_else(|failure| panic!("{}", failure.plain()));
+}
+
+#[test]
+fn an_off_centre_click_at_a_widget_whose_label_changes_every_frame_lands() {
+    fn click_a_ticker(p: &mut Play<'_>) -> PlayResult {
+        p.set_pace(crate::play::Pace::showcase());
+        p.set_knob("tick", true);
+        p.idle(1)?;
+        p.click(By::new().label_contains("tick"))?;
+        p.expect("slid 1").to_exist()
+    }
+    slid("click_a_ticker", click_a_ticker).unwrap_or_else(|failure| panic!("{}", failure.plain()));
+}
+
+#[test]
+fn a_click_lands_on_a_widget_whose_label_changes_under_the_pointer() {
+    fn clicks_delete(p: &mut Play<'_>) -> PlayResult {
+        p.click("Delete")?;
+        p.expect("deleted 1").to_exist()
+    }
+    slid("clicks_delete", clicks_delete).unwrap_or_else(|failure| panic!("{}", failure.plain()));
+}
+
+#[test]
+fn a_click_follows_its_widget_when_egui_renumbers_it() {
+    fn drops_the_banner_and_clicks(p: &mut Play<'_>) -> PlayResult {
+        p.set_knob("banner", false);
+        p.click("B")?;
+        p.expect("picked B").to_exist()
+    }
+    slid("drops_the_banner_and_clicks", drops_the_banner_and_clicks)
+        .unwrap_or_else(|failure| panic!("{}", failure.plain()));
+}
+
+#[test]
+fn a_click_at_a_widget_that_never_holds_still_fails_saying_so() {
+    fn click_a_jitter(p: &mut Play<'_>) -> PlayResult {
+        p.set_knob("jitter", true);
+        p.set_wait_frames(5);
+        p.idle(1)?;
+        p.click("mover")
+    }
+    let failure = slid("click_a_jitter", click_a_jitter).expect_err("it never holds still");
+    assert!(
+        failure
+            .plain()
+            .contains("`mover` was still moving under the pointer after 4 frames"),
+        "{}",
+        failure.plain()
+    );
 }
 
 /// What the capture of `layered` running `run` came to.
@@ -1689,6 +1824,75 @@ fn a_popup_over_a_widget_on_a_layer_made_by_hand_is_in_its_way() {
         "{}",
         failure.plain()
     );
+}
+
+#[test]
+fn a_modals_backdrop_over_a_widget_is_in_its_way_though_its_area_is_only_the_dialog() {
+    fn opens_then_clicks(p: &mut Play<'_>) -> PlayResult {
+        p.set_knob("modal", true);
+        p.idle(2)?;
+        p.click("custom")
+    }
+    let failure =
+        layering("opens_then_clicks", opens_then_clicks).expect_err("the backdrop lies over it");
+    assert!(
+        failure
+            .plain()
+            .contains("`custom` is under a popup or modal"),
+        "{}",
+        failure.plain()
+    );
+}
+
+#[test]
+fn a_modal_layer_with_no_widget_on_it_takes_the_wheel_but_no_press() {
+    use crate::play::{Routes, Sends};
+    let ctx = egui::Context::default();
+    let empty = egui::LayerId::new(egui::Order::Background, egui::Id::new("empty"));
+    // A frame with `events`: the button's node,
+    // its centre, and whether it was clicked.
+    let frame = |events: Vec<egui::Event>| {
+        let mut button = None;
+        let input = egui::RawInput {
+            events,
+            ..Default::default()
+        };
+        let mut output = ctx.run_ui(input, |ui| {
+            let count = ui.button("Count");
+            button = Some((
+                count.id.accesskit_id(),
+                count.rect.center(),
+                count.clicked(),
+            ));
+            ui.ctx().set_sublayer(ui.layer_id(), empty);
+            ui.ctx().memory_mut(|memory| memory.set_modal_layer(empty));
+        });
+        output.textures_delta.clear();
+        button.expect("drawn")
+    };
+    let (node, at, _) = frame(Vec::new());
+    frame(vec![egui::Event::PointerMoved(at)]);
+    frame(Vec::new());
+    assert_eq!(
+        ctx.layer_id_at(at),
+        Some(empty),
+        "egui finds the pointer over the modal layer"
+    );
+    let routes = Routes::of(&ctx);
+    assert!(
+        routes.cover(node, Sends::Wheel, None).is_some(),
+        "which keeps the wheel from the button's layer"
+    );
+    assert!(routes.cover(node, Sends::Press, None).is_none());
+    let button = |pressed| egui::Event::PointerButton {
+        pos: at,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    };
+    frame(vec![button(true)]);
+    let (_, _, clicked) = frame(vec![button(false)]);
+    assert!(clicked, "a press there reaches the button");
 }
 
 #[test]
