@@ -569,6 +569,9 @@ pub(crate) struct LivePlugin {
     /// What to do with the focus once the window's own pass begins:
     /// before then, egui's memory may still point at another window's.
     focusing: Focusing,
+    /// egui's `zoom_with_keyboard` as it was before the run going on:
+    /// a zoom asked in any window rescales the canvas under the play.
+    zoom: Option<bool>,
 }
 
 /// What [`LivePlugin`] does with the focus as the window's pass begins.
@@ -827,6 +830,7 @@ impl LivePlugin {
             keys_owed: false,
             plays_pointer: None,
             focusing: Focusing::Nothing,
+            zoom: None,
         }
     }
 }
@@ -926,6 +930,13 @@ impl egui::Plugin for LivePlugin {
             self.focusing = Focusing::Nothing;
             self.had_pointer = false;
             self.keys_owed = false;
+            if let Some(zoom) = self.zoom.take() {
+                ctx.options_mut(|options| options.zoom_with_keyboard = zoom);
+            }
+        }
+        if started {
+            self.zoom = Some(ctx.options(|options| options.zoom_with_keyboard));
+            ctx.options_mut(|options| options.zoom_with_keyboard = false);
         }
         // Owed until the play first takes over,
         // which a run parked from its start puts off.
@@ -1049,6 +1060,9 @@ fn keep_users(
     let outside = |at: egui::Pos2| lock.canvas.is_none_or(|canvas| !canvas.contains(at));
     let mut pointer = lock.pointer;
     let mut asked = Asked::Nothing;
+    // A file says nothing of where it is dropped, and only a scene takes one.
+    input.dropped_files.clear();
+    input.hovered_files.clear();
     input.events.retain(|event| {
         if let Some(by) = asked_by(event, lock.pause_asked, egui::ViewportId::ROOT, users) {
             asked = asked.then(by);
@@ -1832,6 +1846,57 @@ mod tests {
     }
 
     #[test]
+    fn keyboard_zoom_is_off_while_a_play_runs_and_as_the_user_had_it_after() {
+        use egui::Plugin as _;
+        for had in [true, false] {
+            let ctx = egui::Context::default();
+            ctx.options_mut(|options| options.zoom_with_keyboard = had);
+            let bridge = Bridge::default();
+            let mut plugin = LivePlugin::new(bridge.clone());
+            let mut zooms = || {
+                plugin.input_hook(&ctx, &mut egui::RawInput::default());
+                plugin.passes.clear();
+                ctx.options(|options| options.zoom_with_keyboard)
+            };
+            run_from(&bridge, false);
+            assert!(!zooms(), "running");
+            bridge.lock().runs += 1;
+            assert!(!zooms(), "restarted");
+            bridge.lock().running = false;
+            assert_eq!(zooms(), had, "over");
+        }
+    }
+
+    #[derive(Debug)]
+    struct Dropped;
+
+    impl egui::DroppedFile for Dropped {
+        fn path(&self) -> &std::path::Path {
+            std::path::Path::new("dropped")
+        }
+
+        fn bytes(&self) -> Result<Vec<u8>, String> {
+            Ok(Vec::new())
+        }
+    }
+
+    #[test]
+    fn a_file_dropped_on_the_window_while_a_play_runs_reaches_nothing() {
+        use egui::Plugin as _;
+        let ctx = egui::Context::default();
+        let bridge = Bridge::default();
+        let mut plugin = LivePlugin::new(bridge.clone());
+        run_from(&bridge, true);
+        let mut input = egui::RawInput {
+            dropped_files: vec![std::sync::Arc::new(Dropped)],
+            hovered_files: vec![egui::HoveredFile::default()],
+            ..egui::RawInput::default()
+        };
+        plugin.input_hook(&ctx, &mut input);
+        assert!(input.dropped_files.is_empty() && input.hovered_files.is_empty());
+    }
+
+    #[test]
     fn a_run_never_taken_over_hands_back_what_the_user_let_go_of_and_where_they_went() {
         let (mut feed, bridge) = plugged();
         feed(vec![
@@ -2120,6 +2185,67 @@ mod tests {
             keys_and_text(feed(egui::ViewportId::ROOT, typing(egui::Key::A, "a"))).is_empty(),
             "a repeat after the run"
         );
+    }
+
+    #[test]
+    fn a_key_let_go_of_while_another_window_was_unfocused_is_pressed_anew_there() {
+        let other = egui::ViewportId::from_hash_of("another window");
+        let (mut feed, bridge) = plugged_windows();
+        feed(other, vec![key(egui::Key::Space, true)]);
+        feed(other, away_and_back_unreleased());
+        run_from(&bridge, false);
+        feed(other, vec![key(egui::Key::Space, true)]);
+        assert_eq!(bridge.lock().control, Control::Pause, "outside a run");
+        let (mut feed, bridge) = plugged_windows();
+        run_from(&bridge, false);
+        feed(other, vec![key(egui::Key::Space, true)]);
+        feed(other, away_and_back_unreleased());
+        bridge.lock().control = Control::Run;
+        feed(other, vec![key(egui::Key::Space, true)]);
+        assert_eq!(bridge.lock().control, Control::Pause, "in a run");
+    }
+
+    #[test]
+    fn a_key_taken_in_another_window_and_let_go_of_unheard_is_pressed_anew_in_the_main_one() {
+        let other = egui::ViewportId::from_hash_of("another window");
+        let (mut feed, bridge) = plugged_windows();
+        run_from(&bridge, false);
+        feed(other, vec![key(egui::Key::Space, true)]);
+        feed(other, vec![egui::Event::WindowFocused(false)]);
+        bridge.lock().running = false;
+        feed(egui::ViewportId::ROOT, Vec::new());
+        assert_eq!(
+            keys_and_text(feed(egui::ViewportId::ROOT, typing(egui::Key::Space, " "))),
+            typing(egui::Key::Space, " ")
+        );
+    }
+
+    #[test]
+    fn a_key_down_in_another_window_is_a_fresh_press_in_the_main_one() {
+        let (mut feed, bridge) = plugged_windows();
+        feed(
+            egui::ViewportId::from_hash_of("a window closed with the key down"),
+            vec![key(egui::Key::A, true)],
+        );
+        run_from(&bridge, false);
+        feed(egui::ViewportId::ROOT, typing(egui::Key::A, "a"));
+        bridge.lock().running = false;
+        feed(egui::ViewportId::ROOT, Vec::new());
+        assert!(
+            keys_and_text(feed(egui::ViewportId::ROOT, typing(egui::Key::A, "a"))).is_empty(),
+            "taken, and so its repeat after the run"
+        );
+    }
+
+    #[test]
+    fn a_key_let_go_of_while_the_window_was_unfocused_in_a_run_is_pressed_anew_in_it() {
+        let (mut feed, bridge) = plugged();
+        run_from(&bridge, false);
+        feed(vec![key(egui::Key::Space, true)]);
+        feed(away_and_back_unreleased());
+        bridge.lock().control = Control::Run;
+        feed(vec![key(egui::Key::Space, true)]);
+        assert_eq!(bridge.lock().control, Control::Pause);
     }
 
     #[test]
