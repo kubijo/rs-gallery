@@ -3,7 +3,7 @@
 //!
 //! The headless run's verdict is the one that counts.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use camino::{Utf8Path, Utf8PathBuf};
 
@@ -24,6 +24,8 @@ pub(crate) struct Interactions {
     bridge: Bridge,
     plugged: bool,
     plays: Vec<PlayEntry>,
+    /// The keys of the scenes [`Self::plays`] are for.
+    with_plays: HashSet<String>,
     /// The play last run, which a hot reload runs again: its scene's key and its name.
     last: Option<(String, &'static str)>,
     /// The play picked in the list to look at, run or not:
@@ -41,9 +43,8 @@ pub(crate) struct Interactions {
     /// The knobs the running play set,
     /// held against the scene's own writes.
     ledger: Option<Ledger>,
-    /// Each reference image shown, by its path;
-    /// `None` for one that can't be read.
-    references: HashMap<Utf8PathBuf, Option<egui::TextureHandle>>,
+    /// Each reference image shown, by its path.
+    references: HashMap<Utf8PathBuf, Shown>,
     /// A scene to give fresh knobs and memory on the next frame.
     reset: Option<String>,
 }
@@ -53,7 +54,7 @@ impl Interactions {
     /// a play run before runs again, from the new code.
     /// A play the new code no longer has is forgotten, its run with it.
     pub(crate) fn reload(&mut self, plays: Vec<PlayEntry>, replay: bool) {
-        self.plays = plays;
+        self.set_plays(plays);
         let known = |play: &Option<(String, &'static str)>, plays: &[PlayEntry]| {
             play.as_ref().is_none_or(|(key, name)| {
                 plays
@@ -75,6 +76,11 @@ impl Interactions {
         if replay && self.last.is_some() {
             self.restart();
         }
+    }
+
+    fn set_plays(&mut self, plays: Vec<PlayEntry>) {
+        self.with_plays = plays.iter().map(|play| play.scene.to_string()).collect();
+        self.plays = plays;
     }
 
     /// How many runs and resets the scene `key` has had, to salt its widgets' ids with.
@@ -103,7 +109,7 @@ impl Interactions {
         posed.bridge = Bridge::posed(log, run, paused);
         posed.finished = posed.bridge.take_run();
         posed.plugged = true;
-        posed.plays = plays;
+        posed.set_plays(plays);
         posed.last = Some((key.to_owned(), name));
         posed
     }
@@ -148,7 +154,7 @@ impl Interactions {
     }
 
     pub(crate) fn has_plays(&self, key: &str) -> bool {
-        self.of_scene(key).next().is_some()
+        self.with_plays.contains(key)
     }
 
     /// The play last run on the scene `key`.
@@ -696,28 +702,71 @@ fn reference(entry: &Entry) -> Option<&Utf8Path> {
         .map(|attachment| attachment.path.as_path())
 }
 
-/// A reference image, or a tree's file by its path.
-fn show_reference(
-    ui: &mut egui::Ui,
-    shown: &mut HashMap<Utf8PathBuf, Option<egui::TextureHandle>>,
-    path: &Utf8Path,
-) {
+/// The coarsest modified-time tick a common filesystem keeps: FAT's two seconds.
+const MTIME_TICK: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// A reference image as last read, and when its file was written then.
+struct Shown {
+    modified: Option<std::time::SystemTime>,
+    /// When to read it once more: it was read within a tick of being written,
+    /// and a rewrite in that same tick leaves its modified time as it was.
+    unsettled_until: Option<std::time::SystemTime>,
+    /// `None` for a file that can't be read.
+    texture: Option<egui::TextureHandle>,
+}
+
+impl Shown {
+    /// Whether a file now `modified` is to be read again at `now`.
+    fn stale(
+        was: Option<&Self>,
+        modified: Option<std::time::SystemTime>,
+        now: std::time::SystemTime,
+    ) -> bool {
+        was.is_none_or(|was| {
+            was.modified != modified || was.unsettled_until.is_some_and(|until| now >= until)
+        })
+    }
+}
+
+/// A reference image, or a tree's file by its path;
+/// read again once the file changes, as a re-recorded reference does.
+fn show_reference(ui: &mut egui::Ui, shown: &mut HashMap<Utf8PathBuf, Shown>, path: &Utf8Path) {
     if path.extension() != Some("png") {
         ui.weak(format!("reference: {path}"));
         return;
     }
-    let texture = shown.entry(path.to_owned()).or_insert_with(|| {
-        let image = image::open(path).ok()?.to_rgba8();
-        let size = [image.width() as usize, image.height() as usize];
-        let image = egui::ColorImage::from_rgba_unmultiplied(size, image.as_raw());
-        Some(
+    let modified = std::fs::metadata(path)
+        .and_then(|meta| meta.modified())
+        .ok();
+    let now = std::time::SystemTime::now();
+    if Shown::stale(shown.get(path), modified, now) {
+        let texture = image::open(path).ok().map(|image| {
+            let image = image.to_rgba8();
+            let size = [image.width() as usize, image.height() as usize];
+            let image = egui::ColorImage::from_rgba_unmultiplied(size, image.as_raw());
             ui.ctx()
-                .load_texture(path.as_str(), image, egui::TextureOptions::LINEAR),
-        )
-    });
-    match texture {
+                .load_texture(path.as_str(), image, egui::TextureOptions::LINEAR)
+        });
+        let unsettled_until = modified
+            .map(|modified| modified + MTIME_TICK)
+            .filter(|until| now < *until);
+        shown.insert(
+            path.to_owned(),
+            Shown {
+                modified,
+                unsettled_until,
+                texture,
+            },
+        );
+    }
+    let shown = &shown[path];
+    if let Some(until) = shown.unsettled_until {
+        ui.ctx()
+            .request_repaint_after(until.duration_since(now).unwrap_or_default());
+    }
+    match &shown.texture {
         Some(texture) => {
-            ui.add(egui::Image::new(&*texture).max_height(160.0))
+            ui.add(egui::Image::new(texture).max_height(160.0))
                 .on_hover_text(format!("reference: {path}"));
         }
         None => {
@@ -769,5 +818,84 @@ fn line(entry: &Entry) -> egui::RichText {
             }
             egui::RichText::new(text)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_reference_rewritten_since_it_was_shown_is_read_again() {
+        let scratch = tempfile::tempdir().expect("a directory");
+        let path = Utf8PathBuf::from_path_buf(scratch.path().join("canvas.png")).expect("UTF-8");
+        let ctx = egui::Context::default();
+        let mut shown = HashMap::new();
+        let show = |shown: &mut HashMap<Utf8PathBuf, Shown>, side: u32, written| {
+            image::RgbaImage::new(side, side)
+                .save(&path)
+                .expect("a reference");
+            std::fs::File::options()
+                .write(true)
+                .open(&path)
+                .and_then(|file| file.set_modified(written))
+                .expect("dated");
+            let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+                show_reference(ui, shown, &path);
+            });
+            output.textures_delta.clear();
+            let repaint = output.viewport_output[&egui::ViewportId::ROOT].repaint_delay;
+            (
+                shown[&path].texture.as_ref().expect("readable").size(),
+                repaint,
+            )
+        };
+        let then = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_000);
+        assert_eq!(show(&mut shown, 4, then).0, [4, 4]);
+        assert_eq!(
+            show(&mut shown, 8, then + std::time::Duration::from_secs(1)).0,
+            [8, 8]
+        );
+        assert!(
+            shown[&path].unsettled_until.is_none(),
+            "written long before it was read"
+        );
+        let (_, repaint) = show(&mut shown, 4, std::time::SystemTime::now());
+        assert!(
+            shown[&path].unsettled_until.is_some(),
+            "written just before it was read"
+        );
+        assert!(
+            repaint <= MTIME_TICK,
+            "read again once the tick is past, idle or not: {repaint:?}"
+        );
+    }
+
+    #[test]
+    fn a_reference_read_within_a_tick_of_its_writing_is_read_once_more_after() {
+        let second = std::time::Duration::from_secs(1);
+        let written = std::time::SystemTime::UNIX_EPOCH + 1_000 * second;
+        let read = Shown {
+            modified: Some(written),
+            unsettled_until: Some(written + MTIME_TICK),
+            texture: None,
+        };
+        assert!(
+            !Shown::stale(Some(&read), Some(written), written + second),
+            "within the tick"
+        );
+        assert!(
+            Shown::stale(Some(&read), Some(written), written + MTIME_TICK),
+            "once it is past"
+        );
+        let settled = Shown {
+            unsettled_until: None,
+            ..read
+        };
+        assert!(!Shown::stale(
+            Some(&settled),
+            Some(written),
+            written + 60 * second
+        ));
     }
 }

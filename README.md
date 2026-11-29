@@ -636,6 +636,24 @@ It waits, fails and is taken as a screenshot is, into `saved.accesskit.json`, on
 lay it out as it likes. A failure shows the lines that changed, and `.diff.txt` keeps them. `.not()` has no meaning for
 it and fails.
 
+### Known limits
+
+What egui, egui-winit or the platform leave out of gallery's reach:
+
+- A panic in gallery's own code under a scenes-dylib play, such as inside `egui_kittest`'s frame step, aborts the run
+  after printing its message. A panic can only be caught by the `std` that raised it, and catching it on gallery's side
+  would also catch the scene's own panics, raised by the dylib's `std`, and abort on those instead.
+- A live play stopped mid-drag lets go after moving its pointer past egui's click distance and back, so no click lands
+  and the widget ends where it was; a scene reading raw pointer moves still sees that move.
+- After a live play, a key it kept from the window drops the text typed with its next repeat. A dead key egui-winit
+  names by where it sits, such as `=` on a Czech layout, and Numpad 5 with NumLock off look like keys that type, so text
+  from a key egui has no name for, right behind one of them in the same frame, is dropped with it.
+- Ctrl+V pressed during a live play with the clipboard empty reaches gallery as nothing at all, so V held past the
+  play's end with Ctrl let go of repeats as a fresh press and types "v".
+- A clipboard shortcut a live play took is let go of by a release of any key that makes it, as egui-winit's cut, copy
+  and paste events don't say which key did: Ctrl+C held past the play's end, Ctrl let go of and Insert tapped (on
+  Windows; a dedicated Copy key elsewhere) lets C's next repeat type "c".
+
 ## Recording
 
 A shot can record what it draws beside its PNG, as `saved.mp4`, `saved.apng` or `saved.gif`:

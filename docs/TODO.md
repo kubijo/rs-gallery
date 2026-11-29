@@ -72,32 +72,10 @@ past a handful of images, and a structural target beside the pixel one.
 - [ ] Auto-re-sync an instance's scaffolded files (`justfile` / `build.rs` / `main.rs`) from upstream as the template
   evolves. Hard to do safely — it must not clobber consumer edits — so `just update`'s "you're behind, here's what
   changed" is the lightweight stand-in for now.
-- [ ] A panic in gallery's own host code under a dylib play, e.g. inside egui_kittest's `step`, aborts the process after
-  printing its message. A panic is only catchable by the `std` that raised it, and catching on the host would also catch
-  the scene's panics, raised by the dylib's `std`, and abort on those instead.
 - [ ] A play's pointer gesture aims at a widget covered by a window or popup over it as at one in plain sight, and lands
   on whatever covers it. Catching it needs a hit test against the layers above the widget's.
-- [ ] The first frame after a live play starts lets the user's clicks onto the canvas: the canvas is not known until the
-  window draws it. The same holds on a frame that draws no canvas, such as the catalog-globals error.
-- [ ] The Interactions panel caches a reference image by its path for the session, so one re-recorded meanwhile still
-  shows the old image.
-- [ ] A live play stopped mid-drag lets go after moving its pointer past egui's click distance and back, so no click
-  lands and the widget ends where it was; a scene reading raw `PointerMoved` events still sees that move.
-- [ ] The frame a live play draws on resuming from a pause bypasses `Play::frame`, so the run's frame count is one short
-  for each resume.
-- [ ] A live play whose gesture fails between a press and its release, the failure then ignored, still counts the button
-  as held, and so never pauses again that run.
 - [ ] A live play loses the focus of a scene widget scrolled out of the canvas, so its typing goes nowhere, unlike
   headless: focus outside the canvas is dropped by the widget's rect. Telling the scene's widgets from the shell's by
   where they were made would keep it.
-- [ ] A key a live play kept from the window drops the text right after its repeat, but a few presses type nothing yet
-  look like ones that do: a dead key egui-winit names by where it sits, such as `=` on a Czech layout, or Numpad 5 with
-  NumLock off. Text from a key egui has no name for, right behind one of them in the same frame, is dropped with it.
-- [ ] Ctrl+V pressed during a live play with the clipboard empty reaches gallery as nothing at all, so V held past the
-  play's end, Ctrl let go of, repeats as a fresh press and types "v".
-- [ ] A clipboard chord a live play took is let go of by a release of any key that makes it, as egui-winit's Cut, Copy
-  and Paste events don't say which key did. Ctrl+C held past the play's end, Ctrl let go of and Insert tapped (on
-  Windows; a dedicated Copy key elsewhere) lets C's next repeat type "c".
-- [ ] `Interactions::has_plays` formats every play's scene key each frame; a set of keys built on reload would do.
 - [ ] Soft checks, Playwright's `expect.soft`: a failed check that lets the play go on and fails it at its end, so one
   run reports every check that failed. The log already keeps every check; what is missing is a play that outlives one.

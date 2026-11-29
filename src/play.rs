@@ -396,8 +396,8 @@ pub(crate) trait PlayDriver {
     /// The knob keys that have not landed on a knob since they were last set.
     fn unlanded(&self) -> Vec<Unlanded>;
 
-    /// The knob key whose value failed the last frame, when one did.
-    fn bad_knob(&self) -> Option<String>;
+    /// The knob value that failed the last frame, when one did.
+    fn bad_knob(&self) -> Option<BadKnob>;
 
     /// Why a frame the driver drew of its own accord went wrong, if nothing has said so yet.
     fn take_failure(&mut self) -> Option<String> {
@@ -597,18 +597,37 @@ impl Unlanded {
     }
 }
 
-/// Each knob key the play set, and the line that last set it.
+/// A knob value a frame refused: its key, and how many `set_knob` calls
+/// the driver had had when it drew that frame.
+#[derive(Clone)]
+pub(crate) struct BadKnob {
+    pub(crate) key: String,
+    pub(crate) sets: usize,
+}
+
+/// Each `set_knob` call the play made, in order, by its key and line.
 #[derive(Default)]
 struct KnobsSet(Vec<(String, &'static Location<'static>)>);
 
 impl KnobsSet {
     fn set(&mut self, key: &str, at: &'static Location<'static>) {
-        self.0.retain(|(set, _)| set != key);
         self.0.push((key.to_owned(), at));
     }
 
+    /// The line that last set `key`.
     fn at(&self, key: &str) -> Option<&'static Location<'static>> {
-        self.0.iter().find(|(set, _)| set == key).map(|(_, at)| *at)
+        self.at_within(key, self.0.len())
+    }
+
+    /// The line that last set `key` among the first `sets` calls:
+    /// a frame the live driver draws on resuming is refused a value
+    /// the play may have set right since.
+    fn at_within(&self, key: &str, sets: usize) -> Option<&'static Location<'static>> {
+        self.0[..sets.min(self.0.len())]
+            .iter()
+            .rev()
+            .find(|(set, _)| set == key)
+            .map(|(_, at)| *at)
     }
 }
 
@@ -1205,7 +1224,7 @@ impl Play<'_> {
         let set_at = self
             .driver
             .bad_knob()
-            .and_then(|key| self.knobs_set.at(&key));
+            .and_then(|bad| self.knobs_set.at_within(&bad.key, bad.sets));
         match set_at {
             Some(at) => error.located(at),
             None => error,

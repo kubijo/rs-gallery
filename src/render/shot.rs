@@ -331,6 +331,7 @@ pub(super) fn shoot_with_globals(
                 trim: shot.trim,
                 trace_dir: trace_dir.clone(),
                 bad_knob: None,
+                sets: 0,
                 view: watch.view,
                 session,
                 size: &mut size,
