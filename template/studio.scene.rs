@@ -7,7 +7,7 @@
 
 use gallery::{matchers::gt, prelude::*};
 
-scene_meta! { title: "Example / Studio" }
+scene_meta! { title: "Plays / Studio" }
 
 const SWATCHES: [(&str, egui::Color32); 12] = [
     ("Coral", egui::Color32::from_rgb(232, 93, 78)),

@@ -399,6 +399,11 @@ pub(crate) trait PlayDriver {
     /// The knob key whose value failed the last frame, when one did.
     fn bad_knob(&self) -> Option<String>;
 
+    /// Why a frame the driver drew of its own accord went wrong, if nothing has said so yet.
+    fn take_failure(&mut self) -> Option<String> {
+        None
+    }
+
     /// Screenshot the canvas for step `index` and return where it was written,
     /// or `None` when this run keeps no trace.
     /// Written per step, so a long play holds no images in memory.
@@ -409,6 +414,11 @@ pub(crate) trait PlayDriver {
 
     /// A step has ended: a recording pauses on it, so the step can be followed.
     fn end_step(&mut self);
+
+    /// A gesture begins (`going`) or ends; gestures may nest.
+    /// A live run pauses only between gestures: inside one, between a press and its release
+    /// or among the characters a `fill` types, what the user does while paused would break it.
+    fn gesture(&mut self, _going: bool) {}
 
     /// The play's log entry `index` began, or ended as `entry` now says.
     fn logged(&mut self, index: usize, entry: &Entry);
@@ -475,9 +485,24 @@ pub(crate) fn query_tree(
 
 /// [`PlayDriver::labels`] over a tree; host code only.
 pub(crate) fn tree_labels(root: AccessKitNode<'_>) -> Vec<String> {
+    tree_labels_within(root, 1.0, None)
+}
+
+/// [`tree_labels`] of the nodes whose box, in points at `pixels_per_point`, overlaps `within`.
+pub(crate) fn tree_labels_within(
+    root: AccessKitNode<'_>,
+    pixels_per_point: f32,
+    within: Option<egui::Rect>,
+) -> Vec<String> {
     let root = TreeNode { node: root };
+    let inside = |node: &AccessKitNode<'_>| {
+        within.is_none_or(|within| points(node.bounding_box(), pixels_per_point).intersects(within))
+    };
     let mut labels: Vec<String> = root
-        .query_all(kittest::By::new().predicate(|node| label(node).is_some_and(|l| !l.is_empty())))
+        .query_all(
+            kittest::By::new()
+                .predicate(move |node| label(node).is_some_and(|l| !l.is_empty()) && inside(node)),
+        )
         .filter_map(|found| label(&found.node))
         .collect();
     let mut seen = std::collections::HashSet::new();
@@ -554,6 +579,7 @@ pub struct Play<'d> {
 }
 
 /// A knob key whose value never landed.
+#[derive(Clone)]
 pub(crate) struct Unlanded {
     pub(crate) key: String,
     /// When the driver knows: the knob couldn't take the value (past its range,
@@ -670,6 +696,13 @@ pub(crate) fn run(entry: &PlayEntry, driver: &mut dyn PlayDriver) -> PlayRun {
         Ok(Err(error)) => Some(error),
         Err(panic) => Some(panicked(panic)),
     };
+    // A failure the driver kept that no look or frame came after to say,
+    // as on a stop while paused after the last step.
+    if failure.is_none()
+        && let Some(why) = play.driver.take_failure()
+    {
+        failure = Some(play.driver_error(why));
+    }
     // A knob may come and go as the scene changes, so a key is held to account
     // only once the play is over, and only if its last value never landed.
     if failure.is_none() {
@@ -840,7 +873,7 @@ impl Play<'_> {
     fn matches(&self, by: &By) -> Vec<Found> {
         self.driver
             .query(by)
-            .unwrap_or_else(|reason| panic::panic_any(Missed(PlayError::new(reason))))
+            .unwrap_or_else(|reason| panic::panic_any(Missed(self.driver_error(reason))))
     }
 
     /// Every widget `by` matches.
@@ -1165,19 +1198,23 @@ impl Play<'_> {
         &self.actions
     }
 
+    /// `why` the driver failed, located at the `set_knob` call if the scene refused its value:
+    /// a bad knob value is that call's fault, not the gesture's that drew the frame.
+    fn driver_error(&self, why: String) -> PlayError {
+        let error = PlayError::new(why);
+        let set_at = self
+            .driver
+            .bad_knob()
+            .and_then(|key| self.knobs_set.at(&key));
+        match set_at {
+            Some(at) => error.located(at),
+            None => error,
+        }
+    }
+
     fn frame(&mut self, events: Vec<Event>) -> PlayResult {
-        if let Err(error) = self.driver.frame(events) {
-            let error = PlayError::new(error);
-            // A bad knob value is the `set_knob` call's fault,
-            // not the gesture's that drew the frame.
-            let set_at = self
-                .driver
-                .bad_knob()
-                .and_then(|key| self.knobs_set.at(&key));
-            return Err(match set_at {
-                Some(at) => error.located(at),
-                None => error,
-            });
+        if let Err(why) = self.driver.frame(events) {
+            return Err(self.driver_error(why));
         }
         self.frame += 1;
         self.actions.extend(self.driver.take_actions());
@@ -1207,7 +1244,10 @@ impl Play<'_> {
         at: &Location<'_>,
         body: impl FnOnce(&mut Self) -> PlayResult,
     ) -> PlayResult {
-        self.entered(What::Gesture { label }, at, body)
+        self.driver.gesture(true);
+        let done = self.entered(What::Gesture { label }, at, body);
+        self.driver.gesture(false);
+        done
     }
 
     /// The one widget `by` matches,
@@ -1219,7 +1259,7 @@ impl Play<'_> {
                 Ok(found) => found,
                 // Waited out: the next frame may draw the widget this one's tree lacks.
                 Err(_) if waited < self.wait_frames => Vec::new(),
-                Err(reason) => return Err(PlayError::new(reason)),
+                Err(reason) => return Err(self.driver_error(reason)),
             };
             match found.len() {
                 1 => return Ok(found.remove(0)),
@@ -1390,7 +1430,7 @@ pub(crate) fn caught<T>(body: impl FnOnce() -> T) -> Result<T, PlayError> {
 
 /// A panic's payload as the failure it reports:
 /// what [`Play::get`] missed, or its message.
-fn panicked(panic: Box<dyn std::any::Any + Send>) -> PlayError {
+pub(crate) fn panicked(panic: Box<dyn std::any::Any + Send>) -> PlayError {
     match panic.downcast::<Missed>() {
         Ok(missed) => missed.0,
         Err(panic) => PlayError::new(

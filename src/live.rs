@@ -1,0 +1,2315 @@
+//! A play on the window's own canvas.
+//!
+//! The play runs on a thread of its own.
+//! Each frame it asks for, [`LivePlugin`] puts its events into the window's next frame and hands back that frame's accessibility tree,
+//! which [`LiveDriver`] searches host-side, as the headless driver searches kittest's.
+
+use std::{
+    collections::HashMap,
+    sync::{Arc, Condvar, Mutex, MutexGuard},
+};
+
+use camino::Utf8PathBuf;
+use egui::accesskit;
+
+use crate::{
+    play::{
+        self, By, Found, PlayDriver, PlayEntry, PlayRun, Quieten, Unlanded,
+        log::{Attachment, AttachmentKind, Entry, Kept},
+        snapshot::{Ask, Look, Verdict},
+    },
+    render::KnobOverride,
+};
+
+/// What the window and a running play share.
+#[derive(Clone, Default)]
+pub(crate) struct Bridge(Arc<(Mutex<Shared>, Condvar)>);
+
+#[derive(Default)]
+struct Shared {
+    /// To ask the window for a frame from the play's thread,
+    /// as egui means it to be used.
+    ctx: Option<egui::Context>,
+    /// Events for the window's next frame, numbered.
+    asked: Option<(u64, Vec<egui::Event>)>,
+    /// The frame drawing the events asked for,
+    /// until its last pass ends.
+    drawing: Option<u64>,
+    drawn: Option<Drawn>,
+    next: u64,
+    /// Counted up by each start, so the window tells a run
+    /// from the one before it even when one ends and
+    /// the next starts between two of its frames.
+    runs: u64,
+    control: Control,
+    /// Whether the play waits on a pause, between gestures;
+    /// a pause asked for mid-gesture parks it once the gesture is over.
+    parked: bool,
+    /// Actions the window's scene reported while the play ran.
+    actions: Vec<String>,
+    /// Knobs the play set, for the window
+    /// to hold from its next frame.
+    knobs: Vec<KnobOverride>,
+    /// The keys the window's knobs haven't taken yet.
+    unlanded: Vec<Unlanded>,
+    /// A knob value the window's last frame refused: its key, and why.
+    refused: Option<(String, String)>,
+    /// Where the window's last frame drew the scene.
+    canvas: Option<egui::Rect>,
+    /// Releases of what a play held when it ended,
+    /// for the window's next frame: left pressed,
+    /// they would drag on under the user's pointer.
+    release: Vec<egui::Event>,
+    log: Vec<Entry>,
+    /// Set once the play is over.
+    run: Option<PlayRun>,
+    running: bool,
+}
+
+/// What a frame a play asked for came to.
+struct Drawn {
+    frame: u64,
+    /// A knob value the frame refused: its key, and why.
+    refused: Option<(String, String)>,
+    tree: Option<accesskit::TreeUpdate>,
+    sight: HashMap<accesskit::NodeId, egui::Rect>,
+    canvas: Option<egui::Rect>,
+    pixels_per_point: f32,
+}
+
+/// How a running play goes on.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub(crate) enum Control {
+    #[default]
+    Run,
+    Pause,
+    /// Run until the next step ends, then pause.
+    Step,
+    Stop,
+}
+
+impl Bridge {
+    fn lock(&self) -> MutexGuard<'_, Shared> {
+        self.0
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Run `entry` on a thread of its own, its frames drawn
+    /// by the window `ctx` belongs to, which draws with `renderer`.
+    pub(crate) fn start(&self, ctx: &egui::Context, entry: PlayEntry, renderer: &'static str) {
+        ctx.enable_accesskit();
+        {
+            let mut shared = self.lock();
+            *shared = Shared {
+                ctx: Some(ctx.clone()),
+                running: true,
+                next: shared.next,
+                runs: shared.runs + 1,
+                release: std::mem::take(&mut shared.release),
+                ..Shared::default()
+            };
+        }
+        let bridge = self.clone();
+        let spawned = std::thread::Builder::new()
+            .name("gallery-play".to_owned())
+            .spawn(move || {
+                let mut driver = LiveDriver {
+                    bridge: bridge.clone(),
+                    tree: None,
+                    sight: HashMap::new(),
+                    canvas: None,
+                    pixels_per_point: 1.0,
+                    bad_knob: None,
+                    renderer,
+                    reference: None,
+                    held: Vec::new(),
+                    pointer: None,
+                    modifiers: egui::Modifiers::NONE,
+                    gestures: 0,
+                    frames: 0,
+                    failed: None,
+                };
+                // The play's body catches its own panics;
+                // a frame this thread draws for it must not
+                // end the thread either, leaving the window
+                // to a play that never ends.
+                let run = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    match driver.draw(Vec::new()) {
+                        Ok(()) => play::run(&entry, &mut driver),
+                        Err(stopped) => PlayRun {
+                            log: Vec::new(),
+                            frames: 0,
+                            failure: Some(play::PlayError::new(stopped)),
+                        },
+                    }
+                }))
+                .unwrap_or_else(|panic| PlayRun {
+                    log: bridge.lock().log.clone(),
+                    frames: driver.frames,
+                    failure: Some(play::panicked(panic)),
+                });
+                let click_dist = bridge
+                    .lock()
+                    .ctx
+                    .as_ref()
+                    .map_or(DEFAULT_CLICK_DIST, |ctx| {
+                        ctx.options(|options| options.input_options.max_click_dist)
+                    });
+                let release = driver.releases(click_dist);
+                let mut shared = bridge.lock();
+                shared.run = Some(run);
+                shared.running = false;
+                shared.parked = false;
+                shared.release.extend(release);
+                // Kept no longer than the play runs:
+                // the context holds this plugin and the plugin this bridge,
+                // so keeping it would never let the context go.
+                if let Some(ctx) = shared.ctx.take() {
+                    ctx.request_repaint_of(egui::ViewportId::ROOT);
+                }
+            });
+        if let Err(error) = spawned {
+            let mut shared = self.lock();
+            shared.running = false;
+            shared.ctx = None;
+            shared.run = Some(PlayRun {
+                log: Vec::new(),
+                frames: 0,
+                failure: Some(play::PlayError::new(format!(
+                    "start the play's thread: {error}"
+                ))),
+            });
+        }
+    }
+
+    /// A play standing at `log`, running or paused,
+    /// or over as `run` says, for a shell scene to show.
+    #[cfg(feature = "shell-scenes")]
+    pub(crate) fn posed(log: Vec<Entry>, run: Option<PlayRun>, paused: bool) -> Self {
+        let bridge = Self::default();
+        *bridge.lock() = Shared {
+            control: if paused { Control::Pause } else { Control::Run },
+            parked: paused,
+            running: run.is_none(),
+            log,
+            run,
+            ..Shared::default()
+        };
+        bridge
+    }
+
+    /// Go on as `control` says; a stop stands until the next start.
+    pub(crate) fn control(&self, control: Control) {
+        let mut shared = self.lock();
+        shared.go_on(control);
+        self.0.1.notify_all();
+        if let Some(ctx) = &shared.ctx {
+            ctx.request_repaint_of(egui::ViewportId::ROOT);
+        }
+    }
+
+    pub(crate) fn running(&self) -> bool {
+        self.lock().running
+    }
+
+    /// Whether the play waits on a pause;
+    /// a pause asked for mid-gesture waits for its end.
+    pub(crate) fn paused(&self) -> bool {
+        self.lock().parked
+    }
+
+    /// Whether a pause is asked for and the play
+    /// is finishing its gesture first.
+    pub(crate) fn pausing(&self) -> bool {
+        let shared = self.lock();
+        shared.control == Control::Pause && !shared.parked
+    }
+
+    /// The running or last play's log as it stands.
+    pub(crate) fn log(&self) -> Vec<Entry> {
+        self.lock().log.clone()
+    }
+
+    pub(crate) fn clear_log(&self) {
+        self.lock().log.clear();
+    }
+
+    /// The last play's outcome, once it is over.
+    pub(crate) fn take_run(&self) -> Option<PlayRun> {
+        self.lock().run.take()
+    }
+
+    /// The knobs a running play set since the last frame.
+    pub(crate) fn take_knobs(&self) -> Vec<KnobOverride> {
+        std::mem::take(&mut self.lock().knobs)
+    }
+
+    /// What the window's knobs made of the play's values this frame:
+    /// the keys yet to land, and a value refused, by its key, if one was.
+    pub(crate) fn held(&self, unlanded: Vec<Unlanded>, refused: Option<(String, String)>) {
+        let mut shared = self.lock();
+        shared.unlanded = unlanded;
+        shared.refused = refused;
+    }
+
+    /// Where the window draws the scene this frame,
+    /// the only part a play's gestures may reach.
+    pub(crate) fn report_canvas(&self, canvas: egui::Rect) {
+        self.lock().canvas = Some(canvas);
+    }
+
+    /// Actions the window's scene reported this frame, for a running play.
+    pub(crate) fn report(&self, actions: &[String]) {
+        let mut shared = self.lock();
+        if shared.running {
+            shared.actions.extend_from_slice(actions);
+        }
+    }
+
+    /// Wait while a pause is asked, parked.
+    fn park<'s>(&'s self, mut shared: MutexGuard<'s, Shared>) -> MutexGuard<'s, Shared> {
+        // Parked again on each wake: a resume
+        // and a new pause can both come before it.
+        while shared.control == Control::Pause {
+            if !shared.parked {
+                shared.parked = true;
+                if let Some(ctx) = &shared.ctx {
+                    ctx.request_repaint_of(egui::ViewportId::ROOT);
+                }
+            }
+            shared = self
+                .0
+                .1
+                .wait(shared)
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+        }
+        shared.parked = false;
+        shared
+    }
+
+    /// Draw a frame with `events` and wait for what it came to.
+    /// A pause holds it first only where it `may_pause`: between gestures, not inside one.
+    fn frame(&self, events: Vec<egui::Event>, may_pause: bool) -> Result<Drawn, Stopped> {
+        let woken = &self.0.1;
+        let mut shared = self.lock();
+        if may_pause {
+            shared = self.park(shared);
+        }
+        if shared.control == Control::Stop {
+            return Err(Stopped { delivered: false });
+        }
+        let frame = shared.next;
+        shared.next += 1;
+        shared.asked = Some((frame, events));
+        if let Some(ctx) = &shared.ctx {
+            ctx.request_repaint_of(egui::ViewportId::ROOT);
+        }
+        loop {
+            if shared.control == Control::Stop {
+                let withheld = shared.asked.take_if(|(asked, _)| *asked == frame);
+                return Err(Stopped {
+                    delivered: withheld.is_none(),
+                });
+            }
+            if let Some(drawn) = shared.drawn.take_if(|drawn| drawn.frame == frame) {
+                return Ok(drawn);
+            }
+            shared = woken
+                .wait(shared)
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+        }
+    }
+}
+
+impl Shared {
+    /// [`Bridge::control`], under the lock already held.
+    fn go_on(&mut self, control: Control) {
+        if self.control != Control::Stop {
+            self.control = control;
+        }
+        if self.control != Control::Pause {
+            self.parked = false;
+        }
+    }
+
+    fn answer(&mut self, asked: Asked) {
+        match asked {
+            Asked::Nothing => {}
+            Asked::Stop => self.go_on(Control::Stop),
+            Asked::Pause => self.go_on(Control::Pause),
+            Asked::Resume => self.go_on(Control::Run),
+        }
+    }
+}
+
+/// What the user's keys ask of a running play.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Asked {
+    Nothing,
+    Stop,
+    Pause,
+    Resume,
+}
+
+impl Asked {
+    /// What `self` and then `later` ask together: a stop stands.
+    fn then(self, later: Self) -> Self {
+        match (self, later) {
+            (Self::Stop, _) | (_, Self::Nothing) => self,
+            _ => later,
+        }
+    }
+}
+
+/// Escape stops a play, Space pauses it, or resumes it once a pause is `pause_asked`;
+/// what `users` hold down in `window` says a press from its repeats.
+fn asked_by(
+    event: &egui::Event,
+    pause_asked: bool,
+    window: egui::ViewportId,
+    users: &mut Users,
+) -> Option<Asked> {
+    let egui::Event::Key {
+        key: key @ (egui::Key::Escape | egui::Key::Space),
+        physical_key,
+        pressed,
+        ..
+    } = event
+    else {
+        return None;
+    };
+    let first = users.pressing(
+        window,
+        Keyed {
+            key: *key,
+            physical_key: *physical_key,
+        },
+        *pressed,
+    );
+    Some(match (first, *key, pause_asked) {
+        (false, ..) => Asked::Nothing,
+        (true, egui::Key::Escape, _) => Asked::Stop,
+        (true, _, true) => Asked::Resume,
+        (true, _, false) => Asked::Pause,
+    })
+}
+
+fn press(down: &mut Vec<egui::Key>, key: egui::Key, pressed: bool) {
+    down.retain(|was| *was != key);
+    if pressed {
+        down.push(key);
+    }
+}
+
+/// A key event's key, as egui-winit 0.36 names it from what it types,
+/// and its physical key, if winit has one.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+struct Keyed {
+    key: egui::Key,
+    physical_key: Option<egui::Key>,
+}
+
+impl Keyed {
+    /// The key `event` presses or lets go of, and whether it presses.
+    fn of(event: &egui::Event) -> Option<(Self, bool)> {
+        match event {
+            egui::Event::Key {
+                key,
+                physical_key,
+                pressed,
+                ..
+            } => Some((
+                Self {
+                    key: *key,
+                    physical_key: *physical_key,
+                },
+                *pressed,
+            )),
+            _ => None,
+        }
+    }
+
+    /// The key by its physical key, the same for its press and its release:
+    /// by name, Shift+1 is pressed as "!", but let go of after Shift as "1".
+    /// egui-winit gives a key and its numpad twin, such as 1 or Enter, the same one.
+    fn at(self) -> egui::Key {
+        self.physical_key.unwrap_or(self.key)
+    }
+}
+
+/// Whether `event` is the text of a key press `after` one kept from the window
+/// that [types](types_text).
+fn typed(event: &egui::Event, after: bool) -> bool {
+    after && matches!(event, egui::Event::Text(_))
+}
+
+/// Whether egui-winit 0.36 types text for `event`, sent as the event right after it:
+/// a press of a character key, with no command held.
+fn types_text(event: &egui::Event) -> bool {
+    use egui::Key as K;
+    let egui::Event::Key {
+        key,
+        pressed: true,
+        modifiers,
+        ..
+    } = event
+    else {
+        return false;
+    };
+    // Letters and digits are the keys named by one character.
+    let character = key.name().chars().count() == 1
+        || matches!(
+            key,
+            K::Space
+                | K::Colon
+                | K::Comma
+                | K::Minus
+                | K::Period
+                | K::Plus
+                | K::Equals
+                | K::Semicolon
+                | K::Backslash
+                | K::Slash
+                | K::Pipe
+                | K::Questionmark
+                | K::Exclamationmark
+                | K::OpenBracket
+                | K::CloseBracket
+                | K::OpenCurlyBracket
+                | K::CloseCurlyBracket
+                | K::Backtick
+                | K::Quote
+                | K::IntlBackslash
+        );
+    character && !(modifiers.command || modifiers.ctrl || modifiers.mac_cmd)
+}
+
+/// A clipboard chord, which egui-winit 0.36 sends as an event of its own
+/// in place of its key's press: only the key's release says it is let go of.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Chord {
+    Cut,
+    Copy,
+    Paste,
+}
+
+impl Chord {
+    fn of(event: &egui::Event) -> Option<Self> {
+        match event {
+            egui::Event::Cut => Some(Self::Cut),
+            egui::Event::Copy => Some(Self::Copy),
+            egui::Event::Paste(_) => Some(Self::Paste),
+            _ => None,
+        }
+    }
+
+    /// The keys that make it, as egui-winit's `is_cut_command` and its kin have them:
+    /// Delete and Insert only on Windows.
+    fn keys(self) -> &'static [egui::Key] {
+        const WINDOWS: bool = cfg!(target_os = "windows");
+        match self {
+            Self::Cut if WINDOWS => &[egui::Key::Cut, egui::Key::X, egui::Key::Delete],
+            Self::Cut => &[egui::Key::Cut, egui::Key::X],
+            Self::Copy if WINDOWS => &[egui::Key::Copy, egui::Key::C, egui::Key::Insert],
+            Self::Copy => &[egui::Key::Copy, egui::Key::C],
+            Self::Paste if WINDOWS => &[egui::Key::Paste, egui::Key::V, egui::Key::Insert],
+            Self::Paste => &[egui::Key::Paste, egui::Key::V],
+        }
+    }
+}
+
+/// A frame of a stopped play: whether its events reached the window before the stop.
+struct Stopped {
+    delivered: bool,
+}
+
+/// Why a stopped play's frame wasn't drawn.
+const STOPPED: &str = "the play was stopped";
+
+/// egui's default `max_click_dist`, should the bridge hold no window.
+const DEFAULT_CLICK_DIST: f32 = 6.0;
+
+/// The pointer at `pos` goes out and back, before a button held is let go of
+/// without a click: egui counts none once a press has moved past `click_dist`,
+/// and twice that from `pos` is past it from a press anywhere within it.
+/// Back again, a dragged widget ends where it was.
+fn away_and_back(pos: egui::Pos2, click_dist: f32) -> [egui::Event; 2] {
+    [
+        egui::Event::PointerMoved(pos + egui::vec2(2.0 * click_dist + 1.0, 0.0)),
+        egui::Event::PointerMoved(pos),
+    ]
+}
+
+/// The window's side of a [`Bridge`]: a play's events
+/// into a frame, and that frame's tree out.
+pub(crate) struct LivePlugin {
+    bridge: Bridge,
+    /// The viewports whose passes are open:
+    /// another window's pass can run inside the canvas's.
+    passes: Vec<egui::ViewportId>,
+    /// What of the user's input the window holds down.
+    users: Users,
+    /// Whether the play had the pointer last frame:
+    /// running, neither parked nor stopping.
+    had_pointer: bool,
+    /// The run going on last frame, by its count.
+    ran: Option<u64>,
+    /// The widget with focus when the play parked,
+    /// to give it back on resume.
+    focus: Option<egui::Id>,
+    /// Whether the user's keys and modifiers
+    /// are still to be let go of for the run going on.
+    keys_owed: bool,
+    /// Where the window last heard the play's pointer go,
+    /// to put it back when the play takes over again:
+    /// parked, the user's pointer moves it.
+    plays_pointer: Option<egui::Pos2>,
+    /// What to do with the focus once the window's own pass begins:
+    /// before then, egui's memory may still point at another window's.
+    focusing: Focusing,
+}
+
+/// What [`LivePlugin`] does with the focus as the window's pass begins.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+enum Focusing {
+    #[default]
+    Nothing,
+    /// The play parked: note what has focus.
+    Note,
+    /// The play takes over again: a click on Resume took the scene's focus away.
+    GiveBack,
+}
+
+/// What of the user's input the window holds down, as egui last heard of it.
+#[derive(Default)]
+struct Users {
+    /// Buttons whose press reached the window,
+    /// so their release does too, wherever it lands.
+    buttons: Vec<egui::PointerButton>,
+    /// Keys whose press reached the window, by name, as egui holds them down:
+    /// one pressed as "1" and repeated after Shift as "!" is held under both.
+    keys: Vec<Keyed>,
+    /// The modifiers the user holds, heard of or not.
+    modifiers: egui::Modifiers,
+    /// Whether the window has focus, as last heard of while a play ran:
+    /// losing it would drop the keys and modifiers the play holds.
+    focused: Option<bool>,
+    /// The keys down in each window, heard of or not, by [physical key](Keyed::at),
+    /// to tell a press from its repeats: egui only tells them apart later,
+    /// once the frame begins.
+    down: Vec<(egui::ViewportId, egui::Key)>,
+    /// Keys, by physical key, whose press a play took, or that were let go of
+    /// for the window while still held: the window would take
+    /// a repeat for a fresh press, even once the play is over.
+    taken: Vec<egui::Key>,
+    /// Clipboard chords a play took, kept from the window as `taken` keys are,
+    /// until one of their keys is let go of.
+    chords: Vec<Chord>,
+    /// Where the user's pointer was last, heard of or not.
+    pointer: Option<egui::Pos2>,
+    /// Whether the user's pointer has left the window since.
+    gone: bool,
+}
+
+impl Users {
+    /// Keep track of what `events`, all reaching the window, press and release.
+    fn heard(&mut self, events: &[egui::Event]) {
+        for event in events {
+            match event {
+                egui::Event::PointerButton {
+                    button, pressed, ..
+                } => {
+                    self.buttons.retain(|was| was != button);
+                    if *pressed {
+                        self.buttons.push(*button);
+                    }
+                }
+                egui::Event::ModifiersChanged(modifiers) => self.modifiers = *modifiers,
+                egui::Event::WindowFocused(false) => self.keys.clear(),
+                _ => {}
+            }
+            if let Some((key, pressed)) = Keyed::of(event) {
+                self.keys.retain(|was| was.key != key.key);
+                if pressed {
+                    self.keys.push(key);
+                }
+            }
+            self.moved(event);
+        }
+    }
+
+    /// Keep track of a key the play takes from the window, pressed or not;
+    /// whether it is a press rather than a repeat.
+    fn pressing(&mut self, window: egui::ViewportId, key: Keyed, pressed: bool) -> bool {
+        let first = self.went(window, key, pressed);
+        // A repeat of a press the window heard leaves its release to the window.
+        if first {
+            press(&mut self.taken, key.at(), true);
+        } else if !pressed {
+            self.released(key);
+        }
+        first
+    }
+
+    /// Keep track of `key` going down in `window`, or up in all of them;
+    /// whether it went down afresh.
+    fn went(&mut self, window: egui::ViewportId, key: Keyed, pressed: bool) -> bool {
+        let first = pressed && !self.down.contains(&(window, key.at()));
+        if first {
+            self.down.push((window, key.at()));
+        } else if !pressed {
+            self.down.retain(|(_, was)| *was != key.at());
+        }
+        first
+    }
+
+    /// `key` is let go of: neither it nor a chord it makes is taken any more.
+    fn released(&mut self, key: Keyed) {
+        self.taken.retain(|was| *was != key.at());
+        self.chords.retain(|chord| !chord.keys().contains(&key.key));
+    }
+
+    /// Whether the window is kept from hearing `key`,
+    /// [taken](Self::taken) by itself or by a chord it makes.
+    fn held_back(&self, key: Keyed) -> bool {
+        self.taken.contains(&key.at())
+            || self
+                .chords
+                .iter()
+                .any(|chord| chord.keys().contains(&key.key))
+    }
+
+    /// Keep track of where `event` leaves the user's pointer.
+    fn moved(&mut self, event: &egui::Event) {
+        match event {
+            egui::Event::PointerMoved(at) | egui::Event::PointerButton { pos: at, .. } => {
+                self.pointer = Some(*at);
+                self.gone = false;
+            }
+            egui::Event::PointerGone => self.gone = true,
+            _ => {}
+        }
+    }
+
+    /// The user's pointer as the window should have it again, the play over.
+    fn pointer_back(&self) -> egui::Event {
+        match self.pointer {
+            Some(at) if !self.gone => egui::Event::PointerMoved(at),
+            _ => egui::Event::PointerGone,
+        }
+    }
+
+    /// Drop from `events` what is left of the presses a play [took](Self::taken),
+    /// the text their repeats type with them, as `window` hears them.
+    fn drop_taken(&mut self, events: &mut Vec<egui::Event>, window: egui::ViewportId) {
+        let mut typing = false;
+        for event in std::mem::take(events) {
+            if event == egui::Event::WindowFocused(false) {
+                self.lost_focus(window);
+            }
+            self.heard_key(window, &event);
+            let (keep, types) = match Keyed::of(&event) {
+                Some((key, pressed)) => {
+                    let held = self.held_back(key);
+                    if !pressed {
+                        self.released(key);
+                    }
+                    (!held, held && types_text(&event))
+                }
+                None => {
+                    let chord = Chord::of(&event).is_some_and(|chord| self.chords.contains(&chord));
+                    (!chord && !typed(&event, typing), false)
+                }
+            };
+            typing = types;
+            if keep {
+                events.push(event);
+            }
+        }
+    }
+
+    /// Keep track of the key `event` presses or lets go of in `window`:
+    /// one held into a run repeats, and one let go of is pressed anew.
+    fn heard_key(&mut self, window: egui::ViewportId, event: &egui::Event) {
+        if let Some((key, pressed)) = Keyed::of(event) {
+            // Taken but not down, it was let go of as its window [lost focus](Self::lost_focus).
+            if self.went(window, key, pressed) {
+                self.taken.retain(|was| *was != key.at());
+            }
+        }
+    }
+
+    /// Forget the keys held in `window`, as egui does once it loses focus:
+    /// on Wayland and macOS, a key let go of elsewhere sends no release.
+    /// A taken key stays taken until pressed anew, as Windows sends
+    /// its release once the focus is already lost.
+    fn lost_focus(&mut self, window: egui::ViewportId) {
+        self.down.retain(|(was, _)| *was != window);
+        // Only the main window's run takes chords.
+        if window == egui::ViewportId::ROOT {
+            self.chords.clear();
+        }
+    }
+
+    /// Let go, for the window, of what the user holds, as a play takes over:
+    /// a held button would drag along with the play's pointer.
+    ///
+    /// `keys` too at a run's first take-over, as the keyboard
+    /// is the play's from then on.
+    ///
+    /// A button is let go of with no click, as a still pointer
+    /// would make one, and where the pointer was last seen
+    /// if it has left the window since.
+    fn let_go(
+        &mut self,
+        pointer: Option<egui::Pos2>,
+        keys: bool,
+        click_dist: f32,
+    ) -> Vec<egui::Event> {
+        let pos = pointer.or(self.pointer).unwrap_or_default();
+        let mut released: Vec<egui::Event> = Vec::new();
+        if !self.buttons.is_empty() {
+            released.extend(away_and_back(pos, click_dist));
+        }
+        released.extend(
+            self.buttons
+                .drain(..)
+                .map(|button| egui::Event::PointerButton {
+                    pos,
+                    button,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                }),
+        );
+        if keys {
+            released.extend(self.let_go_of_keys());
+            if !self.modifiers.is_none() {
+                released.push(egui::Event::ModifiersChanged(egui::Modifiers::NONE));
+            }
+        }
+        released
+    }
+
+    /// Let go of the keys the window holds; one the user still holds is taken
+    /// from then on, or its next repeat would reach the window as a fresh press.
+    fn let_go_of_keys(&mut self) -> Vec<egui::Event> {
+        let released: Vec<egui::Event> = self
+            .keys
+            .iter()
+            .map(|key| egui::Event::Key {
+                key: key.key,
+                physical_key: key.physical_key,
+                pressed: false,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            })
+            .collect();
+        for key in self.keys.drain(..) {
+            if self.down.contains(&(egui::ViewportId::ROOT, key.at())) {
+                press(&mut self.taken, key.at(), true);
+            }
+        }
+        released
+    }
+}
+
+impl LivePlugin {
+    pub(crate) fn new(bridge: Bridge) -> Self {
+        Self {
+            bridge,
+            passes: Vec::new(),
+            users: Users::default(),
+            had_pointer: false,
+            ran: None,
+            focus: None,
+            keys_owed: false,
+            plays_pointer: None,
+            focusing: Focusing::Nothing,
+        }
+    }
+}
+
+impl egui::Plugin for LivePlugin {
+    fn debug_name(&self) -> &'static str {
+        "gallery-live"
+    }
+
+    fn input_hook(&mut self, ctx: &egui::Context, input: &mut egui::RawInput) {
+        self.passes.push(input.viewport_id);
+        let mut shared = self.bridge.lock();
+        let pause_asked = shared.control == Control::Pause;
+        if input.viewport_id != egui::ViewportId::ROOT {
+            // Another window's pointer is its own,
+            // but Escape and Space answer for the play there too.
+            let window = input.viewport_id;
+            if shared.running {
+                let mut asked = Asked::Nothing;
+                let users = &mut self.users;
+                let mut typing = false;
+                input.events.retain(|event| {
+                    if *event == egui::Event::WindowFocused(false) {
+                        users.lost_focus(window);
+                    }
+                    // Escape or Space let go of reaches this window, unless the play took its press.
+                    let heard = Keyed::of(event)
+                        .is_some_and(|(key, pressed)| !pressed && !users.held_back(key));
+                    let (keep, types) = match asked_by(event, pause_asked, window, users) {
+                        Some(by) => {
+                            asked = asked.then(by);
+                            (heard, types_text(event))
+                        }
+                        None => {
+                            users.heard_key(window, event);
+                            // A key taken in the main window can be let go of in this one.
+                            let keep = match Keyed::of(event) {
+                                Some((key, false)) => {
+                                    let heard = !users.held_back(key);
+                                    users.released(key);
+                                    heard
+                                }
+                                _ => !typed(event, typing),
+                            };
+                            (keep, false)
+                        }
+                    };
+                    typing = types;
+                    keep
+                });
+                shared.answer(asked);
+                self.bridge.0.1.notify_all();
+            } else {
+                self.users.drop_taken(&mut input.events, window);
+            }
+            return;
+        }
+        let mut pointer = ctx.input_for(egui::ViewportId::ROOT, |input| input.pointer.latest_pos());
+        if shared.running {
+            let lock = Lock {
+                canvas: shared.canvas,
+                parked: shared.parked,
+                pause_asked,
+                pointer,
+            };
+            let asked;
+            (asked, pointer) = keep_users(input, &lock, &mut self.users);
+            shared.answer(asked);
+            self.bridge.0.1.notify_all();
+        }
+        let run = shared.running.then_some(shared.runs);
+        let started = run.is_some() && run != self.ran;
+        let ended = self.ran.is_some() && run != self.ran;
+        // Never taken over, the window still holds the keys it heard pressed before the run;
+        // let go of before this frame's own are heard, or a key pressed now would go too.
+        let owed = if ended && self.keys_owed {
+            self.users.let_go_of_keys()
+        } else {
+            Vec::new()
+        };
+        if !shared.running {
+            self.users
+                .drop_taken(&mut input.events, egui::ViewportId::ROOT);
+            self.users.heard(&input.events);
+        }
+        // What the play let go of goes before the user's own input of this frame,
+        // and what was held back of the user's while it ran goes after the play's.
+        let mut first = std::mem::take(&mut shared.release);
+        if ended {
+            first.extend(owed);
+            // What the user did with the modifiers and the pointer meanwhile went unheard.
+            first.push(egui::Event::ModifiersChanged(self.users.modifiers));
+            first.push(self.users.pointer_back());
+            first.extend(self.users.focused.take().map(egui::Event::WindowFocused));
+            self.plays_pointer = None;
+            self.focus = None;
+            self.focusing = Focusing::Nothing;
+            self.had_pointer = false;
+            self.keys_owed = false;
+        }
+        // Owed until the play first takes over,
+        // which a run parked from its start puts off.
+        self.keys_owed |= started;
+        input.events.splice(0..0, first);
+        // A stopping play takes nothing over: the user's drag goes on.
+        let has_pointer = shared.running && !shared.parked && shared.control != Control::Stop;
+        if has_pointer && !self.had_pointer {
+            let click_dist = ctx.options(|options| options.input_options.max_click_dist);
+            let released =
+                self.users
+                    .let_go(pointer, std::mem::take(&mut self.keys_owed), click_dist);
+            input.events.extend(released);
+            if !started {
+                self.focusing = Focusing::GiveBack;
+                // What the play does next may hang on its pointer, such as a hover's tooltip.
+                input
+                    .events
+                    .extend(self.plays_pointer.map(egui::Event::PointerMoved));
+            }
+        }
+        if shared.parked && self.had_pointer {
+            self.focusing = Focusing::Note;
+        }
+        self.had_pointer = has_pointer;
+        self.ran = run;
+        if shared.running
+            && shared.control != Control::Stop
+            && shared.drawing.is_none()
+            && let Some((frame, events)) = shared.asked.take()
+        {
+            for event in &events {
+                if let egui::Event::PointerMoved(at) | egui::Event::PointerButton { pos: at, .. } =
+                    event
+                {
+                    self.plays_pointer = Some(*at);
+                }
+            }
+            input.events.extend(events);
+            shared.drawing = Some(frame);
+        }
+    }
+
+    fn on_begin_pass(&mut self, ui: &mut egui::Ui) {
+        let ctx = ui.ctx();
+        if ctx.viewport_id() != egui::ViewportId::ROOT {
+            return;
+        }
+        match std::mem::take(&mut self.focusing) {
+            Focusing::Nothing => {}
+            Focusing::Note => self.focus = ctx.memory(|memory| memory.focused()),
+            Focusing::GiveBack => {
+                if let Some(focused) = self.focus.take() {
+                    ctx.memory_mut(|memory| memory.request_focus(focused));
+                }
+            }
+        }
+    }
+
+    fn output_hook(&mut self, ctx: &egui::Context, output: &mut egui::FullOutput) {
+        if self.passes.pop() != Some(egui::ViewportId::ROOT) {
+            return;
+        }
+        let mut shared = self.bridge.lock();
+        let Some(frame) = shared.drawing else {
+            return;
+        };
+        // A pass about to be discarded isn't the frame anyone sees;
+        // egui draws the next one within the same run.
+        // At the pass limit egui still records the request, but paints the pass.
+        let passes = output.platform_output.num_completed_passes;
+        if output.platform_output.requested_discard()
+            && passes < ctx.options(|options| options.max_passes.get())
+        {
+            return;
+        }
+        shared.drawing = None;
+        let refused = shared.refused.take();
+        shared.drawn = Some(Drawn {
+            frame,
+            refused,
+            tree: output.platform_output.accesskit_update.clone(),
+            sight: sight(ctx),
+            canvas: shared.canvas,
+            pixels_per_point: ctx.pixels_per_point(),
+        });
+        drop(shared);
+        self.bridge.0.1.notify_all();
+    }
+}
+
+/// What a running play leaves the user.
+struct Lock {
+    canvas: Option<egui::Rect>,
+    parked: bool,
+    pause_asked: bool,
+    /// Where egui's pointer was before this frame.
+    pointer: Option<egui::Pos2>,
+}
+
+/// Strip the user's input, before the play's own is added,
+/// to what can't reach the scene, keeping `users` to what does;
+/// what Escape or Space asked of the play, and where egui's pointer
+/// is once what got through has moved it.
+///
+/// The canvas is the play's alone, and so is the keyboard:
+/// Escape stops the play, Space pauses it or resumes it.
+///
+/// egui has one pointer, which the user and the play share,
+/// so while the play goes on none of the user's pointer gets through:
+/// any of it would move or end the play's gestures, and the play's
+/// would spoil the user's clicks.
+///
+/// Parked between gestures, the pointer works anywhere
+/// but the canvas, and so does the wheel.
+fn keep_users(
+    input: &mut egui::RawInput,
+    lock: &Lock,
+    users: &mut Users,
+) -> (Asked, Option<egui::Pos2>) {
+    let outside = |at: egui::Pos2| lock.canvas.is_none_or(|canvas| !canvas.contains(at));
+    let mut pointer = lock.pointer;
+    let mut asked = Asked::Nothing;
+    input.events.retain(|event| {
+        if let Some(by) = asked_by(event, lock.pause_asked, egui::ViewportId::ROOT, users) {
+            asked = asked.then(by);
+            return false;
+        }
+        if let Some(chord) = Chord::of(event) {
+            if !users.chords.contains(&chord) {
+                users.chords.push(chord);
+            }
+            return false;
+        }
+        if let Some((key, pressed)) = Keyed::of(event) {
+            users.pressing(egui::ViewportId::ROOT, key, pressed);
+            return false;
+        }
+        users.moved(event);
+        match event {
+            egui::Event::PointerButton {
+                pos,
+                button,
+                pressed: true,
+                ..
+            } => {
+                let keep = lock.parked && outside(*pos);
+                if keep {
+                    users.buttons.push(*button);
+                    pointer = Some(*pos);
+                }
+                keep
+            }
+            egui::Event::PointerButton {
+                pos,
+                button,
+                pressed: false,
+                ..
+            } => {
+                let keep = users.buttons.contains(button);
+                if keep {
+                    users.buttons.retain(|was| was != button);
+                    pointer = Some(*pos);
+                }
+                keep
+            }
+            egui::Event::PointerMoved(at) => {
+                let keep = lock.parked && outside(*at);
+                if keep {
+                    pointer = Some(*at);
+                }
+                keep
+            }
+            egui::Event::MouseWheel { .. } => lock.parked && pointer.is_some_and(outside),
+            egui::Event::PointerGone => {
+                if lock.parked {
+                    pointer = None;
+                }
+                lock.parked
+            }
+            egui::Event::ModifiersChanged(modifiers) => {
+                users.modifiers = *modifiers;
+                false
+            }
+            egui::Event::WindowFocused(focused) => {
+                users.focused = Some(*focused);
+                // `keys` stays: egui only forgets its own once this reaches it,
+                // which a focus regained meanwhile takes the place of.
+                if !*focused {
+                    users.lost_focus(egui::ViewportId::ROOT);
+                }
+                false
+            }
+            egui::Event::Screenshot { .. } => true,
+            _ => false,
+        }
+    });
+    (asked, pointer)
+}
+
+/// The part of each widget a pointer can reach, by its node,
+/// as [`crate::render::shown`] works it out for one.
+fn sight(ctx: &egui::Context) -> HashMap<accesskit::NodeId, egui::Rect> {
+    let widgets: Vec<(accesskit::NodeId, egui::LayerId, egui::Rect)> = ctx.viewport(|viewport| {
+        viewport
+            .prev_pass
+            .widgets
+            .layers()
+            .flat_map(|(_, rects)| rects)
+            .map(|widget| {
+                (
+                    widget.id.accesskit_id(),
+                    widget.layer_id,
+                    widget.interact_rect,
+                )
+            })
+            .collect()
+    });
+    widgets
+        .into_iter()
+        .map(|(node, layer, rect)| (node, crate::render::shown(ctx, layer, rect)))
+        .collect()
+}
+
+/// A play's way into the window, from the play's own thread.
+pub(crate) struct LiveDriver {
+    bridge: Bridge,
+    tree: Option<kittest::State>,
+    sight: HashMap<accesskit::NodeId, egui::Rect>,
+    /// Where the scene is drawn: a play sees
+    /// and reaches nothing of the window around it.
+    canvas: Option<egui::Rect>,
+    pixels_per_point: f32,
+    bad_knob: Option<String>,
+    /// The window's renderer, by the name its references go by.
+    renderer: &'static str,
+    /// The committed reference of the check
+    /// last compared, if there is one.
+    reference: Option<Utf8PathBuf>,
+    /// What the play has pressed and not let go of yet.
+    held: Vec<Held>,
+    /// Where the play's pointer last was.
+    pointer: Option<egui::Pos2>,
+    /// The modifiers the play holds.
+    modifiers: egui::Modifiers,
+    /// How many gestures are going on, nested;
+    /// a pause waits for none to be.
+    gestures: u32,
+    /// The frames the play has drawn, as it counts them,
+    /// for a run it couldn't count to the end.
+    frames: u32,
+    /// Why a frame drawn by a hook that can't return an error went wrong,
+    /// for the play's next look or frame, or else its end, to say.
+    failed: Option<String>,
+}
+
+/// A button or key a play holds down.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Held {
+    Button(egui::PointerButton),
+    Key(egui::Key),
+}
+
+fn hold(held: &mut Vec<Held>, what: Held, pressed: bool) {
+    if pressed {
+        held.push(what);
+    } else {
+        held.retain(|was| *was != what);
+    }
+}
+
+impl LiveDriver {
+    fn draw(&mut self, events: Vec<egui::Event>) -> Result<(), String> {
+        if let Some(why) = self.failed.take() {
+            return Err(why);
+        }
+        let may_pause = self.gestures == 0 && self.held.is_empty();
+        let mut after = (self.held.clone(), self.pointer, self.modifiers);
+        for event in &events {
+            let (held, pointer, modifiers) = &mut after;
+            match event {
+                egui::Event::PointerButton {
+                    button,
+                    pressed,
+                    pos,
+                    ..
+                } => {
+                    *pointer = Some(*pos);
+                    hold(held, Held::Button(*button), *pressed);
+                }
+                egui::Event::PointerMoved(at) => *pointer = Some(*at),
+                egui::Event::Key { key, pressed, .. } => hold(held, Held::Key(*key), *pressed),
+                egui::Event::ModifiersChanged(now) => *modifiers = *now,
+                _ => {}
+            }
+        }
+        // What the play holds is what the window heard of:
+        // a stop can withhold a frame's events.
+        let drawn = match self.bridge.frame(events, may_pause) {
+            Ok(drawn) => drawn,
+            Err(Stopped { delivered }) => {
+                if delivered {
+                    (self.held, self.pointer, self.modifiers) = after;
+                }
+                return Err(STOPPED.to_owned());
+            }
+        };
+        (self.held, self.pointer, self.modifiers) = after;
+        if let Some((key, why)) = drawn.refused {
+            self.bad_knob = Some(key);
+            return Err(why);
+        }
+        if let Some(update) = drawn.tree {
+            match &mut self.tree {
+                Some(tree) => tree.update(update),
+                None => self.tree = Some(kittest::State::new(update)),
+            }
+        }
+        self.sight = drawn.sight;
+        self.canvas = drawn.canvas;
+        self.pixels_per_point = drawn.pixels_per_point;
+        Ok(())
+    }
+
+    /// Wait out a pause here, between gestures with nothing held,
+    /// then draw a frame for what comes next to aim at:
+    /// the scene may have moved meanwhile.
+    fn park_here(&mut self) {
+        if self.gestures != 0 || !self.held.is_empty() {
+            return;
+        }
+        let shared = self.bridge.lock();
+        let waits = shared.control == Control::Pause;
+        drop(self.bridge.park(shared));
+        if waits && let Err(why) = self.draw(Vec::new()) {
+            self.failed = Some(why);
+        }
+    }
+
+    /// Let go of all the play still holds,
+    /// as events for the window, with no click.
+    fn releases(&mut self, click_dist: f32) -> Vec<egui::Event> {
+        let mut released: Vec<egui::Event> = Vec::new();
+        let pointer = self.pointer.unwrap_or_default();
+        if self.held.iter().any(|held| matches!(held, Held::Button(_))) {
+            released.extend(away_and_back(pointer, click_dist));
+        }
+        for held in self.held.drain(..) {
+            let event = match held {
+                Held::Button(button) => egui::Event::PointerButton {
+                    pos: pointer,
+                    button,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
+                Held::Key(key) => egui::Event::Key {
+                    key,
+                    physical_key: None,
+                    pressed: false,
+                    repeat: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            };
+            if !released.contains(&event) {
+                released.push(event);
+            }
+        }
+        if !std::mem::take(&mut self.modifiers).is_none() {
+            released.push(egui::Event::ModifiersChanged(egui::Modifiers::NONE));
+        }
+        released
+    }
+
+    fn root(&self) -> Result<kittest::AccessKitNode<'_>, String> {
+        self.tree
+            .as_ref()
+            .map(kittest::State::root)
+            .ok_or_else(|| "the window drew no accessibility tree".to_owned())
+    }
+}
+
+impl PlayDriver for LiveDriver {
+    fn quietened_by(&mut self, _quieten: Quieten) {}
+
+    fn query(&self, by: &By) -> Result<Vec<Found>, String> {
+        if let Some(why) = &self.failed {
+            return Err(why.clone());
+        }
+        let root = self.root()?;
+        let canvas = self.canvas.unwrap_or(egui::Rect::EVERYTHING);
+        let found = crate::render::read_tree(|| {
+            play::query_tree(root, self.pixels_per_point, by, &|node| {
+                self.sight.get(&node).map(|shown| shown.intersect(canvas))
+            })
+        })?;
+        Ok(found
+            .into_iter()
+            .filter(|found| found.rect.intersects(canvas))
+            .collect())
+    }
+
+    fn labels(&self) -> Vec<String> {
+        self.root()
+            .ok()
+            .and_then(|root| {
+                crate::render::read_tree(|| {
+                    play::tree_labels_within(root, self.pixels_per_point, self.canvas)
+                })
+                .ok()
+            })
+            .unwrap_or_default()
+    }
+
+    fn frame(&mut self, events: Vec<egui::Event>) -> Result<(), String> {
+        self.draw(events)?;
+        self.frames += 1;
+        Ok(())
+    }
+
+    fn take_actions(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.bridge.lock().actions)
+    }
+
+    fn set_knob(&mut self, key: &str, value: String) {
+        self.bridge.lock().knobs.push(KnobOverride {
+            key: key.to_owned(),
+            value,
+        });
+    }
+
+    /// What the window's last frame left unlanded,
+    /// and the keys set since, which no frame has had a chance to take.
+    fn unlanded(&self) -> Vec<Unlanded> {
+        let shared = self.bridge.lock();
+        let mut unlanded = shared.unlanded.clone();
+        for set in &shared.knobs {
+            if !unlanded.iter().any(|left| left.key == set.key) {
+                unlanded.push(Unlanded {
+                    key: set.key.clone(),
+                    why: None,
+                });
+            }
+        }
+        unlanded
+    }
+
+    fn bad_knob(&self) -> Option<String> {
+        self.bad_knob.clone()
+    }
+
+    fn take_failure(&mut self) -> Option<String> {
+        self.failed.take()
+    }
+
+    fn trace(&mut self, _index: usize, _label: &str) -> Result<Option<Utf8PathBuf>, String> {
+        Ok(None)
+    }
+
+    fn end_step(&mut self) {
+        let mut shared = self.bridge.lock();
+        if shared.control == Control::Step {
+            shared.control = Control::Pause;
+        }
+    }
+
+    fn gesture(&mut self, going: bool) {
+        if going {
+            // A gesture may be all a play does, with
+            // no frame of its own between two to pause at.
+            self.park_here();
+            self.gestures += 1;
+        } else {
+            self.gestures = self.gestures.saturating_sub(1);
+            // A gesture outside a step logs its end
+            // while still going on, too soon to pause.
+            self.park_here();
+        }
+    }
+
+    fn logged(&mut self, index: usize, entry: &Entry) {
+        let mut shared = self.bridge.lock();
+        match shared.log.get_mut(index) {
+            Some(was) => *was = entry.clone(),
+            None => shared.log.push(entry.clone()),
+        }
+        if let Some(ctx) = &shared.ctx {
+            ctx.request_repaint_of(egui::ViewportId::ROOT);
+        }
+        drop(shared);
+        // Right at a step's end, logged as over: a step of checks
+        // that already hold draws no frame to pause at.
+        if entry.step_path().is_some() && entry.outcome.is_some() {
+            self.park_here();
+        }
+    }
+
+    /// A live frame follows vsync, so only a headless run's verdict counts;
+    /// the check keeps its committed reference, to show what it expects.
+    fn compare(&mut self, ask: &Ask<'_>) -> Result<Look, String> {
+        self.reference = crate::render::reference_path(ask, self.renderer, None)
+            .ok()
+            .filter(|path| path.is_file());
+        Ok(Look {
+            verdict: Verdict::NotCompared,
+            done: true,
+        })
+    }
+
+    fn keep(&mut self) -> Result<Kept, String> {
+        Ok(Kept {
+            attachments: self
+                .reference
+                .take()
+                .map(|path| Attachment {
+                    kind: AttachmentKind::Reference,
+                    path,
+                })
+                .into_iter()
+                .collect(),
+            ..Kept::default()
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const CANVAS: egui::Rect =
+        egui::Rect::from_min_max(egui::pos2(100.0, 100.0), egui::pos2(300.0, 300.0));
+    const INSIDE: egui::Pos2 = egui::pos2(200.0, 200.0);
+    const OUTSIDE: egui::Pos2 = egui::pos2(20.0, 20.0);
+
+    fn button(pos: egui::Pos2, pressed: bool) -> egui::Event {
+        egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        }
+    }
+
+    fn wheel() -> egui::Event {
+        egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: egui::vec2(0.0, -20.0),
+            phase: egui::TouchPhase::Move,
+            modifiers: egui::Modifiers::NONE,
+        }
+    }
+
+    fn key(key: egui::Key, pressed: bool) -> egui::Event {
+        egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        }
+    }
+
+    fn key_at(key: egui::Key, at: egui::Key, pressed: bool) -> egui::Event {
+        egui::Event::Key {
+            key,
+            physical_key: Some(at),
+            pressed,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        }
+    }
+
+    /// What of `events` gets through `lock`,
+    /// and what the user's keys asked.
+    fn kept(events: Vec<egui::Event>, lock: &Lock, users: &mut Users) -> (Vec<egui::Event>, Asked) {
+        let mut input = egui::RawInput {
+            events,
+            ..egui::RawInput::default()
+        };
+        let (asked, _) = keep_users(&mut input, lock, users);
+        (input.events, asked)
+    }
+
+    fn lock(parked: bool, pointer: egui::Pos2) -> Lock {
+        Lock {
+            canvas: Some(CANVAS),
+            parked,
+            pause_asked: parked,
+            pointer: Some(pointer),
+        }
+    }
+
+    #[test]
+    fn while_a_play_goes_on_none_of_the_users_pointer_gets_through() {
+        let (through, _) = kept(
+            vec![
+                egui::Event::PointerMoved(OUTSIDE),
+                button(OUTSIDE, true),
+                button(OUTSIDE, false),
+                wheel(),
+            ],
+            &lock(false, OUTSIDE),
+            &mut Users::default(),
+        );
+        assert!(through.is_empty(), "{through:?}");
+    }
+
+    #[test]
+    fn escape_stops_and_space_pauses_and_resumes_even_pressed_and_let_go_in_one_frame() {
+        let mut users = Users::default();
+        let both = |which| vec![key(which, true), key(which, false)];
+        let (through, asked) = kept(both(egui::Key::Escape), &lock(false, INSIDE), &mut users);
+        assert_eq!((through.len(), asked), (0, Asked::Stop));
+        let (_, asked) = kept(both(egui::Key::Space), &lock(false, INSIDE), &mut users);
+        assert_eq!(asked, Asked::Pause);
+        let (_, asked) = kept(both(egui::Key::Space), &lock(true, INSIDE), &mut users);
+        assert_eq!(asked, Asked::Resume);
+    }
+
+    #[test]
+    fn parked_a_release_follows_its_press_wherever_either_lands() {
+        let parked = lock(true, INSIDE);
+        let mut users = Users::default();
+        let (through, _) = kept(
+            vec![button(OUTSIDE, true), button(INSIDE, false)],
+            &parked,
+            &mut users,
+        );
+        assert_eq!(through.len(), 2, "pressed outside, let go inside");
+        let (through, _) = kept(
+            vec![button(INSIDE, true), button(OUTSIDE, false)],
+            &parked,
+            &mut users,
+        );
+        assert!(
+            through.is_empty(),
+            "pressed inside, so its release is no one's"
+        );
+    }
+
+    #[test]
+    fn parked_the_wheel_scrolls_only_where_the_pointer_is_outside_the_canvas() {
+        let parked = lock(true, INSIDE);
+        let (through, _) = kept(vec![wheel()], &parked, &mut Users::default());
+        assert!(through.is_empty(), "the play's pointer rests on the canvas");
+        let (through, _) = kept(
+            vec![egui::Event::PointerMoved(OUTSIDE), wheel()],
+            &parked,
+            &mut Users::default(),
+        );
+        assert_eq!(through.len(), 2, "the user moved off it first");
+    }
+
+    #[test]
+    fn a_play_taking_over_lets_go_of_what_the_user_holds() {
+        let mut users = Users::default();
+        users.heard(&[
+            button(INSIDE, true),
+            key(egui::Key::A, true),
+            egui::Event::ModifiersChanged(egui::Modifiers::SHIFT),
+        ]);
+        let released = users.let_go(Some(INSIDE), true, DEFAULT_CLICK_DIST);
+        assert_eq!(
+            released,
+            [
+                egui::Event::PointerMoved(AWAY),
+                egui::Event::PointerMoved(INSIDE),
+                button(INSIDE, false),
+                key(egui::Key::A, false),
+                egui::Event::ModifiersChanged(egui::Modifiers::NONE),
+            ]
+        );
+        assert_eq!(
+            users.modifiers,
+            egui::Modifiers::SHIFT,
+            "kept, to hand back once the play is over"
+        );
+        let (through, _) = kept(
+            vec![button(INSIDE, false)],
+            &lock(false, INSIDE),
+            &mut users,
+        );
+        assert!(through.is_empty(), "the user's own release, now no one's");
+    }
+
+    #[test]
+    fn a_stop_stands_until_the_next_start() {
+        let bridge = Bridge::default();
+        bridge.control(Control::Stop);
+        bridge.control(Control::Run);
+        assert_eq!(bridge.lock().control, Control::Stop);
+    }
+
+    fn driver(held: Vec<Held>, modifiers: egui::Modifiers) -> LiveDriver {
+        LiveDriver {
+            bridge: Bridge::default(),
+            tree: None,
+            sight: HashMap::new(),
+            canvas: None,
+            pixels_per_point: 1.0,
+            bad_knob: None,
+            renderer: "wgpu",
+            reference: None,
+            held,
+            pointer: Some(INSIDE),
+            modifiers,
+            gestures: 0,
+            frames: 0,
+            failed: None,
+        }
+    }
+
+    /// Where a button pressed within egui's default
+    /// click distance of `INSIDE` is moved past it.
+    const AWAY: egui::Pos2 = egui::pos2(INSIDE.x + 2.0 * DEFAULT_CLICK_DIST + 1.0, INSIDE.y);
+
+    #[test]
+    fn what_a_play_holds_when_it_ends_is_let_go_of_with_no_click_and_no_drag() {
+        let mut driver = driver(
+            vec![Held::Button(egui::PointerButton::Primary)],
+            egui::Modifiers::COMMAND,
+        );
+        assert_eq!(
+            driver.releases(DEFAULT_CLICK_DIST),
+            [
+                egui::Event::PointerMoved(AWAY),
+                egui::Event::PointerMoved(INSIDE),
+                button(INSIDE, false),
+                egui::Event::ModifiersChanged(egui::Modifiers::NONE),
+            ]
+        );
+        assert!(
+            driver.releases(DEFAULT_CLICK_DIST).is_empty(),
+            "and only once"
+        );
+    }
+
+    #[test]
+    fn a_release_a_stop_withheld_leaves_its_button_held() {
+        let mut driver = driver(
+            vec![Held::Button(egui::PointerButton::Primary)],
+            egui::Modifiers::NONE,
+        );
+        driver.bridge.control(Control::Stop);
+        assert!(driver.draw(vec![button(INSIDE, false)]).is_err());
+        assert_eq!(
+            driver.releases(DEFAULT_CLICK_DIST),
+            [
+                egui::Event::PointerMoved(AWAY),
+                egui::Event::PointerMoved(INSIDE),
+                button(INSIDE, false),
+            ],
+            "the window never heard the release"
+        );
+    }
+
+    #[test]
+    fn space_held_down_asks_once_however_often_it_repeats() {
+        let mut users = Users::default();
+        let (_, asked) = kept(
+            vec![key(egui::Key::Space, true), key(egui::Key::Space, true)],
+            &lock(false, INSIDE),
+            &mut users,
+        );
+        assert_eq!(asked, Asked::Pause);
+        let (_, asked) = kept(
+            vec![key(egui::Key::Space, true)],
+            &lock(true, INSIDE),
+            &mut users,
+        );
+        assert_eq!(asked, Asked::Nothing, "still the same press");
+        let (_, asked) = kept(
+            vec![key(egui::Key::Space, false), key(egui::Key::Space, true)],
+            &lock(true, INSIDE),
+            &mut users,
+        );
+        assert_eq!(asked, Asked::Resume);
+    }
+
+    #[test]
+    fn escape_held_down_stops_once_however_often_it_repeats() {
+        let mut users = Users::default();
+        let press = || vec![key(egui::Key::Escape, true)];
+        let (_, asked) = kept(press(), &lock(false, INSIDE), &mut users);
+        assert_eq!(asked, Asked::Stop);
+        let (_, asked) = kept(press(), &lock(false, INSIDE), &mut users);
+        assert_eq!(asked, Asked::Nothing, "a repeat stops no later run");
+    }
+
+    #[test]
+    fn space_let_go_of_in_any_window_with_no_play_running_is_known_to_be_up() {
+        use egui::Plugin as _;
+        let ctx = egui::Context::default();
+        let mut plugin = LivePlugin::new(Bridge::default());
+        let mut feed = |viewport_id, event| {
+            let mut input = egui::RawInput {
+                viewport_id,
+                events: vec![event],
+                ..egui::RawInput::default()
+            };
+            plugin.input_hook(&ctx, &mut input);
+            plugin.passes.clear();
+            plugin
+                .users
+                .down
+                .iter()
+                .any(|(_, key)| *key == egui::Key::Space)
+        };
+        assert!(feed(egui::ViewportId::ROOT, key(egui::Key::Space, true)));
+        assert!(
+            !feed(
+                egui::ViewportId::from_hash_of("another window"),
+                key(egui::Key::Space, false)
+            ),
+            "the next run's first Space asks"
+        );
+    }
+
+    #[test]
+    fn keys_held_as_a_run_starts_parked_are_let_go_of_once_the_play_takes_over() {
+        let (mut feed, bridge) = plugged();
+        feed(vec![
+            egui::Event::ModifiersChanged(egui::Modifiers::SHIFT),
+            key(egui::Key::A, true),
+        ]);
+        run_from(&bridge, true);
+        assert!(feed(Vec::new()).is_empty(), "parked from its first frame");
+        bridge.control(Control::Run);
+        assert_eq!(
+            feed(Vec::new()),
+            [
+                key(egui::Key::A, false),
+                egui::Event::ModifiersChanged(egui::Modifiers::NONE),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_failure_kept_from_a_hook_answers_the_plays_next_look() {
+        let mut driver = driver(Vec::new(), egui::Modifiers::NONE);
+        driver.failed = Some(STOPPED.to_owned());
+        assert_eq!(driver.query(&By::new()).err().as_deref(), Some(STOPPED));
+    }
+
+    #[test]
+    fn the_windows_focus_waits_for_the_play_to_end() {
+        let mut users = Users::default();
+        let (through, _) = kept(
+            vec![egui::Event::WindowFocused(false)],
+            &lock(false, INSIDE),
+            &mut users,
+        );
+        assert!(
+            through.is_empty(),
+            "losing it would drop the keys the play holds"
+        );
+        assert_eq!(users.focused, Some(false));
+    }
+
+    /// A plugin fed root frames of `events`, and the bridge it reads.
+    fn plugged() -> (impl FnMut(Vec<egui::Event>) -> Vec<egui::Event>, Bridge) {
+        plugged_in(egui::ViewportId::ROOT)
+    }
+
+    /// A plugin fed frames of `events` in the window
+    /// `viewport_id`, and the bridge it reads.
+    fn plugged_in(
+        viewport_id: egui::ViewportId,
+    ) -> (impl FnMut(Vec<egui::Event>) -> Vec<egui::Event>, Bridge) {
+        let (mut feed, bridge) = plugged_windows();
+        (move |events| feed(viewport_id, events), bridge)
+    }
+
+    /// A plugin fed frames of events in any window, and the bridge it reads.
+    fn plugged_windows() -> (
+        impl FnMut(egui::ViewportId, Vec<egui::Event>) -> Vec<egui::Event>,
+        Bridge,
+    ) {
+        use egui::Plugin as _;
+        let ctx = egui::Context::default();
+        let bridge = Bridge::default();
+        let mut plugin = LivePlugin::new(bridge.clone());
+        let feed = move |viewport_id, events| {
+            let mut input = egui::RawInput {
+                viewport_id,
+                events,
+                ..egui::RawInput::default()
+            };
+            plugin.input_hook(&ctx, &mut input);
+            plugin.passes.clear();
+            input.events
+        };
+        (feed, bridge)
+    }
+
+    fn run_from(bridge: &Bridge, parked: bool) {
+        let mut shared = bridge.lock();
+        shared.running = true;
+        shared.runs += 1;
+        shared.canvas = Some(CANVAS);
+        if parked {
+            shared.control = Control::Pause;
+            shared.parked = true;
+        }
+    }
+
+    #[test]
+    fn a_run_never_taken_over_hands_back_what_the_user_let_go_of_and_where_they_went() {
+        let (mut feed, bridge) = plugged();
+        feed(vec![
+            egui::Event::ModifiersChanged(egui::Modifiers::SHIFT),
+            key(egui::Key::A, true),
+        ]);
+        run_from(&bridge, true);
+        let unheard = feed(vec![
+            egui::Event::ModifiersChanged(egui::Modifiers::NONE),
+            key(egui::Key::A, false),
+            egui::Event::PointerMoved(INSIDE),
+        ]);
+        assert!(unheard.is_empty(), "{unheard:?}");
+        bridge.lock().running = false;
+        assert_eq!(
+            feed(Vec::new()),
+            [
+                key(egui::Key::A, false),
+                egui::Event::ModifiersChanged(egui::Modifiers::NONE),
+                egui::Event::PointerMoved(INSIDE),
+            ]
+        );
+    }
+
+    #[test]
+    fn escape_and_space_held_past_a_plays_end_reach_the_window_only_pressed_anew() {
+        let (mut feed, bridge) = plugged();
+        run_from(&bridge, false);
+        feed(vec![
+            key(egui::Key::Escape, true),
+            key(egui::Key::Space, true),
+        ]);
+        bridge.lock().running = false;
+        let keys = |events: Vec<egui::Event>| -> Vec<egui::Event> {
+            events
+                .into_iter()
+                .filter(|event| matches!(event, egui::Event::Key { .. }))
+                .collect()
+        };
+        let repeats = vec![key(egui::Key::Escape, true), key(egui::Key::Space, true)];
+        assert!(keys(feed(repeats.clone())).is_empty(), "repeats");
+        let releases = vec![key(egui::Key::Escape, false), key(egui::Key::Space, false)];
+        assert!(keys(feed(releases)).is_empty(), "nor their releases");
+        assert_eq!(keys(feed(repeats.clone())), repeats, "pressed anew");
+    }
+
+    fn space() -> Vec<egui::Event> {
+        vec![
+            key(egui::Key::Space, true),
+            egui::Event::Text(" ".to_owned()),
+        ]
+    }
+
+    #[test]
+    fn a_space_held_past_a_plays_end_types_nothing() {
+        let (mut feed, bridge) = plugged();
+        run_from(&bridge, false);
+        feed(space());
+        bridge.lock().running = false;
+        let typed: Vec<egui::Event> = feed(space())
+            .into_iter()
+            .filter(|event| matches!(event, egui::Event::Key { .. } | egui::Event::Text(_)))
+            .collect();
+        assert!(typed.is_empty(), "{typed:?}");
+    }
+
+    #[test]
+    fn a_space_held_into_a_run_that_ends_before_it_repeats_types_nothing_after() {
+        let (mut feed, bridge) = plugged();
+        feed(space());
+        run_from(&bridge, false);
+        assert!(
+            feed(Vec::new()).contains(&key(egui::Key::Space, false)),
+            "let go of as the play takes over"
+        );
+        bridge.lock().running = false;
+        feed(Vec::new());
+        assert!(feed(space()).is_empty(), "a repeat, not a fresh press");
+    }
+
+    #[test]
+    fn another_window_hears_out_its_own_space_and_types_none_of_the_plays() {
+        let (mut feed, bridge) = plugged_in(egui::ViewportId::from_hash_of("another window"));
+        feed(space());
+        run_from(&bridge, false);
+        assert_eq!(
+            feed(vec![key(egui::Key::Space, false)]),
+            [key(egui::Key::Space, false)],
+            "its press reached the window"
+        );
+        assert!(feed(space()).is_empty(), "the play's");
+    }
+
+    #[test]
+    fn a_button_held_as_space_resumes_is_let_go_of_where_this_frame_moved_it() {
+        use egui::Plugin as _;
+        let ctx = egui::Context::default();
+        ctx.run_ui(
+            egui::RawInput {
+                events: vec![egui::Event::PointerMoved(OUTSIDE)],
+                ..egui::RawInput::default()
+            },
+            |_| {},
+        )
+        .textures_delta
+        .clear();
+        let bridge = Bridge::default();
+        let mut plugin = LivePlugin::new(bridge.clone());
+        run_from(&bridge, true);
+        let moved = OUTSIDE + egui::vec2(0.0, 40.0);
+        let mut input = egui::RawInput {
+            events: vec![
+                button(OUTSIDE, true),
+                egui::Event::PointerMoved(moved),
+                key(egui::Key::Space, true),
+            ],
+            ..egui::RawInput::default()
+        };
+        plugin.input_hook(&ctx, &mut input);
+        assert_eq!(
+            input
+                .events
+                .iter()
+                .find(|event| matches!(event, egui::Event::PointerButton { pressed: false, .. })),
+            Some(&button(moved, false))
+        );
+    }
+
+    fn typing(which: egui::Key, text: &str) -> Vec<egui::Event> {
+        vec![key(which, true), egui::Event::Text(text.to_owned())]
+    }
+
+    fn keys_and_text(events: Vec<egui::Event>) -> Vec<egui::Event> {
+        events
+            .into_iter()
+            .filter(|event| matches!(event, egui::Event::Key { .. } | egui::Event::Text(_)))
+            .collect()
+    }
+
+    #[test]
+    fn a_key_taken_in_the_main_window_and_let_go_of_in_another_is_let_go_of() {
+        let (mut feed, bridge) = plugged_windows();
+        let other = egui::ViewportId::from_hash_of("another window");
+        run_from(&bridge, false);
+        feed(egui::ViewportId::ROOT, typing(egui::Key::A, "a"));
+        assert!(
+            feed(other, vec![key(egui::Key::A, false)]).is_empty(),
+            "its press never reached that window"
+        );
+        bridge.lock().running = false;
+        assert_eq!(
+            keys_and_text(feed(egui::ViewportId::ROOT, typing(egui::Key::A, "a"))),
+            typing(egui::Key::A, "a")
+        );
+    }
+
+    #[test]
+    fn a_clipboard_chord_held_past_a_plays_end_repeats_nothing_until_let_go_of() {
+        let (mut feed, bridge) = plugged();
+        let paste = || vec![egui::Event::Paste("x".to_owned())];
+        run_from(&bridge, false);
+        feed(paste());
+        bridge.lock().running = false;
+        feed(Vec::new());
+        assert!(feed(paste()).is_empty(), "a repeat");
+        feed(vec![key(egui::Key::V, false)]);
+        assert_eq!(feed(paste()), paste(), "pressed anew");
+    }
+
+    #[test]
+    fn a_key_let_go_of_by_another_name_than_its_press_is_let_go_of() {
+        let (mut feed, bridge) = plugged();
+        let bang = || key_at(egui::Key::Exclamationmark, egui::Key::Num1, true);
+        feed(vec![
+            bang(),
+            key_at(egui::Key::Num1, egui::Key::Num1, false),
+        ]);
+        run_from(&bridge, false);
+        feed(Vec::new());
+        bridge.lock().running = false;
+        feed(Vec::new());
+        assert_eq!(keys_and_text(feed(vec![bang()])), [bang()]);
+    }
+
+    #[test]
+    fn a_play_taking_over_lets_go_of_every_name_the_window_holds_a_key_down_by() {
+        let releases = |events: Vec<egui::Event>| -> Vec<egui::Event> {
+            let (mut feed, bridge) = plugged();
+            feed(events);
+            run_from(&bridge, false);
+            keys_and_text(feed(Vec::new()))
+        };
+        let one = |pressed| key_at(egui::Key::Num1, egui::Key::Num1, pressed);
+        let bang = |pressed| key_at(egui::Key::Exclamationmark, egui::Key::Num1, pressed);
+        assert_eq!(
+            releases(vec![one(true), bang(true)]),
+            [one(false), bang(false)],
+            "repeated after Shift"
+        );
+        assert_eq!(
+            releases(vec![bang(true), one(false)]),
+            [bang(false)],
+            "let go of after Shift"
+        );
+    }
+
+    #[test]
+    fn escape_then_space_in_one_frame_stops_the_play_in_any_window() {
+        for viewport in [
+            egui::ViewportId::ROOT,
+            egui::ViewportId::from_hash_of("another window"),
+        ] {
+            let (mut feed, bridge) = plugged_windows();
+            run_from(&bridge, false);
+            feed(
+                viewport,
+                vec![key(egui::Key::Escape, true), key(egui::Key::Space, true)],
+            );
+            assert_eq!(bridge.lock().control, Control::Stop, "{viewport:?}");
+        }
+    }
+
+    fn away_and_back_unreleased() -> Vec<egui::Event> {
+        vec![
+            egui::Event::WindowFocused(false),
+            egui::Event::WindowFocused(true),
+        ]
+    }
+
+    #[test]
+    fn a_key_let_go_of_while_the_window_was_unfocused_is_pressed_anew_after() {
+        let (mut feed, bridge) = plugged();
+        feed(vec![key(egui::Key::Space, true)]);
+        feed(away_and_back_unreleased());
+        run_from(&bridge, false);
+        feed(vec![key(egui::Key::Space, true)]);
+        assert_eq!(
+            bridge.lock().control,
+            Control::Pause,
+            "pressed anew in a run"
+        );
+        feed(vec![key(egui::Key::Space, false)]);
+        bridge.lock().running = false;
+        feed(Vec::new());
+        feed(typing(egui::Key::A, "a"));
+        feed(away_and_back_unreleased());
+        run_from(&bridge, false);
+        feed(Vec::new());
+        bridge.lock().running = false;
+        feed(Vec::new());
+        assert_eq!(
+            keys_and_text(feed(typing(egui::Key::A, "a"))),
+            typing(egui::Key::A, "a"),
+            "pressed anew after a run"
+        );
+    }
+
+    #[test]
+    fn a_key_taken_and_let_go_of_while_the_window_was_unfocused_is_pressed_anew_after() {
+        let (mut feed, bridge) = plugged();
+        run_from(&bridge, false);
+        feed(typing(egui::Key::A, "a"));
+        feed(away_and_back_unreleased());
+        bridge.lock().running = false;
+        feed(Vec::new());
+        assert_eq!(
+            keys_and_text(feed(typing(egui::Key::A, "a"))),
+            typing(egui::Key::A, "a")
+        );
+    }
+
+    #[test]
+    fn another_window_losing_focus_leaves_the_main_windows_keys_held() {
+        let (mut feed, bridge) = plugged_windows();
+        let other = egui::ViewportId::from_hash_of("another window");
+        run_from(&bridge, false);
+        feed(egui::ViewportId::ROOT, vec![key(egui::Key::Space, true)]);
+        feed(other, vec![egui::Event::WindowFocused(false)]);
+        feed(egui::ViewportId::ROOT, vec![key(egui::Key::Space, true)]);
+        assert_eq!(bridge.lock().control, Control::Pause, "a repeat");
+        feed(egui::ViewportId::ROOT, typing(egui::Key::A, "a"));
+        bridge.lock().running = false;
+        feed(egui::ViewportId::ROOT, Vec::new());
+        feed(other, vec![egui::Event::WindowFocused(false)]);
+        assert!(
+            keys_and_text(feed(egui::ViewportId::ROOT, typing(egui::Key::A, "a"))).is_empty(),
+            "a repeat after the run"
+        );
+    }
+
+    #[test]
+    fn a_taken_keys_release_after_the_focus_is_lost_is_kept_from_the_window() {
+        let (mut feed, bridge) = plugged();
+        run_from(&bridge, false);
+        feed(typing(egui::Key::A, "a"));
+        bridge.lock().running = false;
+        feed(Vec::new());
+        assert!(
+            keys_and_text(feed(vec![
+                egui::Event::WindowFocused(false),
+                key(egui::Key::A, false)
+            ]))
+            .is_empty(),
+            "as Windows lets go of it"
+        );
+    }
+
+    #[test]
+    fn a_key_the_window_forgot_with_its_focus_is_not_let_go_of_as_a_play_takes_over() {
+        let (mut feed, bridge) = plugged();
+        feed(vec![
+            key(egui::Key::A, true),
+            egui::Event::WindowFocused(false),
+        ]);
+        run_from(&bridge, false);
+        assert!(keys_and_text(feed(Vec::new())).is_empty());
+    }
+
+    #[test]
+    fn a_clipboard_chords_key_let_go_of_while_the_window_was_unfocused_is_pressed_anew_after() {
+        let (mut feed, bridge) = plugged();
+        run_from(&bridge, false);
+        feed(vec![egui::Event::Copy]);
+        bridge.lock().running = false;
+        feed(Vec::new());
+        feed(away_and_back_unreleased());
+        assert_eq!(
+            keys_and_text(feed(typing(egui::Key::C, "c"))),
+            typing(egui::Key::C, "c")
+        );
+    }
+
+    #[test]
+    fn insert_lets_go_of_a_clipboard_chord_only_on_windows() {
+        let (mut feed, bridge) = plugged();
+        run_from(&bridge, false);
+        feed(vec![egui::Event::Copy]);
+        bridge.lock().running = false;
+        feed(Vec::new());
+        feed(vec![key(egui::Key::Insert, false)]);
+        assert_eq!(
+            feed(vec![egui::Event::Copy]).is_empty(),
+            !cfg!(target_os = "windows"),
+            "Insert makes Copy with Ctrl only on Windows"
+        );
+    }
+
+    #[test]
+    fn a_clipboard_chords_key_let_go_of_in_another_window_is_kept_from_it() {
+        let (mut feed, bridge) = plugged_windows();
+        run_from(&bridge, false);
+        feed(egui::ViewportId::ROOT, vec![egui::Event::Copy]);
+        assert!(
+            feed(
+                egui::ViewportId::from_hash_of("another window"),
+                vec![key(egui::Key::C, false)]
+            )
+            .is_empty()
+        );
+    }
+
+    #[test]
+    fn a_clipboard_chords_key_repeating_once_its_command_is_let_go_of_types_nothing() {
+        let (mut feed, bridge) = plugged();
+        run_from(&bridge, false);
+        feed(vec![egui::Event::Copy]);
+        bridge.lock().running = false;
+        feed(Vec::new());
+        assert!(
+            keys_and_text(feed(typing(egui::Key::C, "c"))).is_empty(),
+            "a repeat"
+        );
+        feed(vec![key(egui::Key::C, false)]);
+        assert_eq!(
+            keys_and_text(feed(typing(egui::Key::C, "c"))),
+            typing(egui::Key::C, "c"),
+            "pressed anew"
+        );
+    }
+
+    #[test]
+    fn text_after_a_dropped_key_that_types_none_is_another_keys() {
+        let (mut feed, bridge) = plugged();
+        run_from(&bridge, false);
+        feed(vec![key(egui::Key::ArrowRight, true)]);
+        bridge.lock().running = false;
+        feed(Vec::new());
+        let text = egui::Event::Text("ž".to_owned());
+        assert_eq!(
+            keys_and_text(feed(vec![key(egui::Key::ArrowRight, true), text.clone()])),
+            [text]
+        );
+    }
+
+    #[test]
+    fn keys_held_across_a_runs_end_reach_the_window_only_pressed_anew() {
+        let (mut feed, bridge) = plugged();
+        feed(typing(egui::Key::A, "a"));
+        run_from(&bridge, false);
+        feed(typing(egui::Key::B, "b"));
+        bridge.lock().running = false;
+        let repeats = [typing(egui::Key::A, "a"), typing(egui::Key::B, "b")].concat();
+        assert!(keys_and_text(feed(repeats)).is_empty(), "repeats");
+        let releases = vec![key(egui::Key::A, false), key(egui::Key::B, false)];
+        assert!(
+            keys_and_text(feed(releases)).is_empty(),
+            "nor their releases"
+        );
+        assert_eq!(
+            keys_and_text(feed(typing(egui::Key::A, "a"))),
+            typing(egui::Key::A, "a"),
+            "pressed anew"
+        );
+    }
+
+    #[test]
+    fn a_key_pressed_as_a_run_never_taken_over_ends_is_not_let_go_of_before_its_press() {
+        let (mut feed, bridge) = plugged();
+        run_from(&bridge, true);
+        feed(Vec::new());
+        bridge.lock().running = false;
+        assert_eq!(keys_and_text(feed(space())), space());
+        assert_eq!(
+            keys_and_text(feed(vec![key(egui::Key::Space, false)])),
+            [key(egui::Key::Space, false)],
+            "nor left down"
+        );
+    }
+
+    #[test]
+    fn escape_held_from_before_a_run_stops_it_only_pressed_anew() {
+        let (mut feed, bridge) = plugged();
+        feed(vec![key(egui::Key::Escape, true)]);
+        run_from(&bridge, false);
+        feed(vec![key(egui::Key::Escape, true)]);
+        assert_eq!(bridge.lock().control, Control::Run, "a repeat");
+        feed(vec![
+            key(egui::Key::Escape, false),
+            key(egui::Key::Escape, true),
+        ]);
+        assert_eq!(bridge.lock().control, Control::Stop);
+    }
+
+    #[test]
+    fn a_button_held_off_the_window_is_let_go_of_where_the_pointer_was_last_seen() {
+        let mut users = Users::default();
+        users.heard(&[button(OUTSIDE, true), egui::Event::PointerGone]);
+        assert_eq!(
+            users.let_go(None, false, DEFAULT_CLICK_DIST),
+            [
+                egui::Event::PointerMoved(
+                    OUTSIDE + egui::vec2(2.0 * DEFAULT_CLICK_DIST + 1.0, 0.0)
+                ),
+                egui::Event::PointerMoved(OUTSIDE),
+                button(OUTSIDE, false),
+            ]
+        );
+        assert_eq!(users.pointer_back(), egui::Event::PointerGone);
+    }
+
+    #[test]
+    fn a_play_taking_over_again_puts_its_pointer_back_where_the_user_moved_it_from() {
+        let (mut feed, bridge) = plugged();
+        run_from(&bridge, false);
+        bridge.lock().asked = Some((0, vec![egui::Event::PointerMoved(INSIDE)]));
+        feed(Vec::new());
+        {
+            let mut shared = bridge.lock();
+            shared.drawing = None;
+            shared.control = Control::Pause;
+            shared.parked = true;
+        }
+        let through = feed(vec![egui::Event::PointerMoved(OUTSIDE)]);
+        assert_eq!(through, [egui::Event::PointerMoved(OUTSIDE)], "parked");
+        bridge.control(Control::Run);
+        assert_eq!(
+            feed(Vec::new()).last(),
+            Some(&egui::Event::PointerMoved(INSIDE))
+        );
+    }
+}

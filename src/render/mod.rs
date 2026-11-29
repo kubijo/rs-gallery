@@ -69,8 +69,9 @@ pub(crate) use self::film::{Filmed, Films, create_output, place_at, play_dir_in}
 pub(crate) use self::log_view::LogMode;
 use self::log_view::LogView;
 pub(crate) use self::overlay::Corner;
+pub(crate) use self::play_driver::{read_tree, shown};
 use self::snapshot::{Looks, Seen, component, play_file, play_path};
-pub(crate) use self::snapshot::{Snapshots, Update, built_for};
+pub(crate) use self::snapshot::{Snapshots, Update, built_for, reference_path};
 use self::{
     overlay::{InputLayer, InputLog, InputOverlay, Shown},
     play_driver::*,

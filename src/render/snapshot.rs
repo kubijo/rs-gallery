@@ -384,7 +384,7 @@ fn attach(kind: AttachmentKind, path: &Utf8Path) -> Attachment {
 /// `__snapshots__/<module>/<play>/<name>.<renderer>.png` beside the play's file,
 /// the module without its crate, since the file already places it,
 /// and the name [`dashed`]. A tree, `<name>.accesskit.json`, is drawn by no renderer.
-fn reference_path(
+pub(crate) fn reference_path(
     ask: &Ask<'_>,
     renderer: &str,
     dir: Option<&Utf8Path>,
