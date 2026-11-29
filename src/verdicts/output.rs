@@ -55,6 +55,9 @@ struct Lock {
     name: &'static str,
     /// It was waited for in vain, and not had since.
     stuck: AtomicBool,
+    /// The threads that found it taken, for a test to see its own has come to wait.
+    #[cfg(test)]
+    waited: std::sync::Mutex<Vec<std::thread::ThreadId>>,
 }
 
 impl Lock {
@@ -62,6 +65,8 @@ impl Lock {
         Self {
             name,
             stuck: AtomicBool::new(false),
+            #[cfg(test)]
+            waited: std::sync::Mutex::default(),
         }
     }
 }
@@ -247,6 +252,13 @@ impl Output {
         rebuilt
     }
 
+    /// Whether a rebuild on `thread` has found another's under way.
+    #[cfg(test)]
+    pub(super) fn waits_to_rebuild(&self, thread: std::thread::ThreadId) -> bool {
+        let waited = self.rebuilds.waited.lock().expect("no panic");
+        waited.contains(&thread)
+    }
+
     fn rebuild_in_turn(&self) -> Result<Duration, String> {
         // One that begins after this reads what is written by now;
         // what is in the file may be of another version, and then none will do.
@@ -335,6 +347,11 @@ impl Output {
             if is_had {
                 return Ok(Some(file));
             }
+            #[cfg(test)]
+            lock.waited
+                .lock()
+                .expect("no panic")
+                .push(std::thread::current().id());
             if began.elapsed() >= patience {
                 lock.stuck.store(true, Ordering::Relaxed);
                 return Err(format!("lock `{path}`: another process has it locked"));
