@@ -72,10 +72,10 @@ past a handful of images, and a structural target beside the pixel one.
 - [ ] Auto-re-sync an instance's scaffolded files (`justfile` / `build.rs` / `main.rs`) from upstream as the template
   evolves. Hard to do safely — it must not clobber consumer edits — so `just update`'s "you're behind, here's what
   changed" is the lightweight stand-in for now.
-- [ ] A play's pointer gesture aims at a widget covered by a window or popup over it as at one in plain sight, and lands
-  on whatever covers it. Catching it needs a hit test against the layers above the widget's.
 - [ ] A live play loses the focus of a scene widget scrolled out of the canvas, so its typing goes nowhere, unlike
   headless: focus outside the canvas is dropped by the widget's rect. Telling the scene's widgets from the shell's by
   where they were made would keep it.
+- [ ] A play's pointer gesture is checked against the areas over its aim point, by their rects, so a widget another area
+  places past its own rect, as `ui.put` can, isn't seen over what lies beneath it there.
 - [ ] Soft checks, Playwright's `expect.soft`: a failed check that lets the play go on and fails it at its end, so one
   run reports every check that failed. The log already keeps every check; what is missing is a play that outlives one.

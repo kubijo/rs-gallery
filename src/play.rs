@@ -399,6 +399,10 @@ pub(crate) trait PlayDriver {
     /// The knob value that failed the last frame, when one did.
     fn bad_knob(&self) -> Option<BadKnob>;
 
+    /// What lies over the widget at `node` under the pointer after the last frame,
+    /// when a press there would go to another area: see [`Routes`].
+    fn cover(&self, node: accesskit::NodeId) -> Option<Cover>;
+
     /// Why a frame the driver drew of its own accord went wrong, if nothing has said so yet.
     fn take_failure(&mut self) -> Option<String> {
         None
@@ -595,6 +599,132 @@ impl Unlanded {
                 .unwrap_or_else(|| format!("no knob matches `{}`", self.key)),
         )
     }
+}
+
+/// Where a press aimed at a widget goes instead.
+pub(crate) struct Cover {
+    pub(crate) order: egui::Order,
+    /// Its title, when it is a window.
+    pub(crate) window: Option<String>,
+    /// It lies beneath the widget, whose own area takes no presses.
+    pub(crate) beneath: bool,
+}
+
+impl Display for Cover {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match (self.window.as_deref(), self.order) {
+            (Some(""), _) => f.write_str("a window"),
+            (Some(title), _) => write!(f, "a window, `{title}`"),
+            (None, egui::Order::Background) => f.write_str("the background"),
+            (None, egui::Order::Foreground) => f.write_str("a popup or modal"),
+            (None, egui::Order::Tooltip) => f.write_str("a tooltip"),
+            (None, egui::Order::Middle | egui::Order::Debug) => f.write_str("an area"),
+        }
+    }
+}
+
+/// Where a press at the pointer would go, as egui routes one after a frame.
+#[derive(Default)]
+pub(crate) struct Routes {
+    /// Each widget's layer, by its node, and whether that layer is an area that takes no presses.
+    layers: std::collections::HashMap<accesskit::NodeId, (egui::LayerId, bool)>,
+    /// Each layer's place in painting order, last on top,
+    /// with a sublayer right after its parent: how egui leaves them after a frame.
+    painted: std::collections::HashMap<egui::LayerId, usize>,
+    /// The topmost area under the pointer, which a press there goes to.
+    at_pointer: Option<egui::LayerId>,
+}
+
+impl Routes {
+    /// Read from `ctx` after a frame, as the next frame routes a press; host code only.
+    pub(crate) fn of(ctx: &egui::Context) -> Self {
+        let widgets: Vec<(accesskit::NodeId, egui::LayerId)> = ctx.viewport(|viewport| {
+            viewport
+                .prev_pass
+                .widgets
+                .layers()
+                .flat_map(|(_, rects)| rects)
+                .map(|widget| (widget.id.accesskit_id(), widget.layer_id))
+                .collect()
+        });
+        let layers = widgets
+            .into_iter()
+            .map(|(node, layer)| {
+                let shut =
+                    egui::AreaState::load(ctx, layer.id).is_some_and(|area| !area.interactable);
+                (node, (layer, shut))
+            })
+            .collect();
+        let painted = ctx.memory(|memory| {
+            memory
+                .layer_ids()
+                .enumerate()
+                .map(|(place, layer)| (layer, place))
+                .collect()
+        });
+        let at_pointer = ctx
+            .input(|input| input.pointer.latest_pos())
+            .and_then(|pos| ctx.layer_id_at(pos));
+        Self {
+            layers,
+            painted,
+            at_pointer,
+        }
+    }
+
+    /// Where a press at the widget at `node` goes instead, named from the tree under `root`:
+    /// an area painted over it, or one beneath it when its own area takes no presses.
+    /// Any other area beneath leaves the press to it, such as a sublayer's parent,
+    /// or the one under a widget placed past its own area's edge.
+    ///
+    /// A layer egui doesn't order, made by hand, ranks below every area of its order
+    /// when egui routes a press, though it is painted over them.
+    pub(crate) fn cover(
+        &self,
+        node: accesskit::NodeId,
+        root: Option<AccessKitNode<'_>>,
+    ) -> Option<Cover> {
+        let (layer, shut) = *self.layers.get(&node)?;
+        let cover = self.at_pointer.filter(|top| *top != layer)?;
+        let above = match (self.painted.get(&cover), self.painted.get(&layer)) {
+            (Some(cover), Some(layer)) => cover > layer,
+            _ => cover.order >= layer.order,
+        };
+        if !above && !shut {
+            return None;
+        }
+        let on_cover = self
+            .layers
+            .iter()
+            .filter(|(_, (on, _))| *on == cover)
+            .map(|(node, _)| *node)
+            .collect();
+        let window = root.and_then(|root| {
+            crate::render::read_tree(|| window_title(root, &on_cover))
+                .ok()
+                .flatten()
+        });
+        Some(Cover {
+            order: cover.order,
+            window,
+            beneath: !above,
+        })
+    }
+}
+
+/// The title of the window among the nodes in `among`, in the tree under `root`, if one is:
+/// egui gives a window's node its role and its title.
+pub(crate) fn window_title(
+    root: AccessKitNode<'_>,
+    among: &std::collections::HashSet<accesskit::NodeId>,
+) -> Option<String> {
+    let root = TreeNode { node: root };
+    let window =
+        root.query_all(kittest::By::new().predicate(move |node| {
+            node.role() == Role::Window && among.contains(&node.locate().0)
+        }))
+        .next()?;
+    Some(window.node.label().unwrap_or_default())
 }
 
 /// A knob value a frame refused: its key, and how many `set_knob` calls
@@ -1023,7 +1153,7 @@ impl Play<'_> {
     pub fn hover(&mut self, by: impl Into<By>) -> PlayResult {
         self.gesture("hover", by.into(), Location::caller(), |p, at| {
             p.frame(vec![Event::PointerMoved(aim(&at, p.pace.off_centre)?)])?;
-            p.frame(Vec::new())
+            p.reaches(&at)
         })
     }
 
@@ -1037,6 +1167,7 @@ impl Play<'_> {
         self.gesture("click", by.into(), Location::caller(), |p, at| {
             let center = aim(&at, p.pace.off_centre)?;
             p.frame(vec![Event::PointerMoved(center)])?;
+            p.reaches(&at)?;
             p.frame(vec![button(center, true)])?;
             p.frame(vec![button(center, false)])?;
             p.frame(Vec::new())
@@ -1165,6 +1296,7 @@ impl Play<'_> {
         self.gesture("drag", by.into(), Location::caller(), |p, at| {
             let center = aim(&at, p.pace.off_centre)?;
             p.frame(vec![Event::PointerMoved(center)])?;
+            p.reaches(&at)?;
             p.frame(vec![button(center, true)])?;
             let moves = p.pace.drag_frames.max(1);
             for step in 1..=moves {
@@ -1187,6 +1319,7 @@ impl Play<'_> {
         let delta = delta.into();
         self.gesture("scroll", by.into(), Location::caller(), |p, at| {
             p.frame(vec![Event::PointerMoved(aim(&at, p.pace.off_centre)?)])?;
+            p.reaches(&at)?;
             let steps = p.pace.scroll_frames.max(1);
             #[expect(clippy::cast_precision_loss, reason = "a handful of frames")]
             let each = delta / steps as f32;
@@ -1269,6 +1402,27 @@ impl Play<'_> {
         done
     }
 
+    /// Hold the pointer still for a frame, then fail when a press there would go elsewhere,
+    /// as to a window or popup over `at`: what the gesture does next would land there too.
+    ///
+    /// The frame lets a window or popup that opened as the pointer moved be seen:
+    /// egui lays out an area it hasn't shown before on a hidden first frame,
+    /// where it takes no presses.
+    fn reaches(&mut self, at: &Found) -> PlayResult {
+        self.frame(Vec::new())?;
+        match self.driver.cover(at.target.node) {
+            None => Ok(()),
+            Some(cover) if cover.beneath => Err(PlayError::new(format!(
+                "{} takes no presses where the pointer aims: its area lets them through to {cover}",
+                named(at)
+            ))),
+            Some(cover) => Err(PlayError::new(format!(
+                "{} is under {cover}, where the pointer aims; move or close it first",
+                named(at)
+            ))),
+        }
+    }
+
     /// The one widget `by` matches,
     /// looked for on this frame and each of the next `wait_frames`.
     fn locate(&mut self, by: &By) -> Result<Found, PlayError> {
@@ -1330,22 +1484,24 @@ fn aim(at: &Found, off_centre: bool) -> Result<Pos2, PlayError> {
     })
 }
 
+/// The widget as a failure names it: by its label, else its role.
+fn named(at: &Found) -> String {
+    at.label
+        .as_deref()
+        .map_or_else(|| format!("{:?}", at.role), |label| format!("`{label}`"))
+}
+
 fn centre(at: &Found) -> Result<Pos2, PlayError> {
-    let named = || {
-        at.label
-            .as_deref()
-            .map_or_else(|| format!("{:?}", at.role), |label| format!("`{label}`"))
-    };
     match at.in_sight {
         Some(shown) if !shown.is_positive() => Err(PlayError::new(format!(
             "{} is out of sight, scrolled away or past the canvas's edge; scroll it into view first",
-            named()
+            named(at)
         ))),
         Some(shown) => Ok(shown.center()),
         None if at.rect.center().is_finite() => Ok(at.rect.center()),
         None => Err(PlayError::new(format!(
             "{} matched, but has no place on screen to point at",
-            named()
+            named(at)
         ))),
     }
 }

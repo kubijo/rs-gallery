@@ -18,8 +18,16 @@ fn counts(ctx: &mut SceneCtx<'_>, ui: &mut egui::Ui) {
     }
     let id = ui.make_persistent_id("clicks");
     let mut clicks = ui.data_mut(|data| *data.get_temp_mut_or_default::<u32>(id));
-    if ui.button("Count").clicked() {
+    let count = ui.button("Count");
+    if count.clicked() {
         clicks += 1;
+    }
+    if ctx.toggle("cover", false).get() {
+        egui::Window::new("Over")
+            .fixed_pos(count.rect.min)
+            .fixed_size(count.rect.size())
+            .collapsible(false)
+            .show(ui.ctx(), |ui| ui.label("over"));
     }
     ui.data_mut(|data| data.insert_temp(id, clicks));
     ui.label(format!("{clicks} clicked"));
@@ -316,6 +324,32 @@ fn a_gesture_failed_between_its_press_and_release_lets_go_and_the_play_still_pau
         blamed.map(str::trim),
         Some(r#"p.set_knob("night", "yes");"#),
         "refused again on resuming, before the play set it right"
+    );
+}
+
+fn counts_under_a_window(p: &mut Play<'_>) -> PlayResult {
+    p.set_knob("cover", true);
+    p.click("Count")
+}
+
+#[test]
+fn a_click_on_the_live_canvas_at_a_widget_under_a_window_fails_naming_it() {
+    let mut harness = shell(vec![entry("counts_under_a_window", counts_under_a_window)]);
+    harness
+        .state_mut()
+        .state
+        .plays
+        .run(KEY, "counts_under_a_window");
+    until_over(&mut harness);
+    let finished = harness.state().state.plays.finished().expect("over");
+    let reason = finished.failure.as_ref().map(play::PlayError::reason);
+    assert_eq!(
+        reason,
+        Some("`Count` is under a window, `Over`, where the pointer aims; move or close it first")
+    );
+    assert!(
+        harness.query_by_label("0 clicked").is_some(),
+        "no click landed"
     );
 }
 

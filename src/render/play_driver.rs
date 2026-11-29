@@ -232,6 +232,12 @@ impl crate::play::PlayDriver for HeadlessDriver<'_> {
         self.bad_knob.clone()
     }
 
+    fn cover(&self, node: egui::accesskit::NodeId) -> Option<crate::play::Cover> {
+        use kittest::NodeT as _;
+        crate::play::Routes::of(&self.harness.ctx)
+            .cover(node, Some(self.harness.root().accesskit_node()))
+    }
+
     fn trace(&mut self, index: usize, label: &str) -> Result<Option<Utf8PathBuf>, String> {
         let Some(dir) = self.trace_dir.clone() else {
             return Ok(None);
