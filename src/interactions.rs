@@ -214,6 +214,11 @@ impl Interactions {
         self.bridge.log()
     }
 
+    /// Whether the play has the window's pointer and keys.
+    pub(crate) fn has_window(&self) -> bool {
+        self.bridge.has_window()
+    }
+
     /// Whether the play waits on a pause, between gestures.
     pub(crate) fn paused(&self) -> bool {
         self.bridge.paused()
@@ -273,6 +278,10 @@ impl Interactions {
     /// Where the canvas draws the scene this frame.
     pub(crate) fn report_canvas(&self, canvas: egui::Rect) {
         self.bridge.report_canvas(canvas);
+    }
+
+    pub(crate) fn report_scene(&self, scene: std::collections::HashSet<egui::accesskit::NodeId>) {
+        self.bridge.report_scene(scene);
     }
 
     /// Set the knobs the running play holds on the scene `key`'s `knobs`,

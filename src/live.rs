@@ -5,7 +5,7 @@
 //! which [`LiveDriver`] searches host-side, as the headless driver searches kittest's.
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     sync::{Arc, Condvar, Mutex, MutexGuard},
 };
 
@@ -56,6 +56,9 @@ struct Shared {
     refused: Option<(String, String)>,
     /// Where the window's last frame drew the scene.
     canvas: Option<egui::Rect>,
+    /// The widgets the scene made on the window's
+    /// last frame, wherever they show.
+    scene: HashSet<accesskit::NodeId>,
     /// Releases of what a play held when it ended,
     /// for the window's next frame: left pressed,
     /// they would drag on under the user's pointer.
@@ -74,6 +77,7 @@ struct Drawn {
     tree: Option<accesskit::TreeUpdate>,
     sight: Sight,
     canvas: Option<egui::Rect>,
+    scene: HashSet<accesskit::NodeId>,
     pixels_per_point: f32,
 }
 
@@ -120,6 +124,7 @@ impl Bridge {
                     tree: None,
                     sight: Sight::default(),
                     canvas: None,
+                    scene: HashSet::new(),
                     pixels_per_point: 1.0,
                     bad_knob: None,
                     sets: 0,
@@ -208,6 +213,12 @@ impl Bridge {
         self.lock().running
     }
 
+    /// Whether the play has the window's pointer and keys:
+    /// running, neither parked nor stopping.
+    pub(crate) fn has_window(&self) -> bool {
+        self.lock().has_window()
+    }
+
     /// Whether the play waits on a pause;
     /// a pause asked for mid-gesture waits for its end.
     pub(crate) fn paused(&self) -> bool {
@@ -260,6 +271,12 @@ impl Bridge {
     /// the only part a play's gestures may reach.
     pub(crate) fn report_canvas(&self, canvas: egui::Rect) {
         self.lock().canvas = Some(canvas);
+    }
+
+    /// The widgets the scene made this frame, wherever they show:
+    /// a play reaches them, and nothing else of the window.
+    pub(crate) fn report_scene(&self, scene: HashSet<accesskit::NodeId>) {
+        self.lock().scene = scene;
     }
 
     /// Actions the window's scene reported this frame, for a running play.
@@ -326,6 +343,12 @@ impl Bridge {
 }
 
 impl Shared {
+    /// Whether the play has the window:
+    /// running, neither parked nor stopping.
+    fn has_window(&self) -> bool {
+        self.running && !self.parked && self.control != Control::Stop
+    }
+
     /// [`Bridge::control`], under the lock already held.
     fn go_on(&mut self, control: Control) {
         if self.control != Control::Stop {
@@ -945,7 +968,7 @@ impl egui::Plugin for LivePlugin {
         self.keys_owed |= started;
         input.events.splice(0..0, first);
         // A stopping play takes nothing over: the user's drag goes on.
-        let has_pointer = shared.running && !shared.parked && shared.control != Control::Stop;
+        let has_pointer = shared.has_window();
         if has_pointer && !self.had_pointer {
             let click_dist = ctx.options(|options| options.input_options.max_click_dist);
             let released =
@@ -1023,6 +1046,7 @@ impl egui::Plugin for LivePlugin {
             tree: output.platform_output.accesskit_update.clone(),
             sight: sight(ctx),
             canvas: shared.canvas,
+            scene: shared.scene.clone(),
             pixels_per_point: ctx.pixels_per_point(),
         });
         drop(shared);
@@ -1184,6 +1208,9 @@ pub(crate) struct LiveDriver {
     /// Where the scene is drawn: a play sees
     /// and reaches nothing of the window around it.
     canvas: Option<egui::Rect>,
+    /// The widgets the scene made, wherever they show,
+    /// which a play also finds outside the canvas.
+    scene: HashSet<accesskit::NodeId>,
     pixels_per_point: f32,
     bad_knob: Option<BadKnob>,
     /// The `set_knob` calls so far.
@@ -1278,13 +1305,14 @@ impl LiveDriver {
         }
         self.sight = drawn.sight;
         self.canvas = drawn.canvas;
+        self.scene = drawn.scene;
         self.pixels_per_point = drawn.pixels_per_point;
         Ok(())
     }
 
-    /// Wait out a pause here, between gestures with nothing held,
-    /// then draw a frame for what comes next to aim at:
-    /// the scene may have moved meanwhile.
+    /// Wait out a pause here, between gestures with nothing held, then draw
+    /// a frame for what comes next to aim at: the scene may have moved meanwhile.
+    /// The window also keeps focus to the scene again only from the frame after.
     fn park_here(&mut self) {
         if self.gestures != 0 || !self.held.is_empty() {
             return;
@@ -1366,7 +1394,7 @@ impl PlayDriver for LiveDriver {
         })?;
         Ok(found
             .into_iter()
-            .filter(|found| found.rect.intersects(canvas))
+            .filter(|found| found.rect.intersects(canvas) || self.scene.contains(&found.node()))
             .collect())
     }
 
@@ -1420,8 +1448,8 @@ impl PlayDriver for LiveDriver {
         self.bad_knob.clone()
     }
 
-    fn cover(&self, node: accesskit::NodeId) -> Option<Cover> {
-        self.sight.routes.cover(node, self.root().ok())
+    fn cover(&self, node: accesskit::NodeId, sends: play::Sends) -> Option<Cover> {
+        self.sight.routes.cover(node, sends, self.root().ok())
     }
 
     fn take_failure(&mut self) -> Option<String> {
@@ -1679,6 +1707,7 @@ mod tests {
             tree: None,
             sight: Sight::default(),
             canvas: None,
+            scene: HashSet::new(),
             pixels_per_point: 1.0,
             bad_knob: None,
             sets: 0,
