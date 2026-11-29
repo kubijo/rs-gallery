@@ -14,7 +14,7 @@ use egui::accesskit;
 
 use crate::{
     play::{
-        self, BadKnob, By, Found, PlayDriver, PlayEntry, PlayRun, Quieten, Unlanded,
+        self, BadKnob, By, Cover, Found, PlayDriver, PlayEntry, PlayRun, Quieten, Unlanded,
         log::{Attachment, AttachmentKind, Entry, Kept},
         snapshot::{Ask, Look, Verdict},
     },
@@ -72,7 +72,7 @@ struct Drawn {
     /// A knob value the frame refused: its key, and why.
     refused: Option<(String, String)>,
     tree: Option<accesskit::TreeUpdate>,
-    sight: HashMap<accesskit::NodeId, egui::Rect>,
+    sight: Sight,
     canvas: Option<egui::Rect>,
     pixels_per_point: f32,
 }
@@ -118,7 +118,7 @@ impl Bridge {
                 let mut driver = LiveDriver {
                     bridge: bridge.clone(),
                     tree: None,
-                    sight: HashMap::new(),
+                    sight: Sight::default(),
                     canvas: None,
                     pixels_per_point: 1.0,
                     bad_knob: None,
@@ -1142,9 +1142,16 @@ fn keep_users(
     (asked, pointer)
 }
 
-/// The part of each widget a pointer can reach, by its node,
-/// as [`crate::render::shown`] works it out for one.
-fn sight(ctx: &egui::Context) -> HashMap<accesskit::NodeId, egui::Rect> {
+/// What a frame shows of its widgets to a pointer, by their nodes.
+#[derive(Default)]
+struct Sight {
+    /// The part of each widget a pointer can reach,
+    /// as [`crate::render::shown`] works it out for one.
+    reach: HashMap<accesskit::NodeId, egui::Rect>,
+    routes: play::Routes,
+}
+
+fn sight(ctx: &egui::Context) -> Sight {
     let widgets: Vec<(accesskit::NodeId, egui::LayerId, egui::Rect)> = ctx.viewport(|viewport| {
         viewport
             .prev_pass
@@ -1160,17 +1167,20 @@ fn sight(ctx: &egui::Context) -> HashMap<accesskit::NodeId, egui::Rect> {
             })
             .collect()
     });
-    widgets
-        .into_iter()
-        .map(|(node, layer, rect)| (node, crate::render::shown(ctx, layer, rect)))
-        .collect()
+    Sight {
+        reach: widgets
+            .into_iter()
+            .map(|(node, layer, rect)| (node, crate::render::shown(ctx, layer, rect)))
+            .collect(),
+        routes: play::Routes::of(ctx),
+    }
 }
 
 /// A play's way into the window, from the play's own thread.
 pub(crate) struct LiveDriver {
     bridge: Bridge,
     tree: Option<kittest::State>,
-    sight: HashMap<accesskit::NodeId, egui::Rect>,
+    sight: Sight,
     /// Where the scene is drawn: a play sees
     /// and reaches nothing of the window around it.
     canvas: Option<egui::Rect>,
@@ -1348,7 +1358,10 @@ impl PlayDriver for LiveDriver {
         let canvas = self.canvas.unwrap_or(egui::Rect::EVERYTHING);
         let found = crate::render::read_tree(|| {
             play::query_tree(root, self.pixels_per_point, by, &|node| {
-                self.sight.get(&node).map(|shown| shown.intersect(canvas))
+                self.sight
+                    .reach
+                    .get(&node)
+                    .map(|shown| shown.intersect(canvas))
             })
         })?;
         Ok(found
@@ -1405,6 +1418,10 @@ impl PlayDriver for LiveDriver {
 
     fn bad_knob(&self) -> Option<BadKnob> {
         self.bad_knob.clone()
+    }
+
+    fn cover(&self, node: accesskit::NodeId) -> Option<Cover> {
+        self.sight.routes.cover(node, self.root().ok())
     }
 
     fn take_failure(&mut self) -> Option<String> {
@@ -1660,7 +1677,7 @@ mod tests {
         LiveDriver {
             bridge: Bridge::default(),
             tree: None,
-            sight: HashMap::new(),
+            sight: Sight::default(),
             canvas: None,
             pixels_per_point: 1.0,
             bad_knob: None,

@@ -443,14 +443,15 @@ case; plays press keys as Linux and Windows do, so `Cmd` and `Ctrl` are one key.
 name it most likely meant. The prelude brings `Key`, `Modifiers` and `Role` for anything past those. A gesture waits, a
 frame at a time, for exactly one widget to match, and fails naming what was on screen if none does. A pointer gesture
 aims at the middle of what shows of its widget, and fails at once if none of it does, scrolled away or past the canvas's
-edge; scroll it into view first. Each gesture is a fixed sequence of frames — a click is a move, a press, a release and
-a frame to settle — so a play draws the same frames on any machine. Drags ease in and out. `set_pace` sets how many
-frames drags, scrolls and typing take, and whether gestures aim off-centre: quick and dead centre by default,
-`Pace::showcase()` for a recording someone watches (at 60 fps, a drag in ¾ s, 20 characters a second, each gesture near
-its widget's middle at a point its label fixes). `step` names part of the script and takes the blame for any panic in
-it, and `set_knob` holds a knob over whatever the recipe set. A held scene knob, the recipe's or the play's, refuses the
-scene's own `set`; a `set_knob` value that never lands fails the play. A scene can have several plays, each known by its
-function's name.
+edge; scroll it into view first. It fails too, naming what covers it, if a window or popup lies over the point it aims
+at, which would take the gesture instead. Each gesture is a fixed sequence of frames — a click is a move, a frame held
+still to see what lies under the pointer, a press, a release and a frame to settle — so a play draws the same frames on
+any machine. Drags ease in and out. `set_pace` sets how many frames drags, scrolls and typing take, and whether gestures
+aim off-centre: quick and dead centre by default, `Pace::showcase()` for a recording someone watches (at 60 fps, a drag
+in ¾ s, 20 characters a second, each gesture near its widget's middle at a point its label fixes). `step` names part of
+the script and takes the blame for any panic in it, and `set_knob` holds a knob over whatever the recipe set. A held
+scene knob, the recipe's or the play's, refuses the scene's own `set`; a `set_knob` value that never lands fails the
+play. A scene can have several plays, each known by its function's name.
 
 ### What a play expects
 

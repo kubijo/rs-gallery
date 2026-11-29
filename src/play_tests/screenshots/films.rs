@@ -472,8 +472,8 @@ fn a_video_shows_the_input_from_the_frame_it_came_at() {
         let pressed = frames.iter().position(lit).expect("a lit button");
         assert_eq!(
             pressed,
-            1 + 5 + 1,
-            "after the frame the play began on, five idle ones and the pointer's move"
+            1 + 5 + 2,
+            "after the frame the play began on, five idle ones, the pointer's move and its still"
         );
         let clicked = 1 + log[0].frames.end + HELD;
         let after = &frames[usize::try_from(clicked).expect("a few frames")];

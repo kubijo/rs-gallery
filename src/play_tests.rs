@@ -1287,12 +1287,12 @@ fn a_plays_pace_sets_how_many_frames_its_drags_scrolls_and_typing_take() {
     };
     assert_eq!(
         spans("unpaced", gestures),
-        [14, 7, 2, 1, 5],
+        [15, 8, 2, 1, 5],
         "by default: 10 moves, 5 wheel steps and the text at once, each with its frames around"
     );
     assert_eq!(
         spans("paced", paced),
-        [34, 14, 7, 1, 10],
+        [35, 15, 7, 1, 10],
         "paced: 30 moves, 12 wheel steps and 2 frames a character, typed or filled; \
          no text, no frames of it"
     );
@@ -1522,6 +1522,336 @@ fn a_pointer_gesture_aims_at_the_part_of_a_widget_in_sight() {
         })
     }
     clicking("click_tall", click_tall).unwrap_or_else(|failure| panic!("{}", failure.plain()));
+}
+
+/// A button with a window over it, holding a button of its own,
+/// and how many clicks reached each.
+fn covered_button(ctx: &mut SceneCtx<'_>, ui: &mut egui::Ui) {
+    let id = ui.make_persistent_id("clicks");
+    let mut clicks: [u32; 2] = ui.data_mut(|data| *data.get_temp_mut_or_default(id));
+    ui.label(format!("under {} inside {}", clicks[0], clicks[1]));
+    let under = ui.add_sized([160.0, 80.0], egui::Button::new("under"));
+    if under.clicked() {
+        clicks[0] += 1;
+    }
+    if ctx.toggle("cover", true).get() {
+        egui::Window::new("Over")
+            .fixed_pos(under.rect.min)
+            .fixed_size(under.rect.size())
+            .collapsible(false)
+            .show(ui.ctx(), |ui| {
+                if ui.button("inside").clicked() {
+                    clicks[1] += 1;
+                }
+                let window = ui.layer_id();
+                let nested = egui::LayerId::new(window.order, window.id.with("nested"));
+                ui.ctx().set_sublayer(window, nested);
+                ui.scope_builder(egui::UiBuilder::new().layer_id(nested), |ui| {
+                    if ui.button("nested").clicked() {
+                        clicks[1] += 10;
+                    }
+                });
+            });
+    }
+    if ctx.toggle("fresh", false).get() {
+        egui::Window::new("Fresh")
+            .fixed_pos(under.rect.min)
+            .fixed_size(under.rect.size())
+            .collapsible(false)
+            .show(ui.ctx(), |ui| ui.label("fresh"));
+    }
+    ui.data_mut(|data| data.insert_temp(id, clicks));
+}
+
+/// Buttons on layers of each kind: a window's sublayer, one made by hand,
+/// and a click-through area, each with what may cover it.
+fn layered(ctx: &mut SceneCtx<'_>, ui: &mut egui::Ui) {
+    let nested = egui::Window::new("Below")
+        .fixed_pos([0.0, 0.0])
+        .collapsible(false)
+        .show(ui.ctx(), |ui| {
+            let window = ui.layer_id();
+            let nested = egui::LayerId::new(window.order, window.id.with("nested"));
+            ui.ctx().set_sublayer(window, nested);
+            ui.scope_builder(egui::UiBuilder::new().layer_id(nested), |ui| {
+                ui.button("nested").rect
+            })
+            .inner
+        })
+        .and_then(|shown| shown.inner);
+    if let Some(rect) = nested.filter(|_| ctx.toggle("top", false).get()) {
+        egui::Window::new("Top")
+            .fixed_pos(rect.min)
+            .fixed_size(rect.size())
+            .collapsible(false)
+            .show(ui.ctx(), |ui| ui.label("top"));
+    }
+    let custom = egui::LayerId::new(egui::Order::Middle, egui::Id::new("custom"));
+    let clicks_id = ui.make_persistent_id("custom clicks");
+    let mut clicks: u32 = ui.data_mut(|data| *data.get_temp_mut_or_default(clicks_id));
+    let custom = ui
+        .scope_builder(
+            egui::UiBuilder::new()
+                .layer_id(custom)
+                .max_rect(egui::Rect::from_min_size(
+                    [0.0, 120.0].into(),
+                    [120.0, 40.0].into(),
+                )),
+            |ui| {
+                let button = ui.button("custom");
+                if button.clicked() {
+                    clicks += 1;
+                }
+                button.rect
+            },
+        )
+        .inner;
+    ui.data_mut(|data| data.insert_temp(clicks_id, clicks));
+    ui.label(format!("custom {clicks}"));
+    if ctx.toggle("plain", false).get() {
+        egui::Area::new(egui::Id::new("plain"))
+            .fixed_pos(custom.min)
+            .show(ui.ctx(), |ui| {
+                ui.add_sized(custom.size(), egui::Button::new("plain"));
+            });
+    }
+    if ctx.toggle("popup", false).get() {
+        egui::Area::new(egui::Id::new("popup"))
+            .order(egui::Order::Foreground)
+            .fixed_pos(custom.min)
+            .show(ui.ctx(), |ui| {
+                ui.add_sized(custom.size(), egui::Button::new("popup"));
+            });
+    }
+    egui::Area::new(egui::Id::new("ghostly"))
+        .interactable(false)
+        .fixed_pos([0.0, 200.0])
+        .show(ui.ctx(), |ui| {
+            _ = ui.button("ghost");
+        });
+    let out_id = ui.make_persistent_id("out clicks");
+    let mut outs: u32 = ui.data_mut(|data| *data.get_temp_mut_or_default(out_id));
+    ui.label(format!("out {outs}"));
+    egui::Area::new(egui::Id::new("reaching"))
+        .fixed_pos([300.0, 300.0])
+        .show(ui.ctx(), |ui| {
+            let past_its_edge =
+                egui::Rect::from_min_size([200.0, 300.0].into(), [60.0, 30.0].into());
+            if ui.put(past_its_edge, egui::Button::new("out")).clicked() {
+                outs += 1;
+            }
+        });
+    ui.data_mut(|data| data.insert_temp(out_id, outs));
+}
+
+/// What the capture of `layered` running `run` came to.
+fn layering(name: &'static str, run: PlayFn) -> Result<(), Diagnostic> {
+    let (manifest, plays) = catalog(layered, &[(name, run)]);
+    let dir = scratch(name);
+    capture(
+        &manifest,
+        &plays,
+        shot("plays::scene", &dir.join("shot.png"), name, Trace::Failing),
+        None,
+    )
+}
+
+#[test]
+fn a_window_over_a_widget_on_another_windows_sublayer_is_in_its_way() {
+    fn tops_then_clicks(p: &mut Play<'_>) -> PlayResult {
+        p.set_knob("top", true);
+        p.idle(2)?;
+        p.click("nested")
+    }
+    let failure = layering("tops_then_clicks", tops_then_clicks).expect_err("Top lies over it");
+    assert!(
+        failure
+            .plain()
+            .contains("`nested` is under a window, `Top`"),
+        "{}",
+        failure.plain()
+    );
+}
+
+#[test]
+fn a_popup_over_a_widget_on_a_layer_made_by_hand_is_in_its_way() {
+    fn pops_then_clicks(p: &mut Play<'_>) -> PlayResult {
+        p.set_knob("popup", true);
+        p.idle(2)?;
+        p.click("custom")
+    }
+    let failure =
+        layering("pops_then_clicks", pops_then_clicks).expect_err("the popup lies over it");
+    assert!(
+        failure
+            .plain()
+            .contains("`custom` is under a popup or modal"),
+        "{}",
+        failure.plain()
+    );
+}
+
+#[test]
+fn a_widget_in_a_click_through_area_takes_no_press() {
+    fn click_ghost(p: &mut Play<'_>) -> PlayResult {
+        p.click("ghost")
+    }
+    let failure = layering("click_ghost", click_ghost).expect_err("its area lets presses through");
+    assert!(
+        failure.plain().contains(
+            "`ghost` takes no presses where the pointer aims: \
+             its area lets them through to the background"
+        ),
+        "{}",
+        failure.plain()
+    );
+}
+
+#[test]
+fn an_area_of_the_same_order_over_a_widget_on_a_layer_made_by_hand_is_in_its_way() {
+    fn plain_then_clicks(p: &mut Play<'_>) -> PlayResult {
+        p.set_knob("plain", true);
+        p.idle(2)?;
+        p.click("custom")
+    }
+    let failure =
+        layering("plain_then_clicks", plain_then_clicks).expect_err("the area lies over it");
+    assert!(
+        failure.plain().contains("`custom` is under an area"),
+        "{}",
+        failure.plain()
+    );
+}
+
+#[test]
+fn a_widget_placed_past_its_areas_edge_takes_the_click() {
+    fn click_out(p: &mut Play<'_>) -> PlayResult {
+        p.click("out")?;
+        p.expect("out 1").to_exist()
+    }
+    layering("click_out", click_out).unwrap_or_else(|failure| panic!("{}", failure.plain()));
+}
+
+#[test]
+fn a_widget_on_a_layer_made_by_hand_with_nothing_over_it_takes_the_click() {
+    fn click_custom(p: &mut Play<'_>) -> PlayResult {
+        p.click("custom")?;
+        p.expect("custom 1").to_exist()
+    }
+    layering("click_custom", click_custom).unwrap_or_else(|failure| panic!("{}", failure.plain()));
+}
+
+/// What the capture of `covered_button` running `run` came to.
+fn covering(name: &'static str, run: PlayFn) -> Result<(), Diagnostic> {
+    let (manifest, plays) = catalog(covered_button, &[(name, run)]);
+    let dir = scratch(name);
+    capture(
+        &manifest,
+        &plays,
+        shot("plays::scene", &dir.join("shot.png"), name, Trace::Failing),
+        None,
+    )
+}
+
+#[test]
+fn a_pointer_gesture_at_a_widget_under_a_window_fails_naming_it() {
+    fn click_under(p: &mut Play<'_>) -> PlayResult {
+        p.click("under")
+    }
+    let failure = covering("click_under", click_under).expect_err("a window lies over it");
+    let plain = failure.plain();
+    assert!(
+        plain.contains("`under` is under a window, `Over`"),
+        "{plain}"
+    );
+    assert!(plain.contains("move or close it first"), "{plain}");
+}
+
+#[test]
+fn a_pointer_gesture_at_a_widget_in_the_window_on_top_reaches_it() {
+    fn click_inside(p: &mut Play<'_>) -> PlayResult {
+        p.click("inside")?;
+        p.expect("under 0 inside 1").to_exist()
+    }
+    covering("click_inside", click_inside).unwrap_or_else(|failure| panic!("{}", failure.plain()));
+}
+
+#[test]
+fn a_pointer_gesture_at_a_widget_on_its_windows_sublayer_reaches_it() {
+    fn click_nested(p: &mut Play<'_>) -> PlayResult {
+        p.click("nested")?;
+        p.expect("under 0 inside 10").to_exist()
+    }
+    covering("click_nested", click_nested).unwrap_or_else(|failure| panic!("{}", failure.plain()));
+}
+
+#[test]
+fn every_pointer_gesture_fails_at_a_widget_under_a_window() {
+    fn hover_under(p: &mut Play<'_>) -> PlayResult {
+        p.hover("under")
+    }
+    fn drag_under(p: &mut Play<'_>) -> PlayResult {
+        p.drag("under", [10.0, 0.0])
+    }
+    fn scroll_under(p: &mut Play<'_>) -> PlayResult {
+        p.scroll("under", [0.0, 10.0])
+    }
+    for (name, run) in [
+        ("hover_under", hover_under as PlayFn),
+        ("drag_under", drag_under),
+        ("scroll_under", scroll_under),
+    ] {
+        let failure = covering(name, run).expect_err(name);
+        assert!(failure.plain().contains("is under a window"), "{name}");
+    }
+}
+
+#[test]
+fn a_window_opened_just_before_a_click_is_in_its_way() {
+    fn opens_then_clicks(p: &mut Play<'_>) -> PlayResult {
+        p.set_knob("cover", false);
+        p.idle(2)?;
+        p.set_knob("cover", true);
+        p.click("under")
+    }
+    let failure =
+        covering("opens_then_clicks", opens_then_clicks).expect_err("the window opens over it");
+    assert!(
+        failure
+            .plain()
+            .contains("`under` is under a window, `Over`"),
+        "{}",
+        failure.plain()
+    );
+}
+
+#[test]
+fn a_window_never_shown_before_opening_as_a_click_moves_is_in_its_way() {
+    fn fresh_then_clicks(p: &mut Play<'_>) -> PlayResult {
+        p.set_knob("cover", false);
+        p.set_knob("fresh", true);
+        p.click("under")
+    }
+    let failure =
+        covering("fresh_then_clicks", fresh_then_clicks).expect_err("Fresh opens over it");
+    assert!(
+        failure
+            .plain()
+            .contains("`under` is under a window, `Fresh`"),
+        "{}",
+        failure.plain()
+    );
+}
+
+#[test]
+fn a_window_closed_just_before_a_click_is_not_in_its_way() {
+    fn closes_then_clicks(p: &mut Play<'_>) -> PlayResult {
+        p.set_knob("cover", false);
+        p.click("under")?;
+        p.expect("under 1 inside 0").to_exist()
+    }
+    covering("closes_then_clicks", closes_then_clicks)
+        .unwrap_or_else(|failure| panic!("{}", failure.plain()));
 }
 
 fn switch(ctx: &mut SceneCtx<'_>, ui: &mut egui::Ui) {
