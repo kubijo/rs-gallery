@@ -115,16 +115,21 @@ fn in_sight(ctx: &egui::Context, node: egui::accesskit::NodeId) -> Option<egui::
         Some((widget.layer_id, widget.interact_rect))
     });
     // Outside `viewport`, which holds the context's lock these take too.
-    let (layer, shown) = widget?;
-    let shown = ctx
+    let (layer, rect) = widget?;
+    Some(shown(ctx, layer, rect))
+}
+
+/// A widget's `rect` on `layer` as it shows on the canvas.
+pub(crate) fn shown(ctx: &egui::Context, layer: egui::LayerId, rect: egui::Rect) -> egui::Rect {
+    let rect = ctx
         .layer_transform_to_global(layer)
-        .map_or(shown, |transform| transform * shown);
-    Some(shown.intersect(ctx.viewport_rect()))
+        .map_or(rect, |transform| transform * rect);
+    rect.intersect(ctx.viewport_rect())
 }
 
 /// [`guarded`], of what reads labels, quietly, as a wait may ask for one every frame:
 /// accesskit_consumer 0.35 panics on a `labelled_by` naming a node not in the tree.
-fn read_tree<T>(body: impl FnOnce() -> T) -> Result<T, String> {
+pub(crate) fn read_tree<T>(body: impl FnOnce() -> T) -> Result<T, String> {
     crate::play::caught(body).map_err(|panic| {
         format!(
             "the accessibility tree can't be read; a widget may be labelled by one \

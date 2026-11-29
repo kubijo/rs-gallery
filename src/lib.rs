@@ -60,8 +60,10 @@ mod globals;
 mod glow_capture;
 mod handle;
 mod hot;
+mod interactions;
 mod knobs;
 mod launcher;
+mod live;
 mod offscreen;
 mod pass;
 mod perf;
@@ -119,7 +121,7 @@ use svg::Icons;
 pub use svg::{Icon, IconError};
 pub use testing::__test_main;
 use tree::{TreeNode, breadcrumb, build_tree, fuzzy, node_matches, scene_key, visible_scenes};
-use watch::{HotStatus, SceneWatcher, render_build_bar, render_hot_chip};
+use watch::{HotPhase, HotStatus, SceneWatcher, render_build_bar, render_hot_chip};
 
 /// Common imports for scene files: `use gallery::prelude::*;`
 /// then bare `scene_meta!` / `#[scene]`.
@@ -294,6 +296,14 @@ pub(crate) struct ShellState {
     targets: TargetStore,
     passes: PassStore,
     actions: Log,
+    plays: interactions::Interactions,
+    /// The Interactions section shows in a window of its own.
+    plays_apart: bool,
+    /// Whether the build bar was up when no play ran:
+    /// one turning up mid-play would move the canvas under it.
+    build_bar_up: bool,
+    /// The room the build bar last took.
+    build_bar_height: f32,
 }
 
 /// The eframe backend the shell runs on — the host's explicit,
@@ -658,11 +668,15 @@ impl<S: SceneSource> eframe::App for Gallery<S> {
         if signaled || native_close {
             return;
         }
+        // A running play's keys are the scene's alone, as in a headless run:
+        // the shell's shortcuts and navigation wait until it is over.
+        let playing = self.state.plays.running();
         // Keep the field's identity: Tab can move focus during layout, and reload can remove it.
         let text_edit_focus = ui
             .memory(|memory| memory.focused())
             .filter(|_| ui.ctx().text_edit_focused());
-        if text_edit_focus.is_none()
+        if !playing
+            && text_edit_focus.is_none()
             && ui.input(|input| {
                 input.events.iter().any(|event| {
                     matches!(event, egui::Event::Key {
@@ -683,6 +697,11 @@ impl<S: SceneSource> eframe::App for Gallery<S> {
         let revision = self.source.scene_revision();
         let globals = self.source.globals();
         self.reconcile_globals(globals, revision);
+        if self.state.plays.revision != Some(revision) {
+            let replay = self.state.plays.revision.is_some();
+            self.state.plays.revision = Some(revision);
+            self.state.plays.reload(self.source.plays(), replay);
+        }
         // egui declares `Style::debug` under `#[cfg(debug_assertions)]`,
         // so the overlay this drives does not exist in a release build
         // — mirror its gate rather than fail to compile there.
@@ -718,12 +737,16 @@ impl<S: SceneSource> eframe::App for Gallery<S> {
                     &self.icons,
                     |ui| {
                         if let Some(globals) = &mut self.globals {
-                            render_global_toolbar(ui, globals.knobs_mut());
+                            ui.add_enabled_ui(!playing, |ui| {
+                                render_global_toolbar(ui, globals.knobs_mut());
+                            });
                         }
                     },
                 )
             })
-            .inner;
+            .inner
+            // The canvas holds still under a play: the window keeps its size.
+            .filter(|action| !playing || *action != window::Action::ToggleMaximize);
         window::apply(ui.ctx(), title_action, maximized, |position| {
             if let Some(window) = frame.winit_window() {
                 window.show_window_menu(position);
@@ -756,7 +779,9 @@ impl<S: SceneSource> eframe::App for Gallery<S> {
             self.reveal_pending = true;
         }
 
-        handle_shortcuts(ui.ctx(), &mut self.state);
+        if !playing {
+            handle_shortcuts(ui.ctx(), &mut self.state);
+        }
 
         // Its own viewport, on its own repaint clock: watching the numbers
         // never drives this loop, and the meter's own draw lands in its budget
@@ -824,6 +849,8 @@ impl<S: SceneSource> eframe::App for Gallery<S> {
         }
 
         let icons = self.icons.as_ref();
+        // The canvas holds still under a play: the panels around it can't be collapsed or resized.
+        let panels_shown = (self.state.show_scenes, self.state.show_controls);
         if self.state.show_scenes {
             let reveal_selected = self
                 .reveal_pending
@@ -831,6 +858,7 @@ impl<S: SceneSource> eframe::App for Gallery<S> {
                 .flatten();
             self.reveal_pending = false;
             egui::Panel::left("gallery-scenes")
+                .resizable(!playing)
                 .frame(egui::Frame::NONE.fill(PANEL_BG))
                 .show(ui, |ui| {
                     if panel_toggle(ui, "Scenes", Caret::Left, true)
@@ -892,10 +920,20 @@ impl<S: SceneSource> eframe::App for Gallery<S> {
         let scene = key
             .as_deref()
             .and_then(|key| manifest.scenes.iter().find(|scene| scene_key(scene) == key));
+        let renderer = self.settings.renderer.name();
+        if let Some(reset) = self.state.plays.poll(ui.ctx(), key.as_deref(), renderer) {
+            self.state.knobs.remove(&reset);
+        }
+        // A play draws on the canvas: not the source in its place, nor the build report over it.
+        if self.state.plays.running() {
+            self.state.show_source = false;
+            self.state.show_build = false;
+        }
 
         if self.state.show_controls {
-            let mut controls =
-                egui::Panel::right("gallery-controls").frame(egui::Frame::NONE.fill(PANEL_BG));
+            let mut controls = egui::Panel::right("gallery-controls")
+                .resizable(!playing)
+                .frame(egui::Frame::NONE.fill(PANEL_BG));
             if let Some(width) = self.settings.controls_default_width {
                 controls = controls.default_size(width);
             }
@@ -948,6 +986,9 @@ impl<S: SceneSource> eframe::App for Gallery<S> {
                 &mut self.state.show_controls,
             );
         }
+        if playing {
+            (self.state.show_scenes, self.state.show_controls) = panels_shown;
+        }
 
         // Apply control changes before rendering the preview.
         self.sync_globals();
@@ -980,10 +1021,53 @@ impl<S: SceneSource> eframe::App for Gallery<S> {
                 });
         }
 
+        // The scene with plays, and what its title reads, for the Interactions section.
+        let with_plays = scene
+            .zip(key.as_deref())
+            .filter(|(_, key)| self.state.plays.has_plays(key))
+            .map(|(scene, key)| (key.to_owned(), breadcrumb(scene, &manifest.groups)));
+        if self.state.plays_apart
+            && let Some((key, title)) = &with_plays
+        {
+            let ctx = ui.ctx().clone();
+            ctx.show_viewport_immediate(
+                egui::ViewportId::from_hash_of("gallery-interactions"),
+                egui::ViewportBuilder::default()
+                    .with_title(format!("Interactions · {title}"))
+                    .with_inner_size([640.0, 520.0]),
+                |ui, _| {
+                    let closed = ui.input(|input| input.viewport().close_requested());
+                    let moved = egui::CentralPanel::default()
+                        .frame(egui::Frame::NONE.fill(PANEL_BG))
+                        .show(ui, |ui| {
+                            interactions::render_interactions(
+                                ui,
+                                &mut self.state.plays,
+                                key,
+                                title,
+                                interactions::Placement::Apart,
+                                &self.icons,
+                            )
+                        })
+                        .inner;
+                    // Docking the section mid-play would move the canvas under it,
+                    // so a closed window opens again until the play is over.
+                    if (closed && !self.state.plays.running())
+                        || moved == Some(interactions::Move::BringBack)
+                    {
+                        self.state.plays_apart = false;
+                    }
+                },
+            );
+        }
+
         egui::CentralPanel::default()
             .frame(egui::Frame::NONE.fill(PANEL_BG))
             .show(ui, |ui| {
-                {
+                let playing = self.state.plays.playing();
+                if let Some(playing) = &playing {
+                    interactions::render_playing(ui, &mut self.state.plays, playing, &self.icons);
+                } else {
                     // The same header bar as the side panels, so all three line up.
                     // Drawn with no scene too, or a failure would have nothing to sit under.
                     let mut header = header_bar(ui);
@@ -1018,7 +1102,61 @@ impl<S: SceneSource> eframe::App for Gallery<S> {
                 // Between the header and the canvas, which a failure is about:
                 // the scenes on it are the last that built, not the ones on disk.
                 if let Some(hot) = &self.hot {
-                    render_build_bar(ui, hot, &mut self.state.show_build);
+                    if playing.is_none() {
+                        self.state.build_bar_up = matches!(hot.phase(), HotPhase::Failed(_));
+                    }
+                    if self.state.build_bar_up {
+                        let top = ui.cursor().top();
+                        render_build_bar(ui, hot, &mut self.state.show_build);
+                        let drawn = ui.cursor().top() - top;
+                        if drawn > 0.0 {
+                            self.state.build_bar_height = drawn;
+                        } else if playing.is_some() {
+                            // Its build fixed mid-play, the bar is gone, but its room stays till the end.
+                            ui.add_space(self.state.build_bar_height);
+                        }
+                    }
+                }
+
+                if let Some((key, title)) = &with_plays {
+                    egui::Panel::bottom("gallery-interactions")
+                        .frame(egui::Frame::NONE.fill(PANEL_BG))
+                        .resizable(!self.state.plays_apart && !self.state.plays.running())
+                        .default_size(240.0)
+                        .show(ui, |ui| {
+                            if self.state.plays_apart {
+                                let mut header = header_bar(ui);
+                                header.label(header_title("Interactions"));
+                                header.weak("in a window of its own");
+                                header.with_layout(
+                                    egui::Layout::right_to_left(egui::Align::Center),
+                                    |ui| {
+                                        ui.spacing_mut().button_padding = egui::vec2(4.0, 1.0);
+                                        if ui
+                                            .add_enabled(
+                                                !self.state.plays.running(),
+                                                egui::Button::new("Bring back"),
+                                            )
+                                            .clicked()
+                                        {
+                                            self.state.plays_apart = false;
+                                        }
+                                    },
+                                );
+                                return;
+                            }
+                            let moved = interactions::render_interactions(
+                                ui,
+                                &mut self.state.plays,
+                                key,
+                                title,
+                                interactions::Placement::Docked,
+                                &self.icons,
+                            );
+                            if moved == Some(interactions::Move::PopOut) {
+                                self.state.plays_apart = true;
+                            }
+                        });
                 }
 
                 if self.state.show_source {
@@ -1052,11 +1190,37 @@ impl<S: SceneSource> eframe::App for Gallery<S> {
                     };
                     let globals = self.globals.as_ref();
                     let mut global_writes = Vec::new();
+                    let run = self.state.plays.generation(key);
+                    let canvas = ui.available_rect_before_wrap();
+                    self.state.plays.report_canvas(canvas);
+                    let pins = self.state.plays.hold(key, store);
                     let mut reported = collecting(|| {
-                        global_writes =
-                            render_canvas_at(ui, scene, store, gl_deps, wgpu, revision, globals)
-                                .global_writes;
+                        // Each play run starts the widgets under the scene's `Ui` with fresh memory.
+                        ui.push_id(run, |ui| {
+                            global_writes = render_canvas_with(
+                                ui, scene, store, &pins, gl_deps, wgpu, revision, globals,
+                            )
+                            .global_writes;
+                        });
                     });
+                    if playing.is_some() {
+                        ui.painter().rect_stroke(
+                            canvas,
+                            0.0,
+                            egui::Stroke::new(2.0, interactions::PLAYING),
+                            egui::StrokeKind::Inside,
+                        );
+                        // The play's keys are the scene's alone: Tab or typing
+                        // must not land in the window around it.
+                        let ctx = ui.ctx();
+                        if let Some(focused) = ctx.memory(|memory| memory.focused())
+                            && ctx
+                                .read_response(focused)
+                                .is_none_or(|response| !canvas.intersects(response.rect))
+                        {
+                            ctx.memory_mut(|memory| memory.surrender_focus(focused));
+                        }
+                    }
                     if let Some(globals) = &mut self.globals
                         && !global_writes.is_empty()
                     {
@@ -1070,20 +1234,25 @@ impl<S: SceneSource> eframe::App for Gallery<S> {
                             Err(error) => self.globals_error = Some(error),
                         }
                     }
+                    self.state.plays.report(&reported);
                     self.state.actions.extend(key, reported);
                 }
             });
 
         let previous_selection = self.state.selected.clone();
-        handle_navigation(
-            ui.ctx(),
-            &mut self.state,
-            &tree,
-            &manifest.scenes,
-            text_edit_focus,
-        );
+        if !playing {
+            handle_navigation(
+                ui.ctx(),
+                &mut self.state,
+                &tree,
+                &manifest.scenes,
+                text_edit_focus,
+            );
+        }
         self.reveal_pending |= self.state.selected != previous_selection;
-        window::resize(ui.ctx());
+        if !playing {
+            window::resize(ui.ctx());
+        }
 
         // Timed here, not read from `frame.info().cpu_usage`: eframe reports
         // that per *viewport* redraw, so the perf window's own repaints overwrite it
@@ -1255,6 +1424,7 @@ fn paint_layers(context: &egui::Context, root: egui::LayerId) -> Vec<egui::Layer
     layers
 }
 
+#[cfg(test)]
 pub(crate) fn render_canvas_at(
     ui: &mut egui::Ui,
     scene: &SceneEntry,
@@ -1723,9 +1893,14 @@ pub(crate) const MUTED: egui::Color32 = egui::Color32::from_rgb(0x6F, 0x6F, 0x6F
 /// (full width, hairline underline), advance the cursor past it,
 /// and return a child `Ui` centred in the bar for the title and controls.
 pub(crate) fn header_bar(ui: &mut egui::Ui) -> egui::Ui {
+    header_bar_filled(ui, HEADER_BG)
+}
+
+/// [`header_bar`] in `fill`.
+pub(crate) fn header_bar_filled(ui: &mut egui::Ui, fill: egui::Color32) -> egui::Ui {
     let area = ui.max_rect();
     let bar = egui::Rect::from_min_size(area.min, egui::vec2(area.width(), HEADER_H));
-    ui.painter().rect_filled(bar, 0.0, HEADER_BG);
+    ui.painter().rect_filled(bar, 0.0, fill);
     ui.painter().hline(
         area.x_range(),
         bar.bottom(),
@@ -3586,5 +3761,7 @@ type __GalleryGlobals = scaffold_scenes::globals::Globals;
 
 #[cfg(test)]
 mod keyboard_tests;
+#[cfg(test)]
+mod live_tests;
 #[cfg(test)]
 mod play_tests;

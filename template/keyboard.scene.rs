@@ -2,7 +2,7 @@
 
 use gallery::prelude::*;
 
-scene_meta! { title: "Example / Keyboard" }
+scene_meta! { title: "Plays / Keyboard" }
 
 #[scene(default)]
 fn keyboard(ctx: &mut SceneCtx, ui: &mut Ui) {

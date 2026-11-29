@@ -3,7 +3,7 @@
 
 use gallery::prelude::*;
 
-scene_meta! { title: "Example / Form" }
+scene_meta! { title: "Plays / Form" }
 
 /// How long a save takes, in the scene's own clock.
 const SAVE_SECONDS: f64 = 1.0;

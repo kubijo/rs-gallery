@@ -303,6 +303,15 @@ pub struct Icons {
     pub window_maximize: Icon,
     pub window_restore: Icon,
     pub window_close: Icon,
+    pub play: Icon,
+    pub pause: Icon,
+    pub stop: Icon,
+    pub step: Icon,
+    pub restart: Icon,
+    pub passed: Icon,
+    pub failed: Icon,
+    pub skipped: Icon,
+    pub running: Icon,
 }
 
 impl Icons {
@@ -316,6 +325,15 @@ impl Icons {
             window_maximize: Icon::from_svg(include_bytes!("../assets/icons/window-maximize.svg")),
             window_restore: Icon::from_svg(include_bytes!("../assets/icons/window-restore.svg")),
             window_close: Icon::from_svg(include_bytes!("../assets/icons/window-close.svg")),
+            play: Icon::from_svg(include_bytes!("../assets/icons/play.svg")),
+            pause: Icon::from_svg(include_bytes!("../assets/icons/pause.svg")),
+            stop: Icon::from_svg(include_bytes!("../assets/icons/stop.svg")),
+            step: Icon::from_svg(include_bytes!("../assets/icons/step.svg")),
+            restart: Icon::from_svg(include_bytes!("../assets/icons/restart.svg")),
+            passed: Icon::from_svg(include_bytes!("../assets/icons/passed.svg")),
+            failed: Icon::from_svg(include_bytes!("../assets/icons/failed.svg")),
+            skipped: Icon::from_svg(include_bytes!("../assets/icons/skipped.svg")),
+            running: Icon::from_svg(include_bytes!("../assets/icons/running.svg")),
         }
     }
 }

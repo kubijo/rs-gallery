@@ -522,6 +522,27 @@ hover it marks is the state a hover play exists to capture.
 [`form.scene.rs`](template/form.scene.rs) and [`keyboard.scene.rs`](template/keyboard.scene.rs) carry plays to start
 from.
 
+### Watching a play in the window
+
+A scene with plays shows an Interactions section under its canvas: its plays on the left, where picking one shows it and
+its green button runs it on the live canvas from a fresh scene (knobs at their defaults, and the widgets the scene draws
+in its own `Ui` with no memory; state kept under a global id, such as an `egui::Window`'s, carries over), the running
+one marked orange in its place, and the run on the right. Its log fills in as it goes, the same tree the terminal shows,
+and a failure says why, in which step, from which line, with what was on screen.
+
+While a play runs, the window is the play's: the scene's header turns orange in place of its toggles and names the play,
+its step and its progress; the canvas is outlined; none of your pointer or keyboard reaches the window, and its
+shortcuts wait. Space pauses the play once its gesture is over, Space again resumes it, and Esc stops it. Paused, your
+pointer works anywhere but the canvas: Resume, Step to the next step's end, Restart and Stop are buttons then, and once
+the play is over, Run again repeats it and Reset clears it. The canvas never moves under a play: the panels around it,
+the window's size and the global knobs hold still until it is over. A play takes over with nothing of yours held down,
+lets go of what it held when it stops, and hands your modifiers back. New scene code under `--hot` runs the last play
+again. Pop out moves the section into a window of its own, whose buttons work while the play goes on.
+
+A live run is for watching and debugging; the headless run's verdict is the one that counts. Live frames follow the
+display, so a scene that depends on time can differ, and a screenshot or tree check is skipped, showing its committed
+reference instead.
+
 ### Comparing screenshots
 
 In the [catalog's tests](#testing-a-catalog), `p.expect(Canvas)` checks the canvas against a reference image — the

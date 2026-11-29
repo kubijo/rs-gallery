@@ -1,0 +1,1181 @@
+//! Plays run on the window's own canvas,
+//! through the Interactions panel.
+
+use kittest::Queryable as _;
+
+use super::*;
+use crate::play::{Play, PlayResult, SceneKey};
+
+/// Counts its button's clicks, and says whether its `night` knob is on.
+fn counts(ctx: &mut SceneCtx<'_>, ui: &mut egui::Ui) {
+    let night = ctx.toggle("night", false).get();
+    if ctx.toggle("discard", false).get() {
+        ui.ctx()
+            .request_discard("a scene asking for another pass on every one");
+    }
+    if ctx.toggle("shift", false).get() {
+        ui.add_space(40.0);
+    }
+    let id = ui.make_persistent_id("clicks");
+    let mut clicks = ui.data_mut(|data| *data.get_temp_mut_or_default::<u32>(id));
+    if ui.button("Count").clicked() {
+        clicks += 1;
+    }
+    ui.data_mut(|data| data.insert_temp(id, clicks));
+    ui.label(format!("{clicks} clicked"));
+    ui.label(if night { "night on" } else { "night off" });
+    let level = ui.make_persistent_id("level");
+    let mut value = ui.data_mut(|data| *data.get_temp_mut_or_default::<f32>(level));
+    ui.add(egui::Slider::new(&mut value, 0.0..=100.0).text("level"));
+    ui.data_mut(|data| data.insert_temp(level, value));
+    let name = ui.make_persistent_id("name");
+    let mut typed = ui.data_mut(|data| data.get_temp_mut_or_default::<String>(name).clone());
+    ui.text_edit_singleline(&mut typed);
+    ui.data_mut(|data| data.insert_temp(name, typed));
+    if ui.input_mut(|input| input.consume_key(egui::Modifiers::COMMAND, egui::Key::B)) {
+        crate::action("bold");
+    }
+}
+
+fn looks_for_the_shells_own_button(p: &mut Play<'_>) -> PlayResult {
+    p.expect("Pop out").to_be_absent()
+}
+
+fn presses_the_shells_own_shortcut(p: &mut Play<'_>) -> PlayResult {
+    p.press("Cmd+B")?;
+    p.expect_action("bold")
+}
+
+fn drags_the_level_slowly(p: &mut Play<'_>) -> PlayResult {
+    p.set_pace(crate::play::Pace {
+        drag_frames: 100_000,
+        ..crate::play::Pace::default()
+    });
+    p.drag(crate::play::By::slider(), [40.0, 0.0])
+}
+
+fn sets_a_misspelt_knob_last(p: &mut Play<'_>) -> PlayResult {
+    p.click("Count")?;
+    p.set_knob("nigth", true);
+    Ok(())
+}
+
+fn counts_while_every_pass_asks_for_another(p: &mut Play<'_>) -> PlayResult {
+    p.set_knob("discard", true);
+    p.click("Count")?;
+    p.expect("1 clicked").to_exist()
+}
+
+fn types_blind(p: &mut Play<'_>) -> PlayResult {
+    p.type_text("zz")
+}
+
+fn turns_night_on(p: &mut Play<'_>) -> PlayResult {
+    p.set_knob("night", true);
+    p.expect("night on").to_exist()
+}
+
+fn counts_once(p: &mut Play<'_>) -> PlayResult {
+    p.step("count", |p| {
+        p.click("Count")?;
+        p.expect("1 clicked").to_exist()
+    })
+}
+
+fn counts_to_nine(p: &mut Play<'_>) -> PlayResult {
+    p.click("Count")?;
+    p.expect("9 clicked").within(3).to_exist()
+}
+
+/// A source with one scene, `m::counter`,
+/// and its plays, at a revision a test can move on.
+struct Counter(Vec<PlayEntry>, SceneRevision);
+
+impl SceneSource for Counter {
+    fn scene_revision(&self) -> SceneRevision {
+        self.1
+    }
+
+    fn manifest(&mut self) -> Manifest {
+        Manifest {
+            scenes: vec![SceneEntry {
+                render: counts,
+                name: "counter",
+                module_path: "m",
+                default: true,
+                order: 0,
+                source: "",
+            }],
+            groups: vec![test_support::group("m", "Group")],
+        }
+    }
+
+    fn plays(&mut self) -> Vec<PlayEntry> {
+        self.0.clone()
+    }
+}
+
+const KEY: &str = "m::counter";
+
+fn entry(name: &'static str, run: fn(&mut Play<'_>) -> PlayResult) -> PlayEntry {
+    PlayEntry {
+        scene: SceneKey {
+            module_path: "m",
+            name: "counter",
+        },
+        name,
+        module_path: "m",
+        file: file!(),
+        run,
+    }
+}
+
+type Shell = egui_kittest::Harness<'static, Gallery<Counter>>;
+
+/// The window over the counter with its plays, the scene selected.
+fn shell(plays: Vec<PlayEntry>) -> Shell {
+    let gallery = Gallery::new(
+        Counter(plays, SceneRevision::INITIAL),
+        Settings::new(Renderer::Wgpu),
+        None,
+        None,
+    );
+    // A window's 60 Hz rather than kittest's quarter-second steps,
+    // which let a play's press and release drift past egui's click window
+    // once a scene draws two passes a frame.
+    let mut harness = egui_kittest::Harness::builder()
+        .with_size(egui::vec2(1000.0, 700.0))
+        .with_step_dt(1.0 / 60.0)
+        .build_eframe(|_| gallery);
+    harness.run_steps(2);
+    harness
+}
+
+/// Draw frames until the play started is over.
+fn until_over(harness: &mut Shell) {
+    until(harness, |harness| {
+        let plays = &harness.state().state.plays;
+        !plays.running() && plays.finished().is_some()
+    });
+}
+
+#[test]
+fn a_play_clicks_the_live_canvas_and_the_panel_lists_its_steps() {
+    let mut harness = shell(vec![entry("counts_once", counts_once)]);
+    harness.state_mut().state.plays.run(KEY, "counts_once");
+    until_over(&mut harness);
+    let finished = harness.state().state.plays.finished().expect("over");
+    assert!(
+        finished.failure.is_none(),
+        "it passed: {:?}",
+        finished.failure.as_ref().map(play::PlayError::reason)
+    );
+    harness.run_steps(2);
+    assert!(
+        harness.query_by_label("1 clicked").is_some(),
+        "the click landed on the canvas"
+    );
+    assert!(
+        harness.query_by_label_contains("Passed in").is_some(),
+        "the panel says how it went"
+    );
+    assert!(
+        harness.query_by_label("count").is_some(),
+        "and lists its step"
+    );
+}
+
+fn counts_in_three_steps(p: &mut Play<'_>) -> PlayResult {
+    for n in 1..=3 {
+        p.step(format!("count to {n}"), |p| {
+            p.click("Count")?;
+            p.expect(format!("{n} clicked").as_str()).to_exist()
+        })?;
+    }
+    Ok(())
+}
+
+/// The steps of the run going now or last that have ended.
+fn steps_done(harness: &Shell) -> usize {
+    let log = harness.state().state.plays.log();
+    log.iter()
+        .filter(|entry| {
+            matches!(entry.what, play::log::What::Step { .. }) && entry.outcome.is_some()
+        })
+        .count()
+}
+
+/// Draw a frame, as the click asking for a run would,
+/// then one each time one is asked for, until `done` holds.
+///
+/// Stepping unasked runs egui's clock on while the play's thread waits
+/// for the CPU, parting a press from its release by more than a click allows.
+fn until(harness: &mut Shell, done: impl Fn(&Shell) -> bool) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    harness.step();
+    while !done(harness) {
+        assert!(std::time::Instant::now() < deadline, "never came to pass");
+        if harness
+            .ctx
+            .has_requested_repaint_for(&egui::ViewportId::ROOT)
+        {
+            harness.step();
+        } else {
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+    }
+}
+
+#[test]
+fn paused_a_play_draws_nothing_and_a_step_runs_exactly_one_more() {
+    let mut harness = shell(vec![entry("counts_in_three_steps", counts_in_three_steps)]);
+    harness
+        .state_mut()
+        .state
+        .plays
+        .run(KEY, "counts_in_three_steps");
+    // Asked before the play draws its first frame,
+    // which waits on the next step of the harness.
+    until(&mut harness, |harness| {
+        harness.state().state.plays.running()
+    });
+    harness.state().state.plays.step();
+    until(&mut harness, |harness| harness.state().state.plays.paused());
+    assert_eq!(steps_done(&harness), 1, "one step, then a pause");
+    let log = harness.state().state.plays.log();
+    harness.run_steps(50);
+    assert_eq!(
+        harness.state().state.plays.log(),
+        log,
+        "nothing moves while paused"
+    );
+    harness.state().state.plays.step();
+    until(&mut harness, |harness| harness.state().state.plays.paused());
+    assert_eq!(steps_done(&harness), 2, "and one more");
+    harness.state().state.plays.resume();
+    until_over(&mut harness);
+    assert_eq!(steps_done(&harness), 3);
+    let finished = harness.state().state.plays.finished().expect("over");
+    assert!(
+        finished.failure.is_none(),
+        "{:?}",
+        finished.failure.as_ref().map(play::PlayError::reason)
+    );
+}
+
+#[test]
+fn the_canvas_stays_put_as_a_play_starts_pauses_and_ends() {
+    let mut harness = shell(vec![entry("counts_in_three_steps", counts_in_three_steps)]);
+    let idle = harness.get_by_label("Count").rect();
+    harness
+        .state_mut()
+        .state
+        .plays
+        .run(KEY, "counts_in_three_steps");
+    until(&mut harness, |harness| steps_done(harness) >= 1);
+    assert_eq!(
+        harness.get_by_label("Count").rect(),
+        idle,
+        "a play starting moves nothing"
+    );
+    harness.state().state.plays.pause();
+    until(&mut harness, |harness| harness.state().state.plays.paused());
+    harness.run_steps(2);
+    assert_eq!(
+        harness.get_by_label("Count").rect(),
+        idle,
+        "a click aimed before the pause lands where it was aimed"
+    );
+    harness.state().state.plays.resume();
+    until_over(&mut harness);
+    harness.run_steps(2);
+    assert_eq!(
+        harness.get_by_label("Count").rect(),
+        idle,
+        "nor does one ending"
+    );
+}
+
+#[test]
+fn the_running_play_is_marked_in_the_list_in_place_of_its_run_button() {
+    let mut harness = shell(vec![
+        entry("counts_in_three_steps", counts_in_three_steps),
+        entry("counts_once", counts_once),
+    ]);
+    harness
+        .state_mut()
+        .state
+        .plays
+        .run(KEY, "counts_in_three_steps");
+    until(&mut harness, |harness| steps_done(harness) >= 1);
+    harness.state().state.plays.pause();
+    until(&mut harness, |harness| harness.state().state.plays.paused());
+    harness.get_by_label("counts_once").click();
+    harness.run_steps(2);
+    assert!(
+        harness
+            .query_by_label("Running counts_in_three_steps")
+            .is_some()
+    );
+    assert!(
+        harness
+            .query_by_label("Run counts_in_three_steps")
+            .is_none()
+    );
+    assert!(
+        harness.query_by_label("Run counts_once").is_some(),
+        "the one picked still runs on its button"
+    );
+    harness.state().state.plays.resume();
+    until_over(&mut harness);
+    harness.run_steps(2);
+    assert!(
+        harness
+            .query_by_label("Running counts_in_three_steps")
+            .is_none()
+    );
+    assert!(
+        harness
+            .query_by_label("Run counts_in_three_steps")
+            .is_some()
+    );
+}
+
+#[test]
+fn a_play_shows_the_canvas_even_from_the_source_view() {
+    let mut harness = shell(vec![entry("counts_once", counts_once)]);
+    harness.state_mut().state.show_source = true;
+    harness.state_mut().state.plays.run(KEY, "counts_once");
+    until_over(&mut harness);
+    let finished = harness.state().state.plays.finished().expect("over");
+    assert!(
+        finished.failure.is_none(),
+        "{:?}",
+        finished.failure.as_ref().map(play::PlayError::reason)
+    );
+}
+
+#[test]
+fn a_play_run_again_starts_the_scene_afresh() {
+    let mut harness = shell(vec![entry("counts_once", counts_once)]);
+    for _ in 0..2 {
+        harness.state_mut().state.plays.run(KEY, "counts_once");
+        harness.step();
+        until_over(&mut harness);
+        let finished = harness.state().state.plays.finished().expect("over");
+        assert!(
+            finished.failure.is_none(),
+            "the count starts at 0 each run: {:?}",
+            finished.failure.as_ref().map(play::PlayError::reason)
+        );
+    }
+}
+
+#[test]
+fn a_knob_a_play_sets_holds_on_the_live_canvas_while_it_runs() {
+    let mut harness = shell(vec![entry("turns_night_on", turns_night_on)]);
+    harness.state_mut().state.plays.run(KEY, "turns_night_on");
+    until_over(&mut harness);
+    let finished = harness.state().state.plays.finished().expect("over");
+    assert!(
+        finished.failure.is_none(),
+        "the scene saw the knob: {:?}",
+        finished.failure.as_ref().map(play::PlayError::reason)
+    );
+}
+
+#[test]
+fn new_scene_code_runs_the_last_play_again() {
+    let mut harness = shell(vec![entry("counts_once", counts_once)]);
+    let elsewhere = "m::elsewhere";
+    harness.state_mut().state.plays.reset(elsewhere);
+    harness.step();
+    let elsewheres = harness.state().state.plays.generation(elsewhere);
+    assert_ne!(elsewheres, 0, "a reset counts");
+    harness.state_mut().state.plays.run(KEY, "counts_once");
+    harness.step();
+    until_over(&mut harness);
+    let generation = harness.state().state.plays.generation(KEY);
+    let source = &mut harness.state_mut().source;
+    source.1 = source.1.next();
+    harness.step();
+    until(&mut harness, |harness| {
+        harness.state().state.plays.generation(KEY) > generation
+    });
+    assert_eq!(
+        harness.state().state.plays.generation(elsewhere),
+        elsewheres,
+        "another scene's widgets keep their memory"
+    );
+    until_over(&mut harness);
+    let finished = harness.state().state.plays.finished().expect("over");
+    assert!(
+        finished.failure.is_none(),
+        "it ran again, from the new code"
+    );
+}
+
+fn checks_the_canvas(p: &mut Play<'_>) -> PlayResult {
+    p.expect(crate::play::Canvas).to_match_screenshot("canvas")
+}
+
+#[test]
+fn a_screenshot_check_is_judged_headless_and_shows_its_reference() {
+    let scratch = tempfile::tempdir().expect("a directory");
+    let dir = camino::Utf8Path::from_path(scratch.path()).expect("UTF-8");
+    let file = dir.join("plays.rs");
+    std::fs::write(&file, "").expect("the play's file");
+    let reference = dir.join("__snapshots__/checks_the_canvas/canvas.wgpu.png");
+    std::fs::create_dir_all(reference.parent().expect("a directory")).expect("made");
+    image::RgbaImage::new(4, 4)
+        .save(&reference)
+        .expect("a reference");
+    let mut play = entry("checks_the_canvas", checks_the_canvas);
+    play.file = file.to_string().leak();
+
+    let mut harness = shell(vec![play]);
+    harness
+        .state_mut()
+        .state
+        .plays
+        .run(KEY, "checks_the_canvas");
+    until_over(&mut harness);
+    let finished = harness.state().state.plays.finished().expect("over");
+    assert!(
+        finished.failure.is_none(),
+        "a live run judges nothing: {:?}",
+        finished.failure.as_ref().map(play::PlayError::reason)
+    );
+    let log = harness.state().state.plays.log();
+    let check = log.last().expect("the check");
+    assert_eq!(check.outcome, Some(play::log::Outcome::Skipped));
+    let play::log::What::Check(asked) = &check.what else {
+        panic!("a check: {check:?}");
+    };
+    let kept = asked.kept.as_ref().expect("what it keeps");
+    assert_eq!(
+        kept.attachments
+            .first()
+            .map(|attachment| attachment.path.clone()),
+        Some(reference),
+        "its committed reference"
+    );
+    harness.run_steps(2);
+    assert!(harness.query_by_label_contains("judged headless").is_some());
+}
+
+#[test]
+fn the_section_pops_out_into_a_window_of_its_own_and_comes_back() {
+    let mut harness = shell(vec![entry("counts_once", counts_once)]);
+    harness.get_by_label("Pop out").click();
+    harness.run_steps(2);
+    assert!(harness.query_by_label("in a window of its own").is_some());
+    assert!(
+        harness.query_by_label("counts_once").is_some(),
+        "the plays are listed in the window"
+    );
+    // The window's own; the bar under the canvas lies beneath the window here.
+    harness
+        .query_all_by_label("Bring back")
+        .last()
+        .expect("a way back")
+        .click();
+    harness.run_steps(2);
+    assert!(harness.query_by_label("in a window of its own").is_none());
+    assert!(harness.query_by_label("counts_once").is_some());
+}
+
+#[test]
+fn a_scene_with_plays_shows_them_under_its_canvas_unasked_and_runs_one_on_its_button() {
+    let mut harness = shell(vec![
+        entry("counts_once", counts_once),
+        entry("counts_to_nine", counts_to_nine),
+    ]);
+    assert!(
+        harness.query_by_label_contains("Interactions · ").is_some(),
+        "the section says what it is"
+    );
+    assert!(harness.query_by_label_contains("Pick a play").is_some());
+    harness.get_by_label("counts_to_nine").click();
+    harness.run_steps(2);
+    assert!(
+        harness.query_by_label("Not run yet").is_some(),
+        "picking a play only shows it"
+    );
+    assert!(!harness.state().state.plays.running());
+    assert!(harness.query_by_label("0 clicked").is_some());
+    harness.get_by_label("Run counts_once").click();
+    harness.step();
+    until_over(&mut harness);
+    harness.run_steps(2);
+    assert!(harness.query_by_label_contains("Passed in").is_some());
+    assert!(
+        harness.query_by_label("1 clicked").is_some(),
+        "on the canvas"
+    );
+    harness.get_by_label("Reset").click();
+    harness.run_steps(2);
+    assert!(
+        harness.query_by_label("0 clicked").is_some(),
+        "a reset scene starts over"
+    );
+    assert!(
+        harness.query_by_label_contains("Pick a play").is_some(),
+        "and the run is cleared"
+    );
+}
+
+#[test]
+fn a_scene_without_plays_has_no_interactions_section() {
+    let mut harness = shell(Vec::new());
+    harness.run_steps(2);
+    assert!(harness.query_by_label_contains("Interactions · ").is_none());
+}
+
+#[test]
+fn a_play_sees_only_its_canvas_not_the_window_around_it() {
+    let mut harness = shell(vec![
+        entry(
+            "looks_for_the_shells_own_button",
+            looks_for_the_shells_own_button,
+        ),
+        entry("counts_to_nine", counts_to_nine),
+    ]);
+    harness
+        .state_mut()
+        .state
+        .plays
+        .run(KEY, "looks_for_the_shells_own_button");
+    until_over(&mut harness);
+    let finished = harness.state().state.plays.finished().expect("over");
+    assert!(
+        finished.failure.is_none(),
+        "the window's own button is no widget of the scene's: {:?}",
+        finished.failure.as_ref().map(play::PlayError::reason)
+    );
+    harness.state_mut().state.plays.run(KEY, "counts_to_nine");
+    harness.step();
+    until_over(&mut harness);
+    let finished = harness.state().state.plays.finished().expect("over");
+    let on_screen = finished.failure.as_ref().expect("it failed").on_screen();
+    assert!(on_screen.contains(&"Count".to_owned()), "{on_screen:?}");
+    assert!(
+        !on_screen
+            .iter()
+            .any(|label| label == "Scenes" || label == "Pop out"),
+        "nothing of the window around the canvas: {on_screen:?}"
+    );
+}
+
+#[test]
+fn while_a_play_runs_the_canvas_takes_none_of_the_users_input_and_says_so() {
+    let mut harness = shell(vec![entry("counts_in_three_steps", counts_in_three_steps)]);
+    harness
+        .state_mut()
+        .state
+        .plays
+        .run(KEY, "counts_in_three_steps");
+    until(&mut harness, |harness| steps_done(harness) >= 1);
+    harness.state().state.plays.pause();
+    until(&mut harness, |harness| harness.state().state.plays.paused());
+    harness.run_steps(3);
+    assert!(
+        harness
+            .query_by_label_contains("Paused counts_in_three_steps")
+            .is_some(),
+        "the header over the canvas says what is playing"
+    );
+    // Exact labels: the log quotes "n clicked" in its checks too.
+    let count = |harness: &Shell| {
+        (0..=3).find(|n| harness.query_by_label(&format!("{n} clicked")).is_some())
+    };
+    let shown = count(&harness).expect("the count");
+    harness.get_by_label("Count").click();
+    harness.run_steps(3);
+    assert_eq!(
+        count(&harness),
+        Some(shown),
+        "the user's click never reached the scene"
+    );
+    harness.state().state.plays.resume();
+    until_over(&mut harness);
+    let finished = harness.state().state.plays.finished().expect("over");
+    assert!(
+        finished.failure.is_none(),
+        "the play counted on undisturbed: {:?}",
+        finished.failure.as_ref().map(play::PlayError::reason)
+    );
+}
+
+#[test]
+fn escape_stops_a_running_play() {
+    let mut harness = shell(vec![entry("counts_in_three_steps", counts_in_three_steps)]);
+    harness
+        .state_mut()
+        .state
+        .plays
+        .run(KEY, "counts_in_three_steps");
+    until(&mut harness, |harness| {
+        harness.state().state.plays.running()
+    });
+    harness.key_press(egui::Key::Escape);
+    until_over(&mut harness);
+    let finished = harness.state().state.plays.finished().expect("over");
+    let failure = finished.failure.as_ref().expect("stopped short");
+    assert!(failure.reason().contains("stopped"), "{}", failure.reason());
+}
+
+#[test]
+fn a_plays_keys_reach_its_scene_and_not_the_shell() {
+    let mut harness = shell(vec![entry(
+        "presses_the_shells_own_shortcut",
+        presses_the_shells_own_shortcut,
+    )]);
+    harness
+        .state_mut()
+        .state
+        .plays
+        .run(KEY, "presses_the_shells_own_shortcut");
+    until_over(&mut harness);
+    let finished = harness.state().state.plays.finished().expect("over");
+    assert!(
+        finished.failure.is_none(),
+        "the scene took the key: {:?}",
+        finished.failure.as_ref().map(play::PlayError::reason)
+    );
+    assert!(
+        !harness.state().state.show_perf,
+        "the shell's own shortcut never fired"
+    );
+}
+
+#[test]
+fn a_failing_play_says_why_and_marks_its_step() {
+    let mut harness = shell(vec![entry("counts_to_nine", counts_to_nine)]);
+    harness.state_mut().state.plays.run(KEY, "counts_to_nine");
+    until_over(&mut harness);
+    let finished = harness.state().state.plays.finished().expect("over");
+    let failure = finished.failure.as_ref().expect("it failed");
+    assert!(
+        failure.reason().contains("9 clicked"),
+        "{}",
+        failure.reason()
+    );
+    harness.run_steps(2);
+    assert!(harness.query_by_label_contains("Failed after").is_some());
+    let log = harness.state().state.plays.log();
+    assert!(
+        log.iter().any(play::log::Entry::failed),
+        "its check is marked failed: {log:?}"
+    );
+}
+
+#[test]
+fn a_play_stopped_mid_drag_lets_go_of_its_button() {
+    let mut harness = shell(vec![entry(
+        "drags_the_level_slowly",
+        drags_the_level_slowly,
+    )]);
+    harness
+        .state_mut()
+        .state
+        .plays
+        .run(KEY, "drags_the_level_slowly");
+    until(&mut harness, |harness| {
+        harness.ctx.input(|input| input.pointer.any_down())
+            || !harness.state().state.plays.running()
+    });
+    assert!(
+        harness.state().state.plays.running(),
+        "{:?}",
+        harness
+            .state()
+            .state
+            .plays
+            .finished()
+            .and_then(|run| run.failure.as_ref())
+            .map(play::PlayError::reason)
+    );
+    harness.state().state.plays.stop();
+    until(&mut harness, |harness| {
+        !harness.state().state.plays.running()
+    });
+    harness.run_steps(2);
+    assert!(
+        !harness.ctx.input(|input| input.pointer.any_down()),
+        "nothing drags on under the user's pointer"
+    );
+}
+
+#[test]
+fn a_knob_set_last_is_held_to_account_live_too() {
+    let mut harness = shell(vec![entry(
+        "sets_a_misspelt_knob_last",
+        sets_a_misspelt_knob_last,
+    )]);
+    harness
+        .state_mut()
+        .state
+        .plays
+        .run(KEY, "sets_a_misspelt_knob_last");
+    until_over(&mut harness);
+    let finished = harness.state().state.plays.finished().expect("over");
+    let failure = finished.failure.as_ref().expect("it failed");
+    assert!(failure.reason().contains("nigth"), "{}", failure.reason());
+}
+
+#[test]
+fn a_scene_asking_for_another_pass_on_every_one_still_plays() {
+    let mut harness = shell(vec![entry(
+        "counts_while_every_pass_asks_for_another",
+        counts_while_every_pass_asks_for_another,
+    )]);
+    harness
+        .state_mut()
+        .state
+        .plays
+        .run(KEY, "counts_while_every_pass_asks_for_another");
+    until_over(&mut harness);
+    let finished = harness.state().state.plays.finished().expect("over");
+    assert!(
+        finished.failure.is_none(),
+        "{:?}",
+        finished.failure.as_ref().map(play::PlayError::reason)
+    );
+}
+
+#[test]
+fn a_running_play_keeps_the_panels_around_the_canvas_where_they_are() {
+    let mut harness = shell(vec![entry("counts_in_three_steps", counts_in_three_steps)]);
+    let idle = harness.get_by_label("Count").rect();
+    harness
+        .state_mut()
+        .state
+        .plays
+        .run(KEY, "counts_in_three_steps");
+    until(&mut harness, |harness| steps_done(harness) >= 1);
+    harness.state().state.plays.pause();
+    until(&mut harness, |harness| harness.state().state.plays.paused());
+    harness.get_by_label("Scenes").click();
+    harness.get_by_label("Pop out").click();
+    harness.run_steps(3);
+    assert!(
+        !harness.state().state.plays_apart,
+        "the section stays docked"
+    );
+    assert_eq!(
+        harness.get_by_label("Count").rect(),
+        idle,
+        "the sidebar stays open"
+    );
+    harness.state().state.plays.stop();
+}
+
+#[test]
+fn a_plays_typing_never_lands_in_the_window_around_the_canvas() {
+    let mut harness = shell(vec![entry("types_blind", types_blind)]);
+    // The sidebar's, left of the scene's own.
+    harness
+        .query_all_by_role(egui::accesskit::Role::TextInput)
+        .min_by(|one, other| one.rect().left().total_cmp(&other.rect().left()))
+        .expect("the sidebar's filter")
+        .focus();
+    harness.run_steps(2);
+    assert!(
+        harness.ctx.memory(|memory| memory.focused()).is_some(),
+        "the filter has focus"
+    );
+    harness.state_mut().state.plays.run(KEY, "types_blind");
+    until_over(&mut harness);
+    harness.run_steps(2);
+    assert_eq!(
+        harness.state().state.filter,
+        "",
+        "the sidebar's filter is left alone"
+    );
+}
+
+#[test]
+fn new_scene_code_without_the_last_play_forgets_it() {
+    let mut harness = shell(vec![entry("counts_once", counts_once)]);
+    harness.state_mut().state.plays.run(KEY, "counts_once");
+    until_over(&mut harness);
+    let source = &mut harness.state_mut().source;
+    source.0 = vec![entry("counts_to_nine", counts_to_nine)];
+    source.1 = source.1.next();
+    harness.run_steps(3);
+    assert!(harness.state().state.plays.finished().is_none());
+    assert!(!harness.state().state.plays.running());
+    assert!(
+        harness.query_by_label_contains("Pick a play").is_some(),
+        "the panel no longer shows a run of a play that is gone"
+    );
+}
+
+#[test]
+fn escape_between_a_plays_press_and_its_release_leaves_nothing_pressed_and_clicks_nothing() {
+    let mut harness = shell(vec![entry("counts_once", counts_once)]);
+    harness.state_mut().state.plays.run(KEY, "counts_once");
+    until(&mut harness, |harness| {
+        harness.ctx.input(|input| input.pointer.any_down())
+    });
+    harness.key_press(egui::Key::Escape);
+    until(&mut harness, |harness| {
+        !harness.state().state.plays.running()
+    });
+    harness.run_steps(3);
+    assert!(!harness.ctx.input(|input| input.pointer.any_down()));
+    assert!(
+        harness.query_by_label("0 clicked").is_some(),
+        "a press cut short is no click"
+    );
+}
+
+fn types_after_a_step(p: &mut Play<'_>) -> PlayResult {
+    p.step("focus", |p| p.focus(crate::play::By::text_input()))?;
+    p.step("type", |p| {
+        p.type_text("abc")?;
+        p.expect(crate::play::By::text_input()).to_have_value("abc")
+    })
+}
+
+#[test]
+fn resuming_with_a_click_gives_the_scene_its_focus_back() {
+    let mut harness = shell(vec![entry("types_after_a_step", types_after_a_step)]);
+    harness
+        .state_mut()
+        .state
+        .plays
+        .run(KEY, "types_after_a_step");
+    until(&mut harness, |harness| {
+        harness.state().state.plays.running()
+    });
+    harness.state().state.plays.step();
+    until(&mut harness, |harness| harness.state().state.plays.paused());
+    harness.run_steps(2);
+    harness
+        .query_all_by_label("Resume")
+        .next()
+        .expect("the header's Resume")
+        .click();
+    until_over(&mut harness);
+    let finished = harness.state().state.plays.finished().expect("over");
+    assert!(
+        finished.failure.is_none(),
+        "{:?}",
+        finished.failure.as_ref().map(play::PlayError::reason)
+    );
+}
+
+#[test]
+fn escape_while_parked_leaves_the_users_own_drag_alone() {
+    let mut harness = shell(vec![entry("counts_in_three_steps", counts_in_three_steps)]);
+    harness
+        .state_mut()
+        .state
+        .plays
+        .run(KEY, "counts_in_three_steps");
+    until(&mut harness, |harness| {
+        harness.state().state.plays.running()
+    });
+    harness.state().state.plays.step();
+    until(&mut harness, |harness| harness.state().state.plays.paused());
+    harness.run_steps(2);
+    harness.event(egui::Event::PointerButton {
+        pos: egui::pos2(100.0, 400.0),
+        button: egui::PointerButton::Primary,
+        pressed: true,
+        modifiers: egui::Modifiers::NONE,
+    });
+    harness.run_steps(2);
+    assert!(
+        harness.ctx.input(|input| input.pointer.any_down()),
+        "the user holds the sidebar"
+    );
+    harness.key_press(egui::Key::Escape);
+    until(&mut harness, |harness| {
+        !harness.state().state.plays.running()
+    });
+    harness.run_steps(2);
+    assert!(
+        harness.ctx.input(|input| input.pointer.any_down()),
+        "and still does"
+    );
+}
+
+#[test]
+fn space_pauses_a_running_play_and_resumes_it() {
+    let mut harness = shell(vec![entry("counts_in_three_steps", counts_in_three_steps)]);
+    harness
+        .state_mut()
+        .state
+        .plays
+        .run(KEY, "counts_in_three_steps");
+    until(&mut harness, |harness| steps_done(harness) >= 1);
+    assert!(
+        harness
+            .query_by_label_contains("Space pauses it, Esc stops it")
+            .is_some(),
+        "the section says which keys the play answers to"
+    );
+    harness.key_press(egui::Key::Space);
+    until(&mut harness, |harness| harness.state().state.plays.paused());
+    harness.run_steps(2);
+    assert!(
+        harness
+            .query_by_label_contains("Paused counts_in_three_steps")
+            .is_some()
+    );
+    harness.key_press(egui::Key::Space);
+    until_over(&mut harness);
+    let finished = harness.state().state.plays.finished().expect("over");
+    assert!(
+        finished.failure.is_none(),
+        "{:?}",
+        finished.failure.as_ref().map(play::PlayError::reason)
+    );
+}
+
+#[test]
+fn while_a_play_goes_on_the_users_pointer_reaches_nothing_in_the_window() {
+    let mut harness = shell(vec![
+        entry("drags_the_level_slowly", drags_the_level_slowly),
+        entry("counts_once", counts_once),
+    ]);
+    harness
+        .state_mut()
+        .state
+        .plays
+        .run(KEY, "drags_the_level_slowly");
+    until(&mut harness, |harness| {
+        harness.ctx.input(|input| input.pointer.any_down())
+    });
+    harness.get_by_label("counts_once").click();
+    harness.run_steps(3);
+    assert!(
+        harness.query_by_label("Not run yet").is_none(),
+        "the click picked no play"
+    );
+    assert!(
+        harness.ctx.input(|input| input.pointer.any_down()),
+        "nor ended the play's drag"
+    );
+    harness.key_press(egui::Key::Escape);
+    until(&mut harness, |harness| {
+        !harness.state().state.plays.running()
+    });
+}
+
+fn counts_then_only_checks(p: &mut Play<'_>) -> PlayResult {
+    p.step("count", |p| p.click("Count"))?;
+    p.step("check", |p| p.expect("1 clicked").to_exist())?;
+    p.step("count again", |p| p.click("Count"))
+}
+
+#[test]
+fn a_step_stops_at_the_next_steps_end_though_the_one_after_draws_no_frame() {
+    let mut harness = shell(vec![entry(
+        "counts_then_only_checks",
+        counts_then_only_checks,
+    )]);
+    harness
+        .state_mut()
+        .state
+        .plays
+        .run(KEY, "counts_then_only_checks");
+    until(&mut harness, |harness| {
+        harness.state().state.plays.running()
+    });
+    harness.state().state.plays.step();
+    until(&mut harness, |harness| harness.state().state.plays.paused());
+    assert_eq!(steps_done(&harness), 1);
+    harness.state().state.plays.step();
+    until(&mut harness, |harness| harness.state().state.plays.paused());
+    assert_eq!(
+        steps_done(&harness),
+        2,
+        "the step of checks alone, then a pause"
+    );
+    harness.state().state.plays.stop();
+}
+
+#[test]
+fn escape_while_parked_after_the_last_step_fails_the_run() {
+    let mut harness = shell(vec![entry("counts_once", counts_once)]);
+    harness.state_mut().state.plays.run(KEY, "counts_once");
+    until(&mut harness, |harness| {
+        harness.state().state.plays.running()
+    });
+    harness.state().state.plays.step();
+    until(&mut harness, |harness| harness.state().state.plays.paused());
+    harness.key_press(egui::Key::Escape);
+    until_over(&mut harness);
+    let finished = harness.state().state.plays.finished().expect("over");
+    let failure = finished.failure.as_ref().expect("stopped, not passed");
+    assert!(failure.reason().contains("stopped"), "{}", failure.reason());
+}
+
+fn sets_a_bad_knob_and_draws_no_frame(p: &mut Play<'_>) -> PlayResult {
+    p.step("set", |p| {
+        p.set_knob("night", "yes");
+        Ok(())
+    })
+}
+
+#[test]
+fn a_knob_refused_on_resuming_after_the_last_step_fails_at_its_set_knob() {
+    let mut harness = shell(vec![entry(
+        "sets_a_bad_knob_and_draws_no_frame",
+        sets_a_bad_knob_and_draws_no_frame,
+    )]);
+    harness
+        .state_mut()
+        .state
+        .plays
+        .run(KEY, "sets_a_bad_knob_and_draws_no_frame");
+    until(&mut harness, |harness| {
+        harness.state().state.plays.running()
+    });
+    harness.state().state.plays.step();
+    until(&mut harness, |harness| harness.state().state.plays.paused());
+    harness.state().state.plays.resume();
+    until_over(&mut harness);
+    let finished = harness.state().state.plays.finished().expect("over");
+    let failure = finished.failure.as_ref().expect("refused");
+    assert!(
+        failure
+            .at()
+            .is_some_and(|at| at.file.ends_with("live_tests.rs")),
+        "{:?} at {:?}",
+        failure.reason(),
+        failure.at().map(|at| at.line)
+    );
+}
+
+fn counts_then_checks_outside_steps(p: &mut Play<'_>) -> PlayResult {
+    p.click("Count")?;
+    p.expect("1 clicked").to_exist()?;
+    p.click("Count")
+}
+
+#[test]
+fn a_step_stops_right_after_a_gesture_outside_any_step() {
+    let mut harness = shell(vec![entry(
+        "counts_then_checks_outside_steps",
+        counts_then_checks_outside_steps,
+    )]);
+    harness
+        .state_mut()
+        .state
+        .plays
+        .run(KEY, "counts_then_checks_outside_steps");
+    until(&mut harness, |harness| {
+        harness.state().state.plays.running()
+    });
+    harness.state().state.plays.step();
+    until(&mut harness, |harness| harness.state().state.plays.paused());
+    let ended = harness
+        .state()
+        .state
+        .plays
+        .log()
+        .iter()
+        .filter(|entry| entry.outcome.is_some())
+        .count();
+    assert_eq!(ended, 1, "the click, not the check after it");
+    harness.state().state.plays.stop();
+}
+
+fn idles(p: &mut Play<'_>) -> PlayResult {
+    p.idle(100_000)
+}
+
+#[test]
+fn a_play_starts_with_nothing_of_the_users_held_and_hands_their_modifiers_back() {
+    let mut harness = shell(vec![entry("idles", idles)]);
+    let pos = harness.get_by_label("0 clicked").rect().center();
+    harness.event(egui::Event::ModifiersChanged(egui::Modifiers::SHIFT));
+    harness.event(egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed: true,
+        modifiers: egui::Modifiers::SHIFT,
+    });
+    harness.run_steps(2);
+    assert!(harness.ctx.input(|input| input.pointer.any_down()));
+    harness.state_mut().state.plays.run(KEY, "idles");
+    until(&mut harness, |harness| {
+        harness.state().state.plays.running()
+    });
+    harness.run_steps(3);
+    assert!(
+        !harness.ctx.input(|input| input.pointer.any_down()),
+        "the user's held button would drag along with the play's pointer"
+    );
+    assert!(harness.ctx.input(|input| input.modifiers.is_none()));
+    harness.key_press(egui::Key::Escape);
+    until(&mut harness, |harness| {
+        !harness.state().state.plays.running()
+    });
+    harness.run_steps(2);
+    assert_eq!(
+        harness.ctx.input(|input| input.modifiers),
+        egui::Modifiers::SHIFT,
+        "the user still holds Shift"
+    );
+}
+
+#[test]
+fn a_play_resumed_aims_at_the_scene_as_it_is_now() {
+    let mut harness = shell(vec![entry("counts_in_three_steps", counts_in_three_steps)]);
+    harness
+        .state_mut()
+        .state
+        .plays
+        .run(KEY, "counts_in_three_steps");
+    until(&mut harness, |harness| {
+        harness.state().state.plays.running()
+    });
+    harness.state().state.plays.step();
+    until(&mut harness, |harness| harness.state().state.plays.paused());
+    harness.run_steps(2);
+    let before = harness.get_by_label("Count").rect();
+    // A knob the play never set is the user's, paused.
+    harness.get_by_label("shift").click();
+    harness.run_steps(2);
+    assert_ne!(
+        harness.get_by_label("Count").rect(),
+        before,
+        "the scene moved"
+    );
+    harness.key_press(egui::Key::Space);
+    until_over(&mut harness);
+    let finished = harness.state().state.plays.finished().expect("over");
+    assert!(
+        finished.failure.is_none(),
+        "{:?}",
+        finished.failure.as_ref().map(play::PlayError::reason)
+    );
+}
+
+#[test]
+fn the_windows_focus_lost_while_a_play_runs_reaches_egui_once_it_is_over() {
+    // egui drops every held key and modifier on the event, the play's among them.
+    let heard = |harness: &Shell| {
+        harness
+            .ctx
+            .input(|input| input.events.contains(&egui::Event::WindowFocused(false)))
+    };
+    let mut harness = shell(vec![entry("idles", idles)]);
+    harness.state_mut().state.plays.run(KEY, "idles");
+    until(&mut harness, |harness| {
+        harness.state().state.plays.running()
+    });
+    harness.event(egui::Event::WindowFocused(false));
+    for _ in 0..3 {
+        harness.step();
+        assert!(!heard(&harness), "held back while the play runs");
+    }
+    harness.key_press(egui::Key::Escape);
+    until(&mut harness, heard);
+}

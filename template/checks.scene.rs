@@ -10,7 +10,7 @@ use gallery::{
     prelude::*,
 };
 
-scene_meta! { title: "Example / Checks" }
+scene_meta! { title: "Plays / Checks" }
 
 #[derive(Clone, Copy, PartialEq)]
 enum Plan {

@@ -5,7 +5,7 @@
 
 use gallery::prelude::*;
 
-scene_meta! { title: "Example / Tasks" }
+scene_meta! { title: "Plays / Tasks" }
 
 const COLUMNS: [&str; 3] = ["To do", "Doing", "Done"];
 

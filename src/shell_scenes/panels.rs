@@ -3,10 +3,17 @@
 use gallery::prelude::*;
 
 use crate::{
+    PlayEntry,
     actions::{Log, render_actions},
+    interactions::{Interactions, Placement, render_interactions},
     knobs::{ChoiceStyle, KnobState, render_knobs},
     perf::{PERF_WINDOW_SIZE, PerfStats, render_performance},
+    play::{
+        PlayError, PlayRun,
+        log::{Entry, Outcome, What},
+    },
     render_source_view,
+    svg::Icons,
 };
 
 scene_meta! { title: "Shell / Panels" }
@@ -90,6 +97,98 @@ fn source_view(ctx: &mut SceneCtx, ui: &mut Ui) {
         render_source_view(ui, SOURCE);
     });
 }
+
+/// The Interactions panel over a play that never ran:
+/// going, paused at a step's end, failed,
+/// and going with another play picked to look at.
+#[scene("interactions", order = 5)]
+fn interactions(ctx: &mut SceneCtx, ui: &mut Ui) {
+    const KEY: &str = "shell_scenes::panels::interactions";
+    let plays = || {
+        ["tours_the_board", "adds_a_card"]
+            .map(|name| PlayEntry {
+                scene: gallery::SceneKey {
+                    module_path: "shell_scenes::panels",
+                    name: "interactions",
+                },
+                name,
+                module_path: "shell_scenes::panels",
+                file: file!(),
+                run: |_| Ok(()),
+            })
+            .to_vec()
+    };
+    let posed = [
+        (Vec::from(&TOUR[..4]), None, false, None),
+        (Vec::from(&TOUR[..5]), None, true, None),
+        (
+            TOUR.to_vec(),
+            Some(PlayRun {
+                frames: 212,
+                log: TOUR.to_vec(),
+                failure: Some(PlayError::new(
+                    "expected \"Done cards\" has a child labelled \"Record a demo\", got nothing matched",
+                )),
+            }),
+            false,
+            None,
+        ),
+        (Vec::from(&TOUR[..4]), None, false, Some("adds_a_card")),
+    ];
+    let icons = Icons::load();
+    for (at, (log, run, paused, picked)) in posed.into_iter().enumerate() {
+        let mut panel = Interactions::posed(plays(), KEY, "tours_the_board", log, run, paused);
+        if let Some(picked) = picked {
+            panel.select(KEY, picked);
+        }
+        ctx.stage(ui, egui::vec2(760.0, 240.0), |ui| {
+            // Each panel's log scrolls on its own, as only one would in the window.
+            ui.push_id(at, |ui| {
+                render_interactions(
+                    ui,
+                    &mut panel,
+                    KEY,
+                    "Plays / Tasks",
+                    Placement::Docked,
+                    &icons,
+                )
+            });
+        });
+    }
+}
+
+/// A board's tour as its log would read:
+/// two steps passed, the third failing on its check.
+static TOUR: std::sync::LazyLock<Vec<Entry>> = std::sync::LazyLock::new(|| {
+    let entry = |depth, frames: std::ops::Range<u32>, outcome, what| Entry {
+        depth,
+        frames,
+        at: None,
+        outcome: Some(outcome),
+        trace: None,
+        what,
+    };
+    let step = |label: &str| What::Step {
+        label: label.to_owned(),
+        path: label.to_owned(),
+    };
+    let gesture = |label: &str| What::Gesture {
+        label: label.to_owned(),
+    };
+    vec![
+        entry(0, 0..23, Outcome::Passed, step("find a card")),
+        entry(1, 0..4, Outcome::Passed, gesture("click \"Search\"")),
+        entry(1, 4..17, Outcome::Passed, gesture("type \"demo\"")),
+        entry(0, 23..87, Outcome::Passed, step("start the demo")),
+        entry(
+            1,
+            23..72,
+            Outcome::Passed,
+            gesture("drag \"Record a demo\""),
+        ),
+        entry(0, 87..212, Outcome::Failed, step("finish the plan")),
+    ]
+});
 
 /// One of each, at values that show what the widget does with them.
 fn every_kind() -> Vec<KnobState> {

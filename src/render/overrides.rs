@@ -141,11 +141,12 @@ pub(super) fn apply<'shot>(
     Ok(applied)
 }
 
-/// A failure caused by one knob key, which a play traces back to its `set_knob`.
+/// A failure caused by one knob key,
+/// which a play traces back to its `set_knob`.
 #[derive(Debug)]
-pub(super) struct KeyError {
-    pub(super) key: String,
-    pub(super) error: Diagnostic,
+pub(crate) struct KeyError {
+    pub(crate) key: String,
+    pub(crate) error: Diagnostic,
 }
 
 impl KeyError {
@@ -165,7 +166,7 @@ impl From<Box<KeyError>> for Diagnostic {
 
 /// One set of overrides applied frame after frame:
 /// which keys have landed so far, and why the others haven't.
-pub(super) struct Ledger {
+pub(crate) struct Ledger {
     overrides: Overrides,
     seen: Seen,
 }
@@ -205,7 +206,7 @@ impl Seen {
 }
 
 impl Ledger {
-    pub(super) fn new(overrides: Overrides) -> Self {
+    pub(crate) fn new(overrides: Overrides) -> Self {
         Self {
             overrides,
             seen: Seen::default(),
@@ -223,16 +224,19 @@ impl Ledger {
         Ok(())
     }
 
-    /// [`apply`](Self::apply) to bare knobs, with no canvas to bind or pin.
-    #[cfg(test)]
-    pub(super) fn apply_knobs(&mut self, knobs: &mut [KnobState]) -> Result<(), Box<KeyError>> {
+    /// [`apply`](Self::apply) to bare knobs,
+    /// with no canvas to bind: the slots to hold.
+    pub(crate) fn apply_knobs(
+        &mut self,
+        knobs: &mut [KnobState],
+    ) -> Result<Vec<Pin>, Box<KeyError>> {
         let applied = apply(knobs, &self.overrides)?;
         self.seen.note(&applied);
-        Ok(())
+        Ok(applied.pinned)
     }
 
     /// A new value has yet to land, and any old reason is for the old one.
-    pub(super) fn set(&mut self, over: KnobOverride) {
+    pub(crate) fn set(&mut self, over: KnobOverride) {
         self.seen.landed.remove(&over.key);
         self.seen.not_yet.remove(&over.key);
         self.overrides.set(over);
@@ -242,13 +246,13 @@ impl Ledger {
         &self.overrides
     }
 
-    pub(super) fn unlanded(&self) -> impl Iterator<Item = &KnobOverride> {
+    pub(crate) fn unlanded(&self) -> impl Iterator<Item = &KnobOverride> {
         self.overrides
             .iter()
             .filter(|over| !self.seen.landed.contains(&over.key))
     }
 
-    pub(super) fn reason(&self, key: &str) -> Option<&str> {
+    pub(crate) fn reason(&self, key: &str) -> Option<&str> {
         self.seen.not_yet.get(key).map(String::as_str)
     }
 
