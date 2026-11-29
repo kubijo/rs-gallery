@@ -1,6 +1,7 @@
 //! [`HeadlessDriver`], and the step screenshots a play leaves beside its shot.
 
 use super::*;
+use crate::play::BadKnob;
 
 /// A play's way into a capture harness.
 /// Each frame re-applies the shot's globals and knobs, as [`settle`] does,
@@ -14,8 +15,10 @@ pub(super) struct HeadlessDriver<'h> {
     pub(super) trim: bool,
     /// Step screenshots go here: [`steps_dir`] of the shot's PNG.
     pub(super) trace_dir: Option<Utf8PathBuf>,
-    /// The key whose value failed the last frame.
-    pub(super) bad_knob: Option<String>,
+    /// The value that failed the last frame.
+    pub(super) bad_knob: Option<BadKnob>,
+    /// The `set_knob` calls so far.
+    pub(super) sets: usize,
     /// Where the play's log is shown as it goes.
     pub(super) view: &'h mut LogView,
     pub(super) session: &'h Session,
@@ -171,7 +174,10 @@ impl crate::play::PlayDriver for HeadlessDriver<'_> {
         // A knob the scene declares only some of the time is no error on the frames it doesn't;
         // the play answers for a key that never landed, once it is over.
         if let Err(failed) = self.ledger.apply(self.harness.state_mut()) {
-            self.bad_knob = Some(failed.key);
+            self.bad_knob = Some(BadKnob {
+                key: failed.key,
+                sets: self.sets,
+            });
             return Err(failed.error.summary());
         }
         self.harness.input_mut().events.extend(events);
@@ -196,6 +202,7 @@ impl crate::play::PlayDriver for HeadlessDriver<'_> {
     }
 
     fn set_knob(&mut self, key: &str, value: String) {
+        self.sets += 1;
         self.ledger.set(KnobOverride {
             key: key.to_owned(),
             value,
@@ -221,7 +228,7 @@ impl crate::play::PlayDriver for HeadlessDriver<'_> {
             .collect()
     }
 
-    fn bad_knob(&self) -> Option<String> {
+    fn bad_knob(&self) -> Option<BadKnob> {
         self.bad_knob.clone()
     }
 

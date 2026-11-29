@@ -14,7 +14,7 @@ use egui::accesskit;
 
 use crate::{
     play::{
-        self, By, Found, PlayDriver, PlayEntry, PlayRun, Quieten, Unlanded,
+        self, BadKnob, By, Found, PlayDriver, PlayEntry, PlayRun, Quieten, Unlanded,
         log::{Attachment, AttachmentKind, Entry, Kept},
         snapshot::{Ask, Look, Verdict},
     },
@@ -122,6 +122,7 @@ impl Bridge {
                     canvas: None,
                     pixels_per_point: 1.0,
                     bad_knob: None,
+                    sets: 0,
                     renderer,
                     reference: None,
                     held: Vec::new(),
@@ -150,14 +151,7 @@ impl Bridge {
                     frames: driver.frames,
                     failure: Some(play::panicked(panic)),
                 });
-                let click_dist = bridge
-                    .lock()
-                    .ctx
-                    .as_ref()
-                    .map_or(DEFAULT_CLICK_DIST, |ctx| {
-                        ctx.options(|options| options.input_options.max_click_dist)
-                    });
-                let release = driver.releases(click_dist);
+                let release = driver.releases(bridge.click_dist());
                 let mut shared = bridge.lock();
                 shared.run = Some(run);
                 shared.running = false;
@@ -252,6 +246,14 @@ impl Bridge {
         let mut shared = self.lock();
         shared.unlanded = unlanded;
         shared.refused = refused;
+    }
+
+    /// How far the window's pointer may move between a press and its release
+    /// and still click.
+    fn click_dist(&self) -> f32 {
+        self.lock().ctx.as_ref().map_or(DEFAULT_CLICK_DIST, |ctx| {
+            ctx.options(|options| options.input_options.max_click_dist)
+        })
     }
 
     /// Where the window draws the scene this frame,
@@ -1173,7 +1175,9 @@ pub(crate) struct LiveDriver {
     /// and reaches nothing of the window around it.
     canvas: Option<egui::Rect>,
     pixels_per_point: f32,
-    bad_knob: Option<String>,
+    bad_knob: Option<BadKnob>,
+    /// The `set_knob` calls so far.
+    sets: usize,
     /// The window's renderer, by the name its references go by.
     renderer: &'static str,
     /// The committed reference of the check
@@ -1216,6 +1220,7 @@ impl LiveDriver {
         if let Some(why) = self.failed.take() {
             return Err(why);
         }
+        self.bad_knob = None;
         let may_pause = self.gestures == 0 && self.held.is_empty();
         let mut after = (self.held.clone(), self.pointer, self.modifiers);
         for event in &events {
@@ -1249,7 +1254,10 @@ impl LiveDriver {
         };
         (self.held, self.pointer, self.modifiers) = after;
         if let Some((key, why)) = drawn.refused {
-            self.bad_knob = Some(key);
+            self.bad_knob = Some(BadKnob {
+                key,
+                sets: self.sets,
+            });
             return Err(why);
         }
         if let Some(update) = drawn.tree {
@@ -1282,12 +1290,20 @@ impl LiveDriver {
     /// Let go of all the play still holds,
     /// as events for the window, with no click.
     fn releases(&mut self, click_dist: f32) -> Vec<egui::Event> {
+        let released = self.letting_go(click_dist);
+        self.held.clear();
+        self.modifiers = egui::Modifiers::NONE;
+        released
+    }
+
+    /// The events letting go of all the play holds, with no click.
+    fn letting_go(&self, click_dist: f32) -> Vec<egui::Event> {
         let mut released: Vec<egui::Event> = Vec::new();
         let pointer = self.pointer.unwrap_or_default();
         if self.held.iter().any(|held| matches!(held, Held::Button(_))) {
             released.extend(away_and_back(pointer, click_dist));
         }
-        for held in self.held.drain(..) {
+        for &held in &self.held {
             let event = match held {
                 Held::Button(button) => egui::Event::PointerButton {
                     pos: pointer,
@@ -1307,7 +1323,7 @@ impl LiveDriver {
                 released.push(event);
             }
         }
-        if !std::mem::take(&mut self.modifiers).is_none() {
+        if !self.modifiers.is_none() {
             released.push(egui::Event::ModifiersChanged(egui::Modifiers::NONE));
         }
         released
@@ -1364,6 +1380,7 @@ impl PlayDriver for LiveDriver {
     }
 
     fn set_knob(&mut self, key: &str, value: String) {
+        self.sets += 1;
         self.bridge.lock().knobs.push(KnobOverride {
             key: key.to_owned(),
             value,
@@ -1386,7 +1403,7 @@ impl PlayDriver for LiveDriver {
         unlanded
     }
 
-    fn bad_knob(&self) -> Option<String> {
+    fn bad_knob(&self) -> Option<BadKnob> {
         self.bad_knob.clone()
     }
 
@@ -1413,6 +1430,13 @@ impl PlayDriver for LiveDriver {
             self.gestures += 1;
         } else {
             self.gestures = self.gestures.saturating_sub(1);
+            // Every gesture lets go of what it presses, unless a frame failed midway;
+            // a play may go on past the failure, which would leave what it pressed held.
+            // That failure already said why, and a stop is heard on the next frame anyway.
+            if self.gestures == 0 && !self.held.is_empty() {
+                let released = self.letting_go(self.bridge.click_dist());
+                let _ = self.draw(released);
+            }
             // A gesture outside a step logs its end
             // while still going on, too soon to pause.
             self.park_here();
@@ -1640,6 +1664,7 @@ mod tests {
             canvas: None,
             pixels_per_point: 1.0,
             bad_knob: None,
+            sets: 0,
             renderer: "wgpu",
             reference: None,
             held,

@@ -263,6 +263,108 @@ fn paused_a_play_draws_nothing_and_a_step_runs_exactly_one_more() {
     );
 }
 
+/// Presses A on a frame the scene refuses `night`'s value on, after the press is sent,
+/// and goes on past the failure.
+fn presses_through_a_refused_knob(p: &mut Play<'_>) -> PlayResult {
+    p.set_knob("night", "yes");
+    let _ = p.press("A");
+    p.set_knob("night", false);
+    Ok(())
+}
+
+#[test]
+fn a_gesture_failed_between_its_press_and_release_lets_go_and_the_play_still_pauses() {
+    let mut harness = shell(vec![entry(
+        "presses_through_a_refused_knob",
+        presses_through_a_refused_knob,
+    )]);
+    harness
+        .state_mut()
+        .state
+        .plays
+        .run(KEY, "presses_through_a_refused_knob");
+    until(&mut harness, |harness| {
+        harness.state().state.plays.running()
+    });
+    harness.state().state.plays.step();
+    until(&mut harness, |harness| {
+        let plays = &harness.state().state.plays;
+        plays.paused() || plays.finished().is_some()
+    });
+    assert!(
+        harness.state().state.plays.paused(),
+        "paused after the failed press"
+    );
+    assert!(
+        !harness.ctx.input(|input| input.key_down(egui::Key::A)),
+        "A let go of"
+    );
+    harness.state().state.plays.resume();
+    until_over(&mut harness);
+    let finished = harness.state().state.plays.finished().expect("over");
+    let blamed = finished
+        .failure
+        .as_ref()
+        .and_then(play::PlayError::at)
+        .filter(|at| at.file.ends_with("live_tests.rs"))
+        .and_then(|at| {
+            include_str!("live_tests.rs")
+                .lines()
+                .nth(at.line as usize - 1)
+        });
+    assert_eq!(
+        blamed.map(str::trim),
+        Some(r#"p.set_knob("night", "yes");"#),
+        "refused again on resuming, before the play set it right"
+    );
+}
+
+/// Is refused a knob value, sets it right, then draws frames until stopped.
+fn corrects_a_refused_knob_then_idles(p: &mut Play<'_>) -> PlayResult {
+    p.set_knob("night", "yes");
+    let _ = p.press("A");
+    p.set_knob("night", false);
+    loop {
+        p.idle(1)?;
+    }
+}
+
+#[test]
+fn a_stop_after_a_knob_was_set_right_is_blamed_on_no_set_knob() {
+    let mut harness = shell(vec![entry(
+        "corrects_a_refused_knob_then_idles",
+        corrects_a_refused_knob_then_idles,
+    )]);
+    harness
+        .state_mut()
+        .state
+        .plays
+        .run(KEY, "corrects_a_refused_knob_then_idles");
+    until(&mut harness, |harness| {
+        let log = harness.state().state.plays.log();
+        log.first().is_some_and(|press| press.outcome.is_some())
+    });
+    harness.run_steps(10);
+    harness.state().state.plays.stop();
+    until_over(&mut harness);
+    let finished = harness.state().state.plays.finished().expect("over");
+    let failure = finished.failure.as_ref().expect("stopped");
+    assert_eq!(failure.reason(), "the play was stopped");
+    let blamed = failure
+        .at()
+        .filter(|at| at.file.ends_with("live_tests.rs"))
+        .and_then(|at| {
+            include_str!("live_tests.rs")
+                .lines()
+                .nth(at.line as usize - 1)
+        });
+    assert_eq!(
+        blamed.map(str::trim),
+        Some("p.idle(1)?;"),
+        "the frame it was stopped on, not a set_knob set right since"
+    );
+}
+
 #[test]
 fn the_canvas_stays_put_as_a_play_starts_pauses_and_ends() {
     let mut harness = shell(vec![entry("counts_in_three_steps", counts_in_three_steps)]);
