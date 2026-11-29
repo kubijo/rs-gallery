@@ -1089,10 +1089,23 @@ mod sharing {
         let held = fs::File::create(dir.out().join(".gallery-rebuilds")).expect("created");
         held.lock().expect("locked");
         std::thread::scope(|scope| {
-            for run in &runs {
-                scope.spawn(|| run.output.rebuild().expect("rebuilt"));
+            let waiting: Vec<_> = runs
+                .iter()
+                .map(|run| {
+                    let rebuilding = scope.spawn(|| run.output.rebuild().expect("rebuilt"));
+                    (run, rebuilding.thread().id())
+                })
+                .collect();
+            // Held until each has come to wait, however long a busy machine
+            // takes to start them: one that comes later rebuilds for itself.
+            let began = Instant::now();
+            while !waiting
+                .iter()
+                .all(|(run, thread)| run.output.waits_to_rebuild(*thread))
+            {
+                assert!(began.elapsed() < PATIENCE, "all eight come to wait");
+                std::thread::sleep(Duration::from_millis(5));
             }
-            std::thread::sleep(Duration::from_millis(500));
             drop(held);
         });
         assert_eq!(rebuilt(&dir).done - before, 1);
