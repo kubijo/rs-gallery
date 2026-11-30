@@ -911,7 +911,7 @@ mod tests {
         assert!(!written.changed);
         assert_eq!(
             written.missed,
-            ["set_global(\"enabled\"): the written value has another type"]
+            [r#"set_global("enabled"): the written value has another type"#]
         );
         assert!(matches!(
             state.knobs[1],
@@ -1012,9 +1012,9 @@ mod tests {
         assert_eq!(
             written.missed,
             [
-                "set_global(\"offset\"): the written value is not finite",
-                "set_global(\"theme\"): no option of the control holds the written value",
-                "set_global(\"gone\"): the control is no longer declared",
+                r#"set_global("offset"): the written value is not finite"#,
+                r#"set_global("theme"): no option of the control holds the written value"#,
+                r#"set_global("gone"): the control is no longer declared"#,
             ]
         );
     }
@@ -1265,7 +1265,7 @@ mod tests {
             .expect("duplicate choice labels are rejected");
         assert_eq!(
             error,
-            "global control \"theme\" declares option label \"Light\" more than once"
+            r#"global control "theme" declares option label "Light" more than once"#
         );
     }
 
@@ -1283,7 +1283,7 @@ mod tests {
         let error = GlobalState::new(GlobalEntry::of::<Empty>(), SceneRevision::INITIAL)
             .err()
             .expect("an empty choice cannot produce a control");
-        assert_eq!(error, "global control \"theme\" declares no options");
+        assert_eq!(error, r#"global control "theme" declares no options"#);
     }
 
     #[test]
@@ -1302,7 +1302,7 @@ mod tests {
             .expect("an infinite linear range would produce invalid widget geometry");
         assert_eq!(
             error,
-            "global control \"scale\" needs finite slider values and a non-negative step"
+            r#"global control "scale" needs finite slider values and a non-negative step"#
         );
     }
 

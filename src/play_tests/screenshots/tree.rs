@@ -24,12 +24,15 @@ fn tree(dir: &Utf8Path) -> Value {
 
 #[test]
 fn a_tree_reads_each_widget_with_its_value_and_states() {
+    const TWO_LINES: &str = indoc! {r#"
+        two
+        "lines""#};
     fn widgets(_: &mut SceneCtx<'_>, ui: &mut egui::Ui) {
         ui.heading("Sign up");
         let label = ui.label("Name");
         ui.add(egui::TextEdit::singleline(&mut String::new()).hint_text("Your name"))
             .labelled_by(label.id);
-        ui.text_edit_multiline(&mut "two\n\"lines\"".to_owned());
+        ui.text_edit_multiline(&mut TWO_LINES.to_owned());
         ui.add(egui::Slider::new(&mut 0.1_f32, 0.0..=1.0).show_value(false));
         ui.checkbox(&mut true, "On");
         ui.checkbox(&mut false, "Off");
@@ -57,7 +60,7 @@ fn a_tree_reads_each_widget_with_its_value_and_states() {
             { "role": "Label", "value": "Sign up" },
             { "role": "Label", "value": "Name" },
             { "role": "TextInput", "label": "Name", "value": "", "placeholder": "Your name" },
-            { "role": "MultilineTextInput", "value": "two\n\"lines\"" },
+            { "role": "MultilineTextInput", "value": TWO_LINES },
             {
                 "role": "Slider",
                 "numeric_value": 0.1,
@@ -209,7 +212,7 @@ fn second_card(_: &mut SceneCtx<'_>, ui: &mut egui::Ui) {
 fn focus_is_told_wherever_it_is() {
     let dir = scratch("tree-focus");
     take(first_card, canvas, &dir);
-    assert!(text(&dir).contains("\"focused\": true"), "{}", text(&dir));
+    assert!(text(&dir).contains(r#""focused": true"#), "{}", text(&dir));
     assert!(!judge(second_card, canvas, &dir, Snapshots::default()).passed);
 }
 
@@ -313,15 +316,15 @@ fn a_change_is_shown_as_a_diff_in_the_panel_and_a_file() {
         [
             " },",
             " {",
-            " \"role\": \"Button\",",
-            "-\"label\": \"Yes\"",
-            "+\"label\": \"No\"",
+            r#" "role": "Button","#,
+            r#"-"label": "Yes""#,
+            r#"+"label": "No""#,
             " }",
             " ]",
             " }",
         ]
     );
-    for line in ["\"label\": \"Yes\"", "\"label\": \"No\""] {
+    for line in [r#""label": "Yes""#, r#""label": "No""#] {
         assert!(judged.panel.contains(line), "{line} in:\n{}", judged.panel);
     }
     assert_eq!(judged.attachments(), ["reference", "actual", "diff"]);

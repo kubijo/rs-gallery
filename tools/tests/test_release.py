@@ -1,3 +1,4 @@
+from inspect import cleandoc
 from pathlib import Path
 
 import pytest
@@ -60,12 +61,24 @@ def test_the_notes_are_the_lines_under_unreleased_and_stop_at_the_next_section()
 
 
 def test_an_unreleased_section_with_nothing_under_it_releases_nothing():
-    assert unreleased_notes(f"# Changelog\n\n{UNRELEASED}\n\n## [0.1.0] - 2026-08-15\n") == []
+    changelog = cleandoc(f"""
+        # Changelog
+
+        {UNRELEASED}
+
+        ## [0.1.0] - 2026-08-15
+    """)
+    assert unreleased_notes(changelog) == []
 
 
 def test_a_changelog_without_the_section_is_a_fault_rather_than_an_empty_release():
+    changelog = cleandoc("""
+        # Changelog
+
+        ## [0.1.0] - 2026-08-15
+    """)
     with pytest.raises(ReleaseError):
-        unreleased_notes("# Changelog\n\n## [0.1.0] - 2026-08-15\n")
+        unreleased_notes(changelog)
 
 
 def test_a_version_counts_as_documented_only_with_a_dated_heading_of_its_own():
@@ -77,7 +90,13 @@ def test_a_version_counts_as_documented_only_with_a_dated_heading_of_its_own():
 
 def test_a_rewrite_that_matched_once_lands(tmp_path: Path) -> None:
     manifest = tmp_path / "Cargo.toml"
-    manifest.write_text('[workspace.package]\nversion = "0.1.0"\nedition = "2024"\n')
+    manifest.write_text(
+        cleandoc("""
+            [workspace.package]
+            version = "0.1.0"
+            edition = "2024"
+        """)
+    )
 
     rewrite(manifest, VERSION_LINE, 'version = "0.2.0"')
 
@@ -87,8 +106,17 @@ def test_a_rewrite_that_matched_once_lands(tmp_path: Path) -> None:
 @pytest.mark.parametrize(
     "manifest",
     [
-        '[workspace.package]\nedition = "2024"\n',
-        '[workspace.package]\nversion = "0.1.0"\n\n[other]\nversion = "0.1.0"\n',
+        cleandoc("""
+            [workspace.package]
+            edition = "2024"
+        """),
+        cleandoc("""
+            [workspace.package]
+            version = "0.1.0"
+
+            [other]
+            version = "0.1.0"
+        """),
     ],
     ids=["missing", "twice"],
 )
@@ -109,7 +137,12 @@ def test_dating_unreleased_keeps_a_fresh_section_for_the_next_release(tmp_path: 
     date_unreleased(changelog, "0.2.0", "2026-09-02")
 
     released = changelog.read_text()
-    assert f"{UNRELEASED}\n\n## [0.2.0] - 2026-09-02" in released
+    dated = cleandoc(f"""
+        {UNRELEASED}
+
+        ## [0.2.0] - 2026-09-02
+    """)
+    assert dated in released
     assert unreleased_notes(released) == []
     assert documented(released, "0.2.0")
     assert "- a fix nobody has released yet" in released

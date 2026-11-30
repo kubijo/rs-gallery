@@ -2758,7 +2758,7 @@ mod tests {
         assert!(
             harness
                 .query_all_by_label(
-                    "set_global(\"Mode\"): no option of the control holds the written value"
+                    r#"set_global("Mode"): no option of the control holds the written value"#
                 )
                 .next()
                 .is_some(),

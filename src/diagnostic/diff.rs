@@ -189,7 +189,7 @@ fn pieces<'a>(
 
 #[cfg(test)]
 mod tests {
-    use indoc::indoc;
+    use indoc::{formatdoc, indoc};
 
     use super::*;
 
@@ -221,12 +221,12 @@ mod tests {
         assert_eq!(
             told[1].2,
             [
-                ("\"label\"", string, false),
-                ("\"Clear ", string, false),
-                ("finished\"", string, true)
+                (r#""label""#, string, false),
+                (r#""Clear "#, string, false),
+                (r#"finished""#, string, true)
             ]
         );
-        assert_eq!(told[2].2[2], ("done\"", string, true));
+        assert_eq!(told[2].2[2], (r#"done""#, string, true));
         assert_eq!((told[0].0, told[0].1), (Change::Kept, " "));
     }
 
@@ -246,7 +246,12 @@ mod tests {
 
     #[test]
     fn lines_left_out_are_one_sign_and_nothing_else() {
-        let lines = lines(" a\n…\n b\n", SNAPSHOTS);
+        let diff = indoc! {"
+             a
+            …
+             b
+        "};
+        let lines = lines(diff, SNAPSHOTS);
         assert_eq!(lines[1].change, Change::Elided);
         assert_eq!(lines[1].sign, "…");
         assert!(lines[1].pieces.is_empty());
@@ -254,7 +259,11 @@ mod tests {
 
     #[test]
     fn a_changed_line_is_tinted_its_changed_words_more_and_its_text_stays_as_written() {
-        let diff = " {\n-  \"on\": true\n+  \"on\": false\n";
+        let diff = indoc! {r#"
+             {
+            -  "on": true
+            +  "on": false
+        "#};
         let tinted = painted(diff, SNAPSHOTS, true);
         let lines: Vec<&str> = tinted.lines().collect();
         assert!(
@@ -273,17 +282,26 @@ mod tests {
 
     #[test]
     fn without_256_colours_a_changed_line_is_red_or_green_whole() {
-        let diff = "-  \"on\": true\n+  \"on\": false\n";
+        let diff = indoc! {r#"
+            -  "on": true
+            +  "on": false
+        "#};
         let shown = painted(diff, SNAPSHOTS, false);
+        let (red, green, reset) = ("\u{1b}[31m", "\u{1b}[32m", "\u{1b}[0m");
         assert_eq!(
             shown,
-            "\u{1b}[31m-  \"on\": true\u{1b}[0m\n\u{1b}[32m+  \"on\": false\u{1b}[0m"
+            formatdoc! {r#"
+                {red}-  "on": true{reset}
+                {green}+  "on": false{reset}"#}
         );
     }
 
     #[test]
     fn the_pieces_make_up_the_line() {
-        let diff = "-  \"label\": \"Clear finished\", é\n+  \"label\": \"Clear done\", é\n";
+        let diff = indoc! {r#"
+            -  "label": "Clear finished", é
+            +  "label": "Clear done", é
+        "#};
         for (line, written) in lines(diff, SNAPSHOTS).iter().zip(diff.lines()) {
             let pieces: String = line.pieces.iter().map(|piece| piece.text).collect();
             assert_eq!(format!("{}{pieces}", line.sign), written);

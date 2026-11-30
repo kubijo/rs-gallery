@@ -238,8 +238,8 @@ fn a_generated_recipe_writes_globals_before_the_shot() {
     let globals_at = generated.find("[globals]").expect("a globals table");
     let shot_at = generated.find("[[shot]]").expect("a shot");
     assert!(globals_at < shot_at, "root defaults precede the shot");
-    assert!(generated.contains("Theme = \"System\""));
-    assert!(generated.contains("Language = \"English\""));
+    assert!(generated.contains(r#"Theme = "System""#));
+    assert!(generated.contains(r#"Language = "English""#));
 }
 
 #[test]

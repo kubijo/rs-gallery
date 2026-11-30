@@ -306,8 +306,11 @@ mod tests {
         };
         let plays = [play("passes", passes), play("fails", fails)];
         let tests = tests_of(&manifest, &plays);
-        let manifest_of_plays = "[package]\nname = \"plays\"\n";
-        std::fs::write(dir.join("Cargo.toml"), manifest_of_plays).expect("written");
+        let manifest_of_plays = toml::toml! {
+            [package]
+            name = "plays"
+        };
+        std::fs::write(dir.join("Cargo.toml"), manifest_of_plays.to_string()).expect("written");
         let tested = Tested {
             output: dir.join("out"),
             krate: "plays".to_owned(),

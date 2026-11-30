@@ -61,7 +61,7 @@ fn gesture(label: &str) -> What {
 
 fn exists(actual: Option<&str>) -> What {
     What::Check(Box::new(Check {
-        subject: "\"Saved\"".to_owned(),
+        subject: r#""Saved""#.to_owned(),
         matcher: "to_exist",
         negated: false,
         expected: "exists".to_owned(),
@@ -75,7 +75,7 @@ fn exists(actual: Option<&str>) -> What {
 /// A play of a click and a check, the check passing or not.
 fn play(view: &mut LogView, saved: bool, expand: bool) {
     view.begin("form", "saves", expand);
-    let click = begun(0, 0, gesture("click \"Save\""));
+    let click = begun(0, 0, gesture(r#"click "Save""#));
     view.logged(0, &click);
     view.logged(0, &ended(click, 4, true));
     let check = ended(begun(0, 4, exists(None)), 10, saved);
@@ -87,7 +87,7 @@ fn play(view: &mut LogView, saved: bool, expand: bool) {
 fn linear_shows_a_passing_play_as_one_line_once_it_is_over() {
     let (mut view, written) = view(LogMode::Linear, 24);
     view.begin("form", "saves", false);
-    view.logged(0, &begun(0, 0, gesture("click \"Save\"")));
+    view.logged(0, &begun(0, 0, gesture(r#"click "Save""#)));
     assert_eq!(written.text(), "", "nothing while the play runs");
     view.end(false, 4);
     assert_eq!(written.text(), "✓ form · saves  4 frames\n");
@@ -104,9 +104,9 @@ fn linear_shows_a_failing_play_whole_with_what_its_check_found() {
     );
     let lines: Vec<&str> = text.lines().collect();
     assert_eq!(lines[0], "form · saves", "{text}");
-    assert!(lines[1].contains("✓ click \"Save\""), "{text}");
+    assert!(lines[1].contains(r#"✓ click "Save""#), "{text}");
     assert!(
-        lines[2].contains("× \"Saved\" exists") && lines[2].contains("got nothing matched"),
+        lines[2].contains(r#"× "Saved" exists"#) && lines[2].contains("got nothing matched"),
         "{text}"
     );
     assert_eq!(lines.len(), 3, "{text}");
@@ -118,7 +118,7 @@ fn asked_for_its_steps_a_passing_play_is_shown_whole() {
     play(&mut view, true, true);
     let text = written.text();
     assert_eq!(text.lines().count(), 3, "{text}");
-    assert!(text.contains("✓ \"Saved\" exists"), "{text}");
+    assert!(text.contains(r#"✓ "Saved" exists"#), "{text}");
 }
 
 /// What a live view left on screen: everything after its last rewind.
@@ -232,7 +232,7 @@ fn a_live_row_wider_than_the_terminal_is_cut_by_how_wide_it_shows() {
     view.begin("form", "saves", false);
     view.logged(
         0,
-        &begun(0, 0, gesture("click \"保存して閉じる、保存して閉じる\"")),
+        &begun(0, 0, gesture(r#"click "保存して閉じる、保存して閉じる""#)),
     );
     let text = written.text();
     let rows: Vec<&str> = last_drawn(&text).lines().collect();

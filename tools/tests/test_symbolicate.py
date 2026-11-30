@@ -4,6 +4,8 @@ The shape mirrors what samply saves: library-relative addresses as frame names, 
 through `funcTable.resource` → `resourceTable.lib` → `libs`.
 """
 
+from inspect import cleandoc
+
 from gallery_perf.profile import Profile
 from gallery_perf.symbolicate import (
     addresses_by_lib,
@@ -103,6 +105,10 @@ def test_symbols_keep_the_spaces_inside_them():
 
 
 def test_unresolvable_blocks_are_skipped_without_shifting_the_rest():
-    resolved = parse_blocks("?? at ??:0\nreal::function at /src/x.rs:1", ["0x1", "0x2"])
+    output = cleandoc("""
+        ?? at ??:0
+        real::function at /src/x.rs:1
+    """)
+    resolved = parse_blocks(output, ["0x1", "0x2"])
     assert "0x1" not in resolved
     assert resolved["0x2"] == "real::function"

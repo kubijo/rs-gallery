@@ -1,0 +1,180 @@
+# Driving a scene with plays
+
+Knobs set a scene's inputs; they cannot hover a button, focus a field or type into it. A play does that, the way a
+person would, finding widgets by their accessible label or role rather than by where they happen to be drawn:
+
+```rust
+#[play(form)]
+fn saves_after_a_moment(p: &mut Play) -> PlayResult {
+    p.fill("Name", "Ada")?;
+    p.expect("Name").to_have_value("Ada")?;
+    p.click("Count")?;
+    p.expect_action("counted 1")?;
+    p.click(By::button().label("Save"))?;
+    p.step("the save lands", |p| p.expect("Saved Ada").to_exist())
+}
+```
+
+A scene can have several plays, each known by its function's name.
+
+A play runs in three places: a [capture](#capturing-a-play), which keeps the picture it leaves or
+[records](recording.md) it; the [window](#watching-a-play-in-the-window), to watch it; and the
+[catalog's tests](testing.md), which also compare its [snapshots](snapshots.md).
+
+## What a play does
+
+A bare string is a label; `By` narrows by role, a label fragment or a value when that alone is ambiguous, and
+`By::button()`, `slider()`, `checkbox()`, `combo_box()` and `text_input()` start from a role. A gesture waits, a frame
+at a time, for exactly one widget to match, and fails naming what was on screen if none does; `set_wait_frames` sets how
+long.
+
+| Call                   | Does                                                             |
+| ---------------------- | ---------------------------------------------------------------- |
+| `click(by)`            | clicks the widget with the primary button                        |
+| `hover(by)`            | moves the pointer onto it                                        |
+| `drag(by, [x, y])`     | presses where a click would, moves by so many points and lets go |
+| `scroll(by, [x, y])`   | scrolls the content under it by so many points                   |
+| `focus(by)`            | gives it keyboard focus, as assistive technology would           |
+| `fill(by, text)`       | focuses it and replaces what it holds                            |
+| `type_text(text)`      | types into whatever has focus                                    |
+| `press("Shift+Tab")`   | presses and releases a key, its modifiers held                   |
+| `idle(frames)`         | draws so many frames with no input                               |
+| `wait_for(ready)`      | draws frames until `ready`, a closure over the play, holds       |
+| `set_knob(key, value)` | holds a knob at a value, written as `--knob` takes it            |
+
+`press` takes a shortcut as written — `"Enter"`, `"Shift+Tab"`, `"Cmd+A"` — by egui's key names and `Cmd`, `Ctrl`, `Alt`
+and `Shift`, in any case; plays press keys as Linux and Windows do, so `Cmd` and `Ctrl` are one key. A typo fails the
+press, suggesting the name it most likely meant. `press_with(modifiers, key)` takes egui's own `Modifiers` and `Key`,
+which the prelude brings along with `Role`.
+
+A pointer gesture aims at the middle of what shows of its widget, and fails at once if none of it does, scrolled away or
+past the canvas's edge. Scroll it into view first, with `scroll` at a widget that does show, as `scroll` aims like any
+other pointer gesture. It fails too, naming what covers it, if a window or popup lies over the point it aims at, which
+would take the gesture instead.
+
+Each gesture is a fixed sequence of frames — a click is a move, a frame held still to see what lies under the pointer, a
+press, a release and a frame to settle — so a play draws the same frames on any machine. Drags ease in and out.
+`set_pace` sets how many frames drags, scrolls and typing take, and whether gestures aim off-centre: quick and dead
+centre by default, `Pace::showcase()` for a recording someone watches (at 60 fps, a drag in ¾ s, 20 characters a second,
+each gesture near its widget's middle at a point its label fixes).
+
+`step` names part of the script and takes the blame for any panic in it. `set_knob` holds its knob over whatever the
+recipe set. A held scene knob, the recipe's or the play's, refuses the scene's own `set`; a `set_knob` value that never
+lands fails the play.
+
+`query(by)`, `get(by)` and `query_all(by)` hand back the widgets a locator matches, and `actions()` what the scene has
+reported through `gallery::action`, for a `wait_for` or an `expect_value` to read.
+
+## What a play expects
+
+`p.expect(by)` checks the widget `by` matches, drawing frames until the check holds — within the play's wait budget, or
+`.within(frames)` — so no check needs a wait around it:
+
+| Matcher                                      | Holds when                                |
+| -------------------------------------------- | ----------------------------------------- |
+| `to_exist`, `to_be_absent`                   | one widget matches; none does             |
+| `to_have_count(n)`                           | as many match                             |
+| `to_have_value`, `to_have_label`             | its value or accessible name matches      |
+| `to_have_description`, `to_have_placeholder` | its description or empty-field text does  |
+| `to_have_numeric_value`                      | a slider's or drag value's number matches |
+| `to_be_focused`                              | it has keyboard focus                     |
+| `to_be_disabled`, `to_be_enabled`            | as named                                  |
+| `to_be_checked`, `to_be_partially_checked`   | a checkbox is on, or mixed                |
+| `to_be_selected`, `to_be_expanded`           | as named                                  |
+| `to_be_visible`, `to_be_hidden`              | it has a place on screen, or none         |
+
+[`checks.scene.rs`](../template/checks.scene.rs) is the reference: a form whose play passes every matcher in turn.
+egui's own widgets report a placeholder, focus, disabled, checked and a value; none reports a description, expanded or
+hidden, and `add_visible(false, …)` keeps a widget in the tree as shown. A widget that has them says so itself, as that
+scene's do: `ui.ctx().accesskit_node_builder(response.id, |node| node.set_expanded(open))`.
+
+`.not()` expects the opposite, and `.because("…")` puts the check in the play's own words. A plain value means equality;
+anything else is one of googletest's matchers, re-exported as `gallery::matchers`:
+`to_have_value(contains_substring("Ad"))`, `to_have_numeric_value(gt(0.0))`, `to_have_count(all![gt(1), lt(5)])`.
+`p.expect_value(|p| …, matcher)` polls any value the play can compute, and `p.expect_action(…)` waits for the scene to
+report an action through `gallery::action`. A failure says what was expected, what was found, and points at the line; a
+plain `assert!` still fails its step, without the two.
+
+## Capturing a play
+
+A shot captures the state a play leaves behind:
+
+```bash
+just play form saves_after_a_moment /tmp/saved.png
+```
+
+```toml
+[[shot]]
+name = "saved"
+scene = "form"
+play = "saves_after_a_moment"
+trace = "always" # optional; "failing" unless set
+```
+
+While a capture runs, each play's log — its steps, gestures and checks, with the frames each drew — shows on stderr. On
+a terminal the running play's tree is redrawn in place, and a play that passed folds to one line; through a pipe, in CI,
+on a dumb terminal or under an agent's harness each play is printed once it is over, the same lines without redrawing.
+`--steps` keeps a passing play's whole tree, as a single `--play` always does; `--log live|linear|off`, or
+`GALLERY_LOG`, overrides the choice for a harness that pretends to be a terminal. `gallery.toml`'s `[plays]` sets both
+for every run, below the flags and `GALLERY_LOG`: `steps = true`, `log = "linear"`. `GALLERY_LOG_PACE=300` holds each
+live redraw for 300 ms, slow enough to follow a run or record it.
+
+A play that fails does not stop the run: the other shots still run, the summary marks each shot passed or failed, and
+each failure follows in a panel that names the step and shows the play's own failing line. A failed play keeps a
+screenshot after every step in a directory beside the shot, `renders/saved.steps/01-fill-name.png` and on, which
+`trace = "always"` keeps for a passing play too. The run exits non-zero. The report's `play` gives its `steps` and its
+whole `log`, each check with what it expected and found; `failed_shots` adds the `check` that failed.
+
+A capture makes pictures and recordings, at whatever size, scale and knobs its shots ask for. What a play expects still
+has to hold, as that is also how a play waits; its [snapshots](snapshots.md) are not compared, and its log says so.
+
+Screenshots show the pointer where the play left it, as `egui_kittest` draws it. It stays in the final shot too: the
+hover it marks is the state a hover play exists to capture.
+
+[`form.scene.rs`](../template/form.scene.rs) and [`keyboard.scene.rs`](../template/keyboard.scene.rs) carry plays to
+start from.
+
+## Watching a play in the window
+
+A scene with plays shows an Interactions section under its canvas: its plays on the left, where picking one shows it and
+its green button runs it on the live canvas from a fresh scene (knobs at their defaults, and the widgets the scene draws
+in its own `Ui` with no memory; state kept under a global id, such as an `egui::Window`'s, carries over), the running
+one marked orange in its place, and the run on the right. Its log fills in as it goes, the same tree the terminal shows,
+and a failure says why, in which step, from which line, with what was on screen.
+
+While a play runs, the window is the play's: the scene's header turns orange in place of its toggles and names the play,
+its step and its progress; the canvas is outlined; none of your pointer or keyboard reaches the window, and its
+shortcuts wait. Space pauses the play once its gesture is over, Space again resumes it, and Esc stops it. Paused, your
+pointer works anywhere but the canvas: Resume, Step to the next step's end, Restart and Stop are buttons then, and once
+the play is over, Run again repeats it and Reset clears it. The canvas never moves under a play: the panels around it,
+the window's size and the global knobs hold still until it is over. A play takes over with nothing of yours held down,
+lets go of what it held when it stops, and hands your modifiers back. New scene code under `--hot` runs the last play
+again. Pop out moves the section into a window of its own, whose buttons work while the play goes on.
+
+A live run is for watching and debugging; the headless run's verdict is the one that counts. Live frames follow the
+display, so a scene that depends on time can differ, and a screenshot or tree check is skipped, showing its committed
+reference instead.
+
+## Known limits
+
+What egui, egui-winit or the platform leave out of gallery's reach:
+
+- A panic in gallery's own code under a scenes-dylib play, such as inside `egui_kittest`'s frame step, aborts the run
+  after printing its message. A panic can only be caught by the `std` that raised it, and catching it on gallery's side
+  would also catch the scene's own panics, raised by the dylib's `std`, and abort on those instead.
+- A live play stopped mid-drag lets go after moving its pointer past egui's click distance and back, so no click lands
+  and the widget ends where it was; a scene reading raw pointer moves still sees that move.
+- After a live play, a key it kept from the window drops the text typed with its next repeat. A dead key egui-winit
+  names by where it sits, such as `=` on a Czech layout, and Numpad 5 with NumLock off look like keys that type, so text
+  from a key egui has no name for, right behind one of them in the same frame, is dropped with it.
+- Ctrl+V pressed during a live play with the clipboard empty reaches gallery as nothing at all, so V held past the
+  play's end with Ctrl let go of repeats as a fresh press and types "v".
+- A clipboard shortcut a live play took is let go of by a release of any key that makes it, as egui-winit's cut, copy
+  and paste events don't say which key did: Ctrl+C held past the play's end, Ctrl let go of and Insert tapped (on
+  Windows; a dedicated Copy key elsewhere) lets C's next repeat type "c".
+- A pointer gesture looks for what covers its widget among egui's areas, by their rects. A widget that a bare `Area`
+  places outside its own rect, as `ui.place` can, isn't seen over what lies beneath it there: a gesture aimed at the
+  widget beneath goes to it instead, and the play fails at its next check, not at the gesture.
+- `scroll` passes at a widget on a layer made by hand, with `UiBuilder::layer_id`, though a `ScrollArea` on that layer
+  ignores the wheel: egui finds the pointer over the area beneath, and that scroll area can't be told from one on the
+  area beneath, which does scroll. A disabled widget's tooltip on such a layer stays shut for the same reason.

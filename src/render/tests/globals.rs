@@ -150,7 +150,7 @@ fn a_scene_write_that_cannot_land_fails_the_shot() {
     assert!(
         error
             .plain()
-            .contains("set_global(\"Scale\"): the written value is not finite"),
+            .contains(r#"set_global("Scale"): the written value is not finite"#),
         "{}",
         error.plain()
     );

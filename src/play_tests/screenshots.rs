@@ -310,7 +310,10 @@ fn an_update_is_no_business_of_a_captures() {
     let failure = capture(&manifest, &plays, greeting_shot(&dir), None)
         .expect_err("an ordinary check still fails the play")
         .plain();
-    assert!(failure.contains("expected \"Nowhere\" exists"), "{failure}");
+    assert!(
+        failure.contains(r#"expected "Nowhere" exists"#),
+        "{failure}"
+    );
     assert!(!failure.contains("UPDATE_SNAPSHOTS"), "{failure}");
 }
 
@@ -886,7 +889,7 @@ fn a_name_keeps_all_it_says_and_must_say_something() {
     let judged = judge(red, says_nothing, &dir, updating(Update::Failing));
     assert_eq!(
         judged.actual(),
-        "\"✓\" has no letter or digit to name a reference by"
+        r#""✓" has no letter or digit to name a reference by"#
     );
 }
 

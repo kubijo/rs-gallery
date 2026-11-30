@@ -7,6 +7,7 @@ use std::{
 };
 
 use gallery::prelude::*;
+use indoc::{formatdoc, indoc};
 
 use crate::watch::{
     BuildFailure, BuildMessage, HotPhase, HotStatus, MessageLevel, render_build_bar,
@@ -98,15 +99,24 @@ fn build_report(ctx: &mut SceneCtx, ui: &mut Ui) {
 fn failure(errors: usize) -> BuildFailure {
     let mut messages = vec![BuildMessage {
         level: MessageLevel::Warning,
-        text: "warning: unused variable: `count`\n  --> src/dial.rs:31:9\n   |\n31 |     let count = ticks.len();\n   |         ^^^^^ help: if this is intentional, prefix it with an underscore".to_owned(),
+        text: indoc! {"
+            warning: unused variable: `count`
+              --> src/dial.rs:31:9
+               |
+            31 |     let count = ticks.len();
+               |         ^^^^^ help: if this is intentional, prefix it with an underscore"}
+        .to_owned(),
     }];
     for nth in 0..errors {
+        let line = 40 + nth;
         messages.push(BuildMessage {
             level: MessageLevel::Error,
-            text: format!(
-                "error[E0308]: mismatched types\n  --> src/dial.rs:{}:22\n   |\n   |     let width: f32 = \"wide\";\n   |                ---   ^^^^^^ expected `f32`, found `&str`",
-                40 + nth
-            ),
+            text: formatdoc! {r#"
+                error[E0308]: mismatched types
+                  --> src/dial.rs:{line}:22
+                   |
+                   |     let width: f32 = "wide";
+                   |                ---   ^^^^^^ expected `f32`, found `&str`"#},
         });
     }
     messages.push(BuildMessage {

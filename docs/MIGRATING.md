@@ -43,4 +43,4 @@ A new instance has them; an older one gains them by copying from the template:
 - the `[profile.dev.package]` of the template's `Cargo.toml`, which makes recording a failing play cheaper;
 - the `test` and `play` recipes of the template's `justfile`.
 
-See [Testing a catalog](../README.md#testing-a-catalog).
+See [Testing a catalog](testing.md).

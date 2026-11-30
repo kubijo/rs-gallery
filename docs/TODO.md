@@ -1,81 +1,20 @@
 # TODO
 
-## Perf: honest measurement, profiling, scene snapshots
+## Perf
 
-The shape to aim for, borrowed from a wasm runtime's own harness: samply CPU sampling plus per-frame and per-section
-timing, an A/B comparison ledger, and a capture/verify visual-regression suite. Most of that translates; a
-fuel/instruction-count layer does not, being particular to a wasm interpreter — the native analogue is wall-clock spans.
-Ordered by value: honest meter → profiler → snapshots.
+### Frame-cost meter
 
-### Tier 3 — honest frame-cost meter in its own viewport
+The perf window (`gallery · perf`) shows what a frame costs the CPU to build.
 
-Separate observer from observed by construction: a deferred egui viewport (`gallery · perf`) with its own repaint clock,
-so its liveness never drives the main loop and its own draw cost lands in its own budget. The main window stays
-reactive; idle → it holds the last real frame's numbers.
+- [ ] GPU paint cost via wgpu `TIMESTAMP_QUERY` (async readback, N frames later) as a second reading.
 
-- [ ] GPU paint cost via wgpu `TIMESTAMP_QUERY` (async readback, N frames later) as a second layer.
-- [ ] An explicit continuous/benchmark mode that deliberately drives the loop, for when a steady-state rate *is* what
-  you want to read.
-- [ ] Multi-viewport is native-only; if a web target ever appears, fall back to an inline reactive panel.
+### Per-scene profiling
 
-### Tier 2 — per-scene profiling with automatic gallery-vs-their-code attribution
+`just dev::profile <scene>` records a fixed number of frames of one scene under samply, and `gallery-perf analyze`
+splits its samples by crate and by function. What is left is in the analysis:
 
-`just dev::profile <scene>`: a fixed-frame headless pump of one scene at default knobs, under samply, with an A/B
-ledger. The framework-vs-component attribution the profile must make obvious comes from stacking four layers, three of
-them automatic:
-
-- [ ] **Crate attribution (free):** samply symbolication → per-crate breakdown (`gallery` / component crate / egui /
-  epaint / wgpu). An analyse + compare pair needs only samply's Firefox-Profiler format, so both port cleanly, as does
-  the colour-Δ comparison table.
-- [ ] **`#[scene]` auto-span:** the `gallery-macros` proc-macro injects `profile_scope!("scene::<module_path>")` into
-  the generated wrapper — per-scene names for free, no manual annotation. Gated behind a `profiling` feature (a no-op
-  otherwise).
-- [ ] **Gallery boundary spans:** bracket `gallery::shell` / `gallery::knobs` / `gallery::offscreen` so the egui/wgpu
-  time crate attribution can't split (chrome vs scene) becomes attributable. Headline line:
-  `gallery N% · scene::<name> N% · epaint N% · wgpu N%`.
-- [ ] **Opt-in fine spans:** re-export `gallery::profile_scope!("label")` for component authors; nests under the scene
-  span.
-- [ ] Backend: puffin (egui-native scopes + `puffin_egui` in-app flamegraph, feature-gated) for the live/semantic view;
-  samply for the external CPU + A/B view. The same spans feed the Tier-3 perf window.
-
-### Tier 1 — scene snapshots (landed; what remains is scale and a second target)
-
-Rendering a scene headlessly and diffing it against a committed reference both landed. What is left is the shape needed
-past a handful of images, and a structural target beside the pixel one.
-
-- [ ] It scales to a handful of images, not hundreds. Past that, the shape that works is a persistent differ fed image
-  pairs over a pipe (`odiff --server`) rather than a process per image, and an HTML report putting before/after/diff
-  side by side — reviewing a wall of failures in a browser beats opening `*.diff.png` by hand. Worth porting when the
-  reference count justifies it, not before.
-- [ ] Structural snapshots of a scene's `Shape` list, beside the AccessKit tree plays compare
-  (`to_match_accesskit_snapshot`): what is drawn, text-diffable in a PR, with no GPU or antialiasing to pin.
-- [ ] The wgpu path has no equivalent pin, so only glow captures are reference-tested. Lavapipe via `VK_ICD_FILENAMES`
-  would give wgpu a deterministic rasteriser too, if a wgpu-rendered reference is ever wanted.
-- [ ] Storage location: default to **co-located with the file of origin**, derived by the `snapshot!` macro itself from
-  `file!()` + `module_path!()` + its label, so a path is never written by hand. Overriding the *root* is then the only
-  config needed, and it should be strongly-typed Rust in the snapshot harness — the harness is a test binary, so its
-  config is just code — rather than a new `gallery.toml` key. Either way it is test-time config, so it stays off the
-  runtime `Settings` passed to `launch!`.
-- [ ] Key the name on `<file-stem>` + scene/`module_path` + label, not file + label alone: two scenes in one file can
-  reuse a label. Keep the base name backend-agnostic so a pixel (`.png`) and a structural (`.snap`) snapshot of the same
-  point coexist. Prefer a co-located `__snapshots__/`-style subdir (jest's convention) — still travels with the file and
-  reviews next to the code, without filling scene dirs with artefacts.
-
-## Later
-
-- [ ] The first build of a `--hot` run reports only to the terminal — `build_lib` blocks before the window exists, so
-  the compile you wait longest for has nowhere to show. Little stands in the way: the loader tolerates a missing dylib
-  and the header draws with no scenes, so the window could open first and the watcher's first build fill it. Against it:
-  you are looking at the terminal when you launch, and the blocking build stays anyway for headless runs and for
-  `--scene`, which resolves against the manifest before the window opens. Revisit for a gallery launched from an
-  editor's task runner, where no terminal is visible.
-- [ ] Auto-re-sync an instance's scaffolded files (`justfile` / `build.rs` / `main.rs`) from upstream as the template
-  evolves. Hard to do safely — it must not clobber consumer edits — so `just update`'s "you're behind, here's what
-  changed" is the lightweight stand-in for now.
-- [ ] A play's pointer gesture is checked against the areas over its aim point, by their rects, so a widget another area
-  places past its own rect, as `ui.put` can, isn't seen over what lies beneath it there.
-- [ ] A play's `scroll` can pass at a widget on a layer made by hand, though a `ScrollArea` on that layer ignores the
-  wheel: egui finds the pointer over the area beneath. The check can't tell that scroll area from one on the area
-  beneath, which does scroll. A disabled widget's tooltip on such a layer stays shut for the same reason.
-- [ ] Soft checks, Playwright's `expect.soft`: a failed check that lets the play go on and fails it at its end, so one
-  run reports every check that failed. The log already keeps every check; what is missing is a play that outlives one.
+- [ ] `gallery-perf compare`: two reports side by side, by crate and by function, with the change in each. The fixed
+  frame count already makes two recordings comparable.
+- [ ] A scene-versus-shell headline in `analyze`, `gallery N% · scene N% · epaint N% · wgpu N%`, from the sampled
+  stacks: a sample has the scene's entry function on its stack or it doesn't. Tessellation and GPU submission stay
+  unsplit, as egui does both once a frame for every shape together.

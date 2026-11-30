@@ -87,7 +87,7 @@ fn text_typed_by_two_gestures_shows_as_two_runs_on_a_tests_video() {
     let (outcome, _) = filmed_on(Renderer::Glow, field, types_twice, &dir, Video::Always);
     outcome.unwrap_or_else(|failure| panic!("{failure}"));
     let laid = crate::render::KEYS_LAID.with_borrow(Clone::clone);
-    assert_eq!(laid, ["\"ab\"", "\"cd\""]);
+    assert_eq!(laid, [r#""ab""#, r#""cd""#]);
 }
 
 #[test]
