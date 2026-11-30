@@ -322,25 +322,33 @@ pub enum Pointer {
     },
 }
 
-/// The pointer input that landed on the image drawn at `rect`, mapped into its pixel space.
+/// The pointer input that landed on the image
+/// drawn at `rect`, mapped into its pixel space.
 ///
-/// Coordinates come off the whole `rect`, even where the canvas scrolled part of it out of sight
-/// — measuring from the visible part would shift them by however much is clipped —
-/// while the visible part is what a press must land on.
+/// Coordinates come off the whole `rect`, even where the canvas scrolled
+/// part of it out of sight — measuring from the visible part would shift
+/// them by however much is clipped — while the visible part is what a press
+/// must land on, and of that what the mask in `shows`, inscribed in the rect
+/// beside it, leaves to see.
 ///
-/// A press captures until its release, so a drag off the edge keeps reporting and the release
-/// always arrives; without that, content that saw the press would stay held.
-/// The capture lives in egui's memory under `id`, which is what carries it between frames.
+/// A press captures until its release, so a drag off the edge
+/// keeps reporting and the release always arrives; without that,
+/// content that saw the press would stay held.
+///
+/// The capture lives in egui's memory under `id`,
+/// which is what carries it between frames.
 pub(crate) fn pointer(
     ui: &egui::Ui,
     id: egui::Id,
     rect: egui::Rect,
     size: [u32; 2],
+    (mask, masked): (crate::Mask, egui::Rect),
 ) -> Vec<Pointer> {
     if rect.width() <= 0.0 || rect.height() <= 0.0 {
         return Vec::new();
     }
     let visible = rect.intersect(ui.clip_rect());
+    let lands = |pos: egui::Pos2| visible.contains(pos) && mask.shows(masked, pos);
     let extent = egui::vec2(size[0] as f32, size[1] as f32);
     // Normalised rather than a bare offset, so the mapping holds at whatever size egui shows it.
     let to_image = |pos: egui::Pos2| {
@@ -360,7 +368,7 @@ pub(crate) fn pointer(
                     ..
                 } => {
                     if pressed {
-                        if visible.contains(pos) {
+                        if lands(pos) {
                             let (x, y) = to_image(pos);
                             events.push(Pointer::Down { x, y });
                             captured = true;
@@ -372,7 +380,7 @@ pub(crate) fn pointer(
                     }
                 }
                 egui::Event::PointerMoved(pos)
-                    if input.pointer.primary_down() && (captured || visible.contains(pos)) =>
+                    if input.pointer.primary_down() && (captured || lands(pos)) =>
                 {
                     let (x, y) = to_image(pos);
                     events.push(Pointer::Move { x, y });
@@ -383,7 +391,7 @@ pub(crate) fn pointer(
         let scrolled = input.smooth_scroll_delta;
         if scrolled != egui::Vec2::ZERO
             && let Some(pos) = input.pointer.latest_pos()
-            && visible.contains(pos)
+            && lands(pos)
         {
             let (x, y) = to_image(pos);
             events.push(Pointer::Wheel {
@@ -490,6 +498,7 @@ impl GlDeps<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::Mask;
 
     /// A whole texture is drawn flipped in y and not cropped at all: `v` runs 1 → 0.
     ///
@@ -535,13 +544,24 @@ mod tests {
 
     /// Feed `events` to [`pointer`] a frame at a time and collect what each frame reported.
     fn seen(rect: egui::Rect, clip: egui::Rect, events: &[egui::Event]) -> Vec<Vec<Pointer>> {
+        seen_through(Mask::Rect, rect, clip, events)
+    }
+
+    /// [`seen`], of an image shown through `mask`.
+    fn seen_through(
+        mask: Mask,
+        rect: egui::Rect,
+        clip: egui::Rect,
+        events: &[egui::Event],
+    ) -> Vec<Vec<Pointer>> {
         let id = egui::Id::new("offscreen-under-test");
         let out = std::cell::RefCell::new(Vec::new());
         {
             let mut harness = egui_kittest::Harness::new_ui(|ui| {
                 let mut ui = ui.new_child(egui::UiBuilder::new().max_rect(clip));
                 ui.set_clip_rect(clip);
-                out.borrow_mut().push(pointer(&ui, id, rect, SIZE));
+                out.borrow_mut()
+                    .push(pointer(&ui, id, rect, SIZE, (mask, rect)));
             });
             for event in events {
                 harness.input_mut().events.push(event.clone());
@@ -647,13 +667,70 @@ mod tests {
         );
     }
 
+    /// A round face is touched where it shows: a corner
+    /// of its box takes no press and no wheel.
+    ///
+    /// A drag begun on the face still runs off it
+    /// and lets go, as off any image's edge.
+    #[test]
+    fn a_masked_image_takes_the_pointer_only_where_it_shows() {
+        // The circle inscribed in `RECT` is 50 points round its centre at (110, 70).
+        let corner = egui::pos2(20.0, 30.0);
+        let pressed = seen_through(Mask::Circle, RECT, RECT, &[press(corner.x, corner.y, true)]);
+        assert!(
+            pressed.iter().all(Vec::is_empty),
+            "a press in the corner the mask covers: {pressed:?}"
+        );
+        assert!(
+            !seen(RECT, RECT, &[press(corner.x, corner.y, true)])
+                .iter()
+                .all(Vec::is_empty),
+            "the same press lands on an image shown whole"
+        );
+
+        let dragged: Vec<Pointer> = seen_through(
+            Mask::Circle,
+            RECT,
+            RECT,
+            &[
+                press(110.0, 70.0, true),
+                egui::Event::PointerMoved(corner),
+                press(corner.x, corner.y, false),
+            ],
+        )
+        .into_iter()
+        .flatten()
+        .collect();
+        assert!(
+            matches!(
+                dragged[..],
+                [
+                    Pointer::Down { .. },
+                    Pointer::Move { .. },
+                    Pointer::Up { .. }
+                ]
+            ),
+            "a drag off the face keeps reporting and releases: {dragged:?}"
+        );
+
+        let scrolled = wheeled(Mask::Circle, RECT, corner);
+        assert!(
+            scrolled.iter().all(|(events, _)| events.is_empty()),
+            "a wheel over the covered corner is not the image's: {scrolled:?}"
+        );
+        assert!(
+            scrolled.iter().any(|(_, left)| left.y != 0.0),
+            "and is left for the canvas behind: {scrolled:?}"
+        );
+    }
+
     /// Report `pointer`'s events and what it left of the scroll delta, one frame at a time.
-    fn wheeled(rect: egui::Rect, at: egui::Pos2) -> Vec<(Vec<Pointer>, egui::Vec2)> {
+    fn wheeled(mask: Mask, rect: egui::Rect, at: egui::Pos2) -> Vec<(Vec<Pointer>, egui::Vec2)> {
         let id = egui::Id::new("offscreen-under-test");
         let out = std::cell::RefCell::new(Vec::new());
         {
             let mut harness = egui_kittest::Harness::new_ui(|ui| {
-                let events = pointer(ui, id, rect, SIZE);
+                let events = pointer(ui, id, rect, SIZE, (mask, rect));
                 let left = ui.input(|input| input.smooth_scroll_delta);
                 out.borrow_mut().push((events, left));
             });
@@ -676,7 +753,7 @@ mod tests {
     /// The double-scroll fix: the canvas must not also pan when content under the pointer scrolls.
     #[test]
     fn a_wheel_the_image_takes_is_left_for_no_one_else() {
-        let taken = wheeled(RECT, egui::pos2(110.0, 70.0));
+        let taken = wheeled(Mask::Rect, RECT, egui::pos2(110.0, 70.0));
         assert!(
             taken.iter().any(|(events, _)| !events.is_empty()),
             "the wheel reached the image"
@@ -686,7 +763,7 @@ mod tests {
             "and nothing of it was left for the canvas behind"
         );
 
-        let elsewhere = wheeled(RECT, egui::pos2(400.0, 70.0));
+        let elsewhere = wheeled(Mask::Rect, RECT, egui::pos2(400.0, 70.0));
         assert!(
             elsewhere.iter().all(|(events, _)| events.is_empty()),
             "a wheel away from the image is not the image's to take"

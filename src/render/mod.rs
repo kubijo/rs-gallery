@@ -108,6 +108,8 @@ pub(crate) struct Shot {
     pub(crate) frames: Option<u32>,
     /// Crop the PNG to what the canvas drew.
     pub(crate) trim: bool,
+    /// What prose's type is multiplied by. [`DEFAULT_PROSE_SCALE`] is one for one.
+    pub(crate) prose_scale: f32,
     /// Stop as soon as the scene stops asking
     /// to be redrawn, rather than always drawing `frames`.
     pub(crate) settle: bool,
@@ -310,6 +312,23 @@ pub(crate) fn check_scale(scale: f32) -> Result<(), String> {
     }
     Err(format!(
         "`scale = {scale}` is not a magnification: it takes a number above 0, up to {MAX_SCALE}"
+    ))
+}
+
+/// Prose's type, one for one.
+pub(crate) const DEFAULT_PROSE_SCALE: f32 = 1.0;
+
+/// # Errors
+/// For a multiplier outside [`crate::prose::SCALES`].
+pub(crate) fn check_prose_scale(scale: f32) -> Result<(), String> {
+    let range = crate::prose::SCALES;
+    if range.contains(&scale) {
+        return Ok(());
+    }
+    Err(format!(
+        "`prose_scale = {scale}` is not a size prose reads at: it takes a number from {} to {}",
+        range.start(),
+        range.end(),
     ))
 }
 

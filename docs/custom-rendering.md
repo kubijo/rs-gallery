@@ -36,6 +36,12 @@ register it once, and hand it to `ctx.texture_stage(ui, stage, StageTexture::new
 no copy. `.showing(..)` draws part of a loosely-allocated texture, which is how a content-sized stage settles its height
 in the frame it measured it; `.interactive()` asks for the pointer.
 
+A stage with a [mask](scenes.md#stages), such as `Stage::Fit.mask(Mask::Circle).padding(0)` for a round display, shows
+the texture in that shape. The pointer events it hands back leave out a press, a scroll or an uncaptured move that lands
+outside the shape; a drag begun inside still reports past it and releases. The shape is the one painted, inscribed in
+the stage's content, which under `Stage::Fit` is the image. The hint gallery draws where it has no image to show is
+never masked.
+
 ## Cached output and hot reload
 
 `ctx.scene_revision()` changes after a successful hot reload. A scene can store it beside host-owned cached GPU output

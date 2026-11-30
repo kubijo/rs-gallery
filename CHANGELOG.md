@@ -27,6 +27,13 @@ Upgrading from 0.16: [docs/MIGRATING.md](docs/MIGRATING.md#from-016).
 - **Catalog defaults**: `gallery.toml`'s `[render]` for every shot ([rendering](docs/rendering.md)).
 - **Knob ranges follow the accessor**, and a recipe or `set_knob` value waits for a knob that can take it; a key stays
   on one knob ([rendering](docs/rendering.md#knobs-and-globals)).
+- **Stages lay out and mask themselves**: `spec.outer_size(content)` is the checkerboard box a stage will take, so a
+  layout of several never reads `PADDING`; `ctx.flow` is a row of blocks that wraps; and `.mask(Mask::Circle)` shows a
+  stage as a round display would, covering the rest by `.mask_opacity(..)` ([stages](docs/scenes.md#stages)).
+- **Prose between stages**: `ctx.prose(ui, "…")` draws Markdown as a block of the scene's document, with tables, lists,
+  highlighted code and LaTeX formulas, wrapped at a width that reads ([prose](docs/scenes.md#prose)). Its type is scaled
+  by `[render] prose_scale`, and by each reader from the title bar, which the window remembers for the catalog, named by
+  its package or by `id` in `gallery.toml` ([title bar](docs/window.md#the-title-bar)).
 - **Errors read as miette reports**, the source a failure points at highlighted.
 - **A panicking scene fails only itself**, in the window, a capture or a test.
 - **Fixed**: slider steps of `1e-5` or less snapped to whole numbers; recipes refused a reversed range; a knob sharing

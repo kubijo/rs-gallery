@@ -93,6 +93,8 @@ pub(super) struct Recipe {
     /// Crop each PNG to what its canvas drew.
     /// On by default, and a shot can override it.
     trim: Option<bool>,
+    /// What prose's type is multiplied by, unless a shot states its own.
+    prose_scale: Option<f32>,
     /// Shoot each scene as soon as it stops asking to be redrawn.
     /// Off by default, and a shot can override it.
     settle: Option<bool>,
@@ -119,6 +121,7 @@ pub(super) struct RecipeShot {
     scale: Option<f32>,
     frames: Option<u32>,
     trim: Option<bool>,
+    prose_scale: Option<f32>,
     settle: Option<bool>,
     #[serde(default)]
     pub(super) knobs: BTreeMap<String, toml::Value>,
@@ -219,6 +222,12 @@ pub(crate) fn read_recipe(
                 .or(render.scale)
                 .unwrap_or(DEFAULT_SCALE);
             check_scale(scale).map_err(|e| format!("shot `{}`: {e}", shot.name))?;
+            let prose_scale = shot
+                .prose_scale
+                .or(recipe.prose_scale)
+                .or(render.prose_scale)
+                .unwrap_or(DEFAULT_PROSE_SCALE);
+            check_prose_scale(prose_scale).map_err(|e| format!("shot `{}`: {e}", shot.name))?;
             if shot.video.is_some() && shot.record.is_none() {
                 return Err(format!(
                     "shot `{}` sets `video`, which keeps a recording, but has no `record`",
@@ -279,6 +288,7 @@ pub(crate) fn read_recipe(
                     .collect::<Result<_, String>>()?,
                 frames,
                 trim: shot.trim.or(recipe.trim).or(render.trim).unwrap_or(true),
+                prose_scale,
                 settle: shot.settle.or(recipe.settle).unwrap_or(false),
                 list: false,
                 template: false,

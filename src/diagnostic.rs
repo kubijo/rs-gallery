@@ -19,10 +19,10 @@ use miette::{
 };
 use textwrap::{WordSeparator, WordSplitter};
 
-pub(crate) use self::code::Highlighted;
-use self::code::{Code, Frame};
+use self::code::Frame;
 #[cfg(test)]
-pub(crate) use self::code::{Kind, Token};
+pub(crate) use self::code::Token;
+pub(crate) use self::code::{Code, Highlighted, Kind};
 use crate::style::{Stream, paint};
 
 /// What went wrong, why, which names were in play, and what to do about it.

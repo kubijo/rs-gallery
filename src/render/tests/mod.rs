@@ -85,6 +85,7 @@ fn staged_harness(
         globals: Overrides::default(),
         frames: None,
         trim: true,
+        prose_scale: 1.0,
         settle: false,
         scale: DEFAULT_SCALE,
         list: false,

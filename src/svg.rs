@@ -312,6 +312,9 @@ pub struct Icons {
     pub failed: Icon,
     pub skipped: Icon,
     pub running: Icon,
+    pub type_size: Icon,
+    pub type_smaller: Icon,
+    pub type_larger: Icon,
 }
 
 impl Icons {
@@ -334,6 +337,9 @@ impl Icons {
             failed: Icon::from_svg(include_bytes!("../assets/icons/failed.svg")),
             skipped: Icon::from_svg(include_bytes!("../assets/icons/skipped.svg")),
             running: Icon::from_svg(include_bytes!("../assets/icons/running.svg")),
+            type_size: Icon::from_svg(include_bytes!("../assets/icons/type-size.svg")),
+            type_smaller: Icon::from_svg(include_bytes!("../assets/icons/type-smaller.svg")),
+            type_larger: Icon::from_svg(include_bytes!("../assets/icons/type-larger.svg")),
         }
     }
 }

@@ -21,6 +21,8 @@ pub struct Config {
     pub path: Utf8PathBuf,
     /// What the window is called.
     pub title: String,
+    /// What names where the catalog's reader's choices are kept, when the package's name is not to.
+    pub id: Option<String>,
     /// Every `scene_globs` entry as an absolute pattern.
     pub globs: Vec<String>,
     /// Extra hot-reload paths.
@@ -43,6 +45,8 @@ pub struct Render {
     pub trim: Option<bool>,
     /// Frames a headless shot draws before it is taken; never a window's.
     pub frames: Option<u32>,
+    /// What prose's type is multiplied by; a window's too, until its reader picks their own.
+    pub prose_scale: Option<f32>,
 }
 
 /// `[plays]`: how plays report as they run,
@@ -445,6 +449,7 @@ struct Declared {
     hot_watch_paths: Vec<Utf8PathBuf>,
     #[serde(default = "default_title")]
     title: String,
+    id: Option<String>,
     #[serde(default)]
     snapshots: Snapshots,
     #[serde(default)]
@@ -504,8 +509,31 @@ impl Config {
             .record
             .resolve(dir)
             .map_err(|e| format!("`{path}`: {e}"))?;
+        if let Some(id) = &declared.id {
+            // One file's name on every system: no two that differ by case alone,
+            // and none Windows keeps for a device or would trim, which the launcher's
+            // own sanitizing would otherwise turn into another catalog's.
+            let plain = |letter: char| {
+                letter.is_ascii_lowercase() || letter.is_ascii_digit() || "-_.".contains(letter)
+            };
+            let anywhere = sanitize_filename::OptionsForCheck {
+                windows: true,
+                truncate: true,
+            };
+            if id.is_empty()
+                || id.starts_with('.')
+                || !id.chars().all(plain)
+                || !sanitize_filename::is_sanitized_with_options(id, anywhere)
+            {
+                return Err(format!(
+                    "`{path}`: `id = \"{id}\"` names a file: lower-case letters, digits, `-`, \
+                     `_` and `.`, no `.` first or last, and no name Windows keeps for a device"
+                ));
+            }
+        }
         Ok(Self {
             title: declared.title,
+            id: declared.id,
             globs,
             hot_watch_paths,
             snapshots: declared.snapshots,
@@ -1078,6 +1106,30 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_catalogs_id_is_one_a_file_can_be_named_by() {
+        let root = tree("id-named", &["gallery.toml"]);
+        let path = root.join("gallery.toml");
+        let read = |id: &str| {
+            let toml = indoc::formatdoc! {r#"
+                scene_globs = []
+                id = "{id}"
+            "#};
+            fs::write(&path, toml).expect("write the config");
+            Config::read(&path).map(|config| config.id)
+        };
+        assert_eq!(
+            read("deck.widgets-2"),
+            Ok(Some("deck.widgets-2".to_owned()))
+        );
+        for refused in [
+            "", "../deck", "my deck", ".hidden", "a/b", "Deck", "con", "nul.x", "deck.",
+        ] {
+            let why = read(refused).expect_err("no file's name");
+            assert!(why.contains("names a file"), "`{refused}`: {why}");
+        }
+    }
+
     /// A bare `cargo build` has no environment from the launcher, and has to find the same scenes
     /// anyway — the config is the one place the globs are written down.
     #[test]
@@ -1516,6 +1568,7 @@ mod tests {
                 scale = 2
                 trim = false
                 frames = 3
+                prose_scale = 1.25
 
                 [plays]
                 steps = true
@@ -1530,6 +1583,7 @@ mod tests {
                 scale: Some(2.0),
                 trim: Some(false),
                 frames: Some(3),
+                prose_scale: Some(1.25),
             }
         );
         assert_eq!(

@@ -6,7 +6,7 @@
 
 use gallery::prelude::*;
 
-scene_meta! { title: "Motion / Orbit" }
+scene_meta! { title: "Animation" }
 
 #[scene(default)]
 fn orbit(ctx: &mut SceneCtx, ui: &mut Ui) {

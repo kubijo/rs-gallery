@@ -16,7 +16,7 @@ use gallery::prelude::*;
 
 use super::globals::Globals;
 
-scene_meta! { title: "Example / Greeting" }
+scene_meta! { title: "Greeting" }
 
 /// The simplest scene: one component, fitted.
 #[scene("plain")]
@@ -53,17 +53,26 @@ fn with_controls(ctx: &mut SceneCtx, ui: &mut Ui) {
 /// — what the plain canvas is for.
 #[scene("document")]
 fn document(ctx: &mut SceneCtx, ui: &mut Ui, globals: &Globals) {
-    ui.heading("Sized to its content");
-    ui.label("A fitted stage wraps whatever you draw, and the badge reports the result.");
+    ctx.prose(
+        ui,
+        "
+        ## Sized to its content
+
+        A fitted stage wraps whatever you draw, and the badge reports the result.
+        ",
+    );
     stage!(ctx, ui, globals.stage(Stage::Fit), |ui| {
         ui.label("A short label takes only the room it needs.");
     });
 
-    ui.add_space(12.0);
-    ui.heading("A fixed viewport");
-    ui.label(
-        "A size pins it, for a component that behaves differently depending on how much room \
-         it has — a scroll area, a wrapping layout, anything with a breakpoint.",
+    ctx.prose(
+        ui,
+        "
+        ## A fixed viewport
+
+        A size pins it, for a component that behaves differently depending on how much room
+        it has: a scroll area, a wrapping layout, anything with a breakpoint.
+        ",
     );
     stage!(ctx, ui, globals.stage((300, 120)), |ui| {
         ui.horizontal_wrapped(|ui| {
@@ -73,12 +82,15 @@ fn document(ctx: &mut SceneCtx, ui: &mut Ui, globals: &Globals) {
         });
     });
 
-    ui.add_space(12.0);
-    ui.heading("More than fits");
-    ui.label(
-        "`scrollable()` hands the scroll area to the stage, which is what keeps the bar and the \
-         clipped edge on the checkerboard with the padding inside them. It is a modifier, not a \
-         size, so it goes on a pinned stage as readily as on `fill`.",
+    ctx.prose(
+        ui,
+        "
+        ## More than fits
+
+        `scrollable()` hands the scroll area to the stage, which is what keeps the bar and the
+        clipped edge on the checkerboard with the padding inside them. It is a modifier, not a
+        size, so it goes on a pinned stage as readily as on `fill`.
+        ",
     );
     ctx.stage(
         ui,
@@ -90,9 +102,14 @@ fn document(ctx: &mut SceneCtx, ui: &mut Ui, globals: &Globals) {
         },
     );
 
-    ui.add_space(12.0);
-    ui.heading("Whatever is left");
-    ui.label("`fill` takes the rest of the canvas — here, what the sections above have not used.");
+    ctx.prose(
+        ui,
+        "
+        ## Whatever is left
+
+        `fill` takes the rest of the canvas: here, what the sections above have not used.
+        ",
+    );
     stage!(ctx, ui, globals.stage(Stage::Fill), |ui| {
         ui.centered_and_justified(|ui| ui.label("Filling the rest"));
     });

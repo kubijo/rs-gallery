@@ -119,6 +119,10 @@ pub fn launch(
         scene: scene.map(crate::tree::scene_key),
         hot: cli.hot.then_some(hot),
         watcher: watcher.clone(),
+        prose_scale: defaults.render.prose_scale,
+        reader: Some(config.id.clone().unwrap_or_else(|| package.to_owned())),
+        // A run of counted frames is measured, not read: it takes the catalog's own scale.
+        remembers: cli.frames.is_none(),
     };
     let title = window_title(settings.title.as_deref().unwrap_or(&config.title));
     let result = run_with(&title, source, settings, setup, options);
@@ -240,6 +244,7 @@ fn shots(cli: &Cli, config: &Utf8Path, defaults: &render::Defaults) -> Option<re
             globals: cli.global.iter().cloned().collect(),
             frames: cli.frames.or(render.frames),
             trim: !cli.no_trim && render.trim.unwrap_or(true),
+            prose_scale: render.prose_scale.unwrap_or(render::DEFAULT_PROSE_SCALE),
             // A recipe option: one shot on the command line is drawn as asked.
             settle: false,
             list: cli.list_knobs,
@@ -1240,6 +1245,7 @@ Language = "English"
                 size: Some(egui::vec2(320.0, 200.0)),
                 scale: Some(2.0),
                 trim: Some(false),
+                prose_scale: Some(1.25),
                 frames: Some(4),
             },
             ..render::Defaults::default()
@@ -1256,6 +1262,11 @@ Language = "English"
             (caught.size, caught.scale, caught.trim, caught.frames),
             (egui::vec2(320.0, 200.0), 2.0, false, Some(4)),
             "the catalog's"
+        );
+        assert!(
+            (caught.prose_scale - 1.25).abs() < f32::EPSILON,
+            "the catalog's prose scale, which no flag sets: {}",
+            caught.prose_scale
         );
         let flagged = shot(&["--size", "100x100", "--scale", "1", "--frames", "6"]);
         assert_eq!(

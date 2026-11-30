@@ -57,7 +57,15 @@ pub struct SceneCtx<'a> {
     revision: SceneRevision,
     cursor: usize,
     stages: usize,
-    /// Counts this frame's `offscreen` calls, so each keeps its own render target.
+    /// Counts this frame's blocks of prose,
+    /// so each table and code block in one keeps its own id.
+    proses: usize,
+    /// The content's rect in the stage last drawn:
+    /// what its mask is inscribed in, for the pointer
+    /// on an image to be told by the circle that was painted.
+    staged_content: egui::Rect,
+    /// Counts this frame's `offscreen` calls,
+    /// so each keeps its own render target.
     offscreens: usize,
     gl: Option<GlDeps<'a>>,
     wgpu: Option<WgpuDeps<'a>>,
@@ -199,14 +207,52 @@ impl Stage {
     pub fn on_dark(self) -> StageSpec {
         self.checkerboard(Checkerboard::Dark)
     }
+
+    /// Show this stage's content in a shape — see [`StageSpec::mask`].
+    #[must_use]
+    pub fn mask(self, mask: Mask) -> StageSpec {
+        StageSpec::from(self).mask(mask)
+    }
+
+    /// The checkerboard's box around content
+    /// of this size — see [`StageSpec::outer_size`].
+    #[must_use]
+    pub fn outer_size(self, content: egui::Vec2) -> egui::Vec2 {
+        StageSpec::from(self).outer_size(content)
+    }
 }
 
-/// The transparency backdrop behind one stage. Existing stages default to [`Self::Dark`].
+/// The transparency backdrop behind one stage.
+/// Existing stages default to [`Self::Dark`].
 #[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
 pub enum Checkerboard {
     Light,
     #[default]
     Dark,
+}
+
+/// The shape a stage shows its content in.
+#[non_exhaustive]
+#[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
+pub enum Mask {
+    /// The content's whole box.
+    #[default]
+    Rect,
+    /// The circle inscribed in the content's box,
+    /// at its centre: a round display, which cuts off
+    /// what a square render draws in its corners.
+    Circle,
+}
+
+impl Mask {
+    /// Whether the shape, inscribed in `rect`, leaves the point at `pos` to see.
+    /// [`Self::Rect`] covers nothing, in `rect` or out of it.
+    pub(crate) fn shows(self, rect: egui::Rect, pos: egui::Pos2) -> bool {
+        match self {
+            Self::Rect => true,
+            Self::Circle => (pos - rect.center()).length() <= rect.size().min_elem() / 2.0,
+        }
+    }
 }
 
 /// A [`Stage`] and how it behaves — what [`stage`](SceneCtx::stage)
@@ -218,6 +264,8 @@ pub struct StageSpec {
     scroll: bool,
     padding: i8,
     checkerboard: Checkerboard,
+    mask: Mask,
+    mask_opacity: f32,
 }
 
 impl From<Stage> for StageSpec {
@@ -227,6 +275,8 @@ impl From<Stage> for StageSpec {
             scroll: false,
             padding: PADDING,
             checkerboard: Checkerboard::default(),
+            mask: Mask::default(),
+            mask_opacity: 1.0,
         }
     }
 }
@@ -270,6 +320,58 @@ impl StageSpec {
     #[must_use]
     pub fn on_dark(self) -> Self {
         self.checkerboard(Checkerboard::Dark)
+    }
+
+    /// Show the content in `mask`'s shape, the rest
+    /// of the stage's box covered over.
+    ///
+    /// Covered rather than cut: egui draws a texture as one quad
+    /// and clips to rectangles only, so the canvas's colour
+    /// is painted over what lies outside the shape.
+    ///
+    /// Widgets drawn there still take the pointer; the pointer events
+    /// gallery reports for an image ([`ImageInput`]) leave out a press
+    /// or a scroll that lands there.
+    ///
+    /// The padding stays as it is and is covered too,
+    /// so a round face wants `.padding(0)` beside this.
+    #[must_use]
+    pub fn mask(mut self, mask: Mask) -> Self {
+        self.mask = mask;
+        self
+    }
+
+    /// How much the mask covers what is outside
+    /// its shape, from 0 to 1. Wholly, by default.
+    ///
+    /// Less than 1 leaves it showing through, for a catalog
+    /// that wants a widget drawing where its device would
+    /// cut it off to stay there to be noticed.
+    #[must_use]
+    pub fn mask_opacity(mut self, opacity: f32) -> Self {
+        // `clamp` hands a NaN back, which egui asserts against when it paints.
+        self.mask_opacity = if opacity.is_nan() {
+            1.0
+        } else {
+            opacity.clamp(0.0, 1.0)
+        };
+        self
+    }
+
+    /// The size of the checkerboard's box around content of this size:
+    /// the content and this stage's padding on every side.
+    ///
+    /// What a layout of several stages reserves for each,
+    /// such as [`SceneCtx::flow`]'s widths.
+    ///
+    /// The caption above the box is not part of it.
+    ///
+    /// A [`Stage::Fill`] stage, and a scrolling [`Stage::Fit`] one,
+    /// take the room they are given whatever their content,
+    /// so this says nothing of them.
+    #[must_use]
+    pub fn outer_size(&self, content: egui::Vec2) -> egui::Vec2 {
+        content + egui::Vec2::splat(2.0 * f32::from(self.padding))
     }
 }
 
@@ -368,6 +470,8 @@ impl<'a> SceneCtx<'a> {
             revision,
             cursor: 0,
             stages: 0,
+            proses: 0,
+            staged_content: egui::Rect::NOTHING,
             offscreens: 0,
             gl,
             wgpu,
@@ -387,6 +491,38 @@ impl<'a> SceneCtx<'a> {
     #[must_use]
     pub fn scene_revision(&self) -> SceneRevision {
         self.revision
+    }
+
+    /// Prose between a scene's stages, written as Markdown:
+    /// headings, paragraphs, lists, block quotes, tables, code,
+    /// and emphasis, `code` and links within them.
+    ///
+    /// A block of its own wherever it is called.
+    /// In a row that wraps it takes a whole row, so it never sits beside a stage;
+    /// inside one block of a [`flow`](Self::flow) it is as wide as that block.
+    ///
+    /// A paragraph wraps at a width that reads, not at the pane's;
+    /// a table or a code block may be wider.
+    ///
+    /// The indentation its lines share is taken off,
+    /// so the text can be indented with the code:
+    ///
+    /// ```ignore
+    /// ctx.prose(ui, "
+    ///     ## How much the mask covers
+    ///
+    ///     Wholly unless told: `mask_opacity(0.82)` leaves the corners showing through.
+    /// ");
+    /// ```
+    ///
+    /// It is drawn in the shell's own type,
+    /// whatever the staged component is styled as.
+    ///
+    /// Images and raw HTML have no look here and show as their text.
+    pub fn prose(&mut self, ui: &mut egui::Ui, text: &str) {
+        let id = ui.id().with(("gallery-prose", self.proses));
+        self.proses += 1;
+        crate::prose::show(ui, id, text);
     }
 
     /// Put a component on the checkerboard, captioned with its size and collapsible.
@@ -450,7 +586,12 @@ impl<'a> SceneCtx<'a> {
     /// so a cell can call a knob, [`texture_stage`](Self::texture_stage),
     /// or whatever the host added to `SceneCtx` itself.
     ///
-    /// `sizes` only measures the columns here — what a cell is staged at is the caller's to pass on.
+    /// `sizes` only measures the columns here — what
+    /// a cell is staged at is the caller's to pass on.
+    ///
+    /// The count of columns allows each cell the default [`PADDING`],
+    /// whatever its stage asks for: cells with less fit fewer across
+    /// than they could, and cells with more can overrun the pane.
     pub fn matrix_with(
         &mut self,
         ui: &mut egui::Ui,
@@ -461,9 +602,10 @@ impl<'a> SceneCtx<'a> {
             return;
         };
         let id = ui.id().with(("gallery-matrix", self.stages));
-        // What one cell costs the row: the stage's own width, the checkerboard padding
-        // either side of it, and the gap before the next column.
-        let cell = widest + 2.0 * f32::from(PADDING) + ui.spacing().item_spacing.x;
+        // What one cell costs the row: a stage's box at the widest of them,
+        // and the gap before the next column.
+        let boxed = Stage::Fit.outer_size(egui::vec2(widest, 0.0)).x;
+        let cell = boxed + ui.spacing().item_spacing.x;
         #[expect(
             clippy::cast_possible_truncation,
             clippy::cast_sign_loss,
@@ -481,6 +623,45 @@ impl<'a> SceneCtx<'a> {
         });
     }
 
+    /// A block for each of `items`, left to right and top-aligned,
+    /// as wide as `width` says of it, wrapped onto a new row where
+    /// the next would overrun `ui`. `add` fills a block with its item.
+    ///
+    /// Unlike [`matrix_with`](Self::matrix_with), no block takes the widest
+    /// one's column or the tallest one's row, so stages of unlike sizes pack.
+    ///
+    /// The widths are asked for up front because a row wraps on a width known
+    /// before it is laid out, which a stage has none of: [`StageSpec::outer_size`]
+    /// gives a stage's.
+    ///
+    /// A block is as tall as its content, so content that fills the height
+    /// it is offered, such as a `ScrollArea`, has none to fill.
+    ///
+    /// Each item is handed over whole, so it can
+    /// hold what `add` uses up, a closure run once say.
+    pub fn flow<T>(
+        &mut self,
+        ui: &mut egui::Ui,
+        items: impl IntoIterator<Item = T>,
+        width: impl Fn(&T) -> f32,
+        mut add: impl FnMut(&mut Self, &mut egui::Ui, T),
+    ) {
+        let rows = egui::Layout::left_to_right(egui::Align::Min).with_main_wrap(true);
+        let column = egui::Layout::top_down(egui::Align::Min);
+        ui.with_layout(rows, |ui| {
+            for item in items {
+                // egui asserts against a negative size;
+                // `max` also turns a NaN into none.
+                let width = width(&item).max(0.0);
+                ui.allocate_ui_with_layout(egui::vec2(width, 0.0), column, |cell| {
+                    // Narrower content would otherwise shrink the block to itself.
+                    cell.set_min_width(width);
+                    add(self, cell, item);
+                });
+            }
+        });
+    }
+
     fn staging(
         &mut self,
         ui: &mut egui::Ui,
@@ -494,6 +675,8 @@ impl<'a> SceneCtx<'a> {
             scroll,
             padding,
             checkerboard,
+            mask,
+            mask_opacity,
         } = spec;
         let mut open = ui.data(|d| d.get_temp::<bool>(id)).unwrap_or(true);
 
@@ -602,15 +785,19 @@ impl<'a> SceneCtx<'a> {
                 }
             });
 
+        // The component's own size, not the padded box around it.
+        let content = framed.inner;
+        self.staged_content = content;
         if open {
             let backdrop_rect = framed.response.rect;
             ui.painter().set(
                 backdrop,
                 egui::Shape::Vec(crate::checkerboard(backdrop_rect, checkerboard)),
             );
+            if mask == Mask::Circle {
+                Self::cover_outside_circle(ui, backdrop_rect, content, mask_opacity);
+            }
         }
-        // The component's own size, not the padded box around it.
-        let content = framed.inner;
         ui.painter().text(
             badge_at,
             egui::Align2::LEFT_CENTER,
@@ -618,6 +805,44 @@ impl<'a> SceneCtx<'a> {
             egui::FontId::proportional(10.0),
             ui.visuals().weak_text_color(),
         );
+    }
+
+    /// Paint over what of `stage` lies outside the circle inscribed
+    /// in `content`, with the colour behind the stage at `opacity`.
+    ///
+    /// One stroke as wide as the ring from the circle to the stage's farthest corner,
+    /// which egui antialiases at the circle's edge as a mesh of that ring would not be.
+    /// egui strokes a circle outwards from its radius (`Shape::Circle` in epaint 0.36's
+    /// tessellator takes its stroke `.outside()`), so the circle's own radius is the one given.
+    fn cover_outside_circle(ui: &egui::Ui, stage: egui::Rect, content: egui::Rect, opacity: f32) {
+        let center = content.center();
+        let radius = content.size().min_elem() / 2.0;
+        let corners = [
+            stage.left_top(),
+            stage.right_top(),
+            stage.left_bottom(),
+            stage.right_bottom(),
+        ];
+        let reach = corners
+            .into_iter()
+            .map(|corner| (corner - center).length())
+            .fold(radius, f32::max);
+        if reach <= radius {
+            return;
+        }
+        // A point past the corner, where the stroke's outer edge fades out.
+        let ring = reach - radius + 1.0;
+        let behind = match ui.stack().bg_color() {
+            egui::Color32::TRANSPARENT => ui.visuals().panel_fill,
+            filled => filled,
+        };
+        ui.painter()
+            .with_clip_rect(stage.intersect(ui.clip_rect()))
+            .circle_stroke(
+                center,
+                radius,
+                egui::Stroke::new(ring, behind.gamma_multiply(opacity)),
+            );
     }
 
     fn stage_id(ui: &egui::Ui, at: usize) -> egui::Id {
@@ -658,8 +883,10 @@ impl<'a> SceneCtx<'a> {
         draw: impl FnOnce(&Offscreen),
     ) -> Option<ImageInput> {
         let size = size.into();
-        let response = self.staged(ui, stage.into(), size, draw, egui::Sense::click_and_drag())?;
-        let pointers = crate::offscreen::pointer(ui, response.id, response.rect, size);
+        let spec = stage.into();
+        let response = self.staged(ui, spec, size, draw, egui::Sense::click_and_drag())?;
+        let shows = (spec.mask, self.staged_content);
+        let pointers = crate::offscreen::pointer(ui, response.id, response.rect, size, shows);
         Some(ImageInput { response, pointers })
     }
 
@@ -701,8 +928,11 @@ impl<'a> SceneCtx<'a> {
             adopted.texture(),
             egui::vec2(shown[0] as f32, shown[1] as f32),
         );
+        let spec = stage.into();
+        // The hint is not the content the mask was asked for, and would be lost under it.
+        let spec = if empty { spec.mask(Mask::Rect) } else { spec };
         let mut response = None;
-        self.stage(ui, stage, |ui| {
+        self.stage(ui, spec, |ui| {
             response = Some(if empty {
                 ui.colored_label(
                     egui::Color32::YELLOW,
@@ -723,7 +953,8 @@ impl<'a> SceneCtx<'a> {
         // No image was drawn, so nothing can be pointed at — mapping against the hint's own rect
         // would hand back coordinates in an image that does not exist.
         let pointers = if adopted.is_interactive() && !empty {
-            crate::offscreen::pointer(ui, response.id, response.rect, shown)
+            let shows = (spec.mask, self.staged_content);
+            crate::offscreen::pointer(ui, response.id, response.rect, shown, shows)
         } else {
             Vec::new()
         };
@@ -753,6 +984,12 @@ impl<'a> SceneCtx<'a> {
         let drawn = self
             .staging_open(ui)
             .then(|| self.gl.as_mut().map(|deps| deps.render(at, size, draw)));
+        // As for an empty texture: a mask would cover the hint.
+        let stage = if self.gl.is_none() {
+            stage.mask(Mask::Rect)
+        } else {
+            stage
+        };
 
         let mut shown = None;
         self.stage(ui, stage, |ui| {
@@ -846,6 +1083,12 @@ impl<'a> SceneCtx<'a> {
         let drawn = self
             .staging_open(ui)
             .then(|| self.wgpu.as_mut().map(|deps| deps.render(at, size, draw)));
+        // As for an empty texture: a mask would cover the hint.
+        let spec = if self.wgpu.is_none() {
+            spec.mask(Mask::Rect)
+        } else {
+            spec
+        };
 
         let mut shown = None;
         self.stage(ui, spec, |ui| {
@@ -943,7 +1186,8 @@ impl<'a> SceneCtx<'a> {
         let size = size.into();
         let response = self.shown(ui, size, draw, egui::Sense::click_and_drag());
         let pointers = if self.gl.is_some() {
-            crate::offscreen::pointer(ui, response.id, response.rect, size)
+            let shows = (Mask::Rect, response.rect);
+            crate::offscreen::pointer(ui, response.id, response.rect, size, shows)
         } else {
             Vec::new()
         };
@@ -2107,6 +2351,344 @@ mod tests {
         assert!(
             (padded - bare - 2.0 * f32::from(PADDING)).abs() < 0.5,
             "the margin is all that differs: padded {padded}, bare {bare}"
+        );
+    }
+
+    /// What a layout reserves for a stage is what the stage
+    /// then takes: its width outright, and of its height
+    /// all but the caption, which is the same either way.
+    #[test]
+    fn a_stage_takes_the_box_its_spec_says_it_will() {
+        const CONTENT: egui::Vec2 = egui::vec2(200.0, 40.0);
+        let fixed = Stage::Fixed(CONTENT);
+        let specs = [
+            StageSpec::from(Stage::Fit),
+            Stage::Fit.padding(4),
+            StageSpec::from(fixed),
+            fixed.padding(12),
+            fixed.scrollable(),
+            fixed.scrollable().padding(7),
+        ];
+        let took = std::cell::RefCell::new(Vec::new());
+        let mut harness = egui_kittest::Harness::new_ui(|ui| {
+            let mut knobs = Vec::new();
+            let mut ctx = SceneCtx::new(&mut knobs, None, None);
+            took.borrow_mut().clear();
+            for spec in specs.into_iter().flat_map(|spec| [spec, spec.padding(0)]) {
+                let scope = ui.scope(|ui| {
+                    ctx.stage(ui, spec, |ui| {
+                        ui.allocate_exact_size(CONTENT, egui::Sense::hover());
+                    });
+                });
+                took.borrow_mut().push(scope.response.rect.size());
+            }
+        });
+        harness.run_steps(2);
+
+        let took = took.borrow();
+        for (spec, sizes) in specs.iter().zip(took.chunks(2)) {
+            let (padded, bare) = (sizes[0], sizes[1]);
+            let said = spec.outer_size(CONTENT);
+            assert!(
+                (padded.x - said.x).abs() < 0.5,
+                "{spec:?} said {} wide and took {}",
+                said.x,
+                padded.x
+            );
+            assert!(
+                (padded.y - bare.y - (said.y - CONTENT.y)).abs() < 0.5,
+                "{spec:?} said {} tall around {}: padded took {}, bare {}",
+                said.y,
+                CONTENT.y,
+                padded.y,
+                bare.y
+            );
+        }
+    }
+
+    /// Each block starts where the one before it ended,
+    /// whatever their widths, and the one the row has
+    /// no room for starts the next row, under the tallest
+    /// before it.
+    ///
+    /// An item is handed to `add` whole: these
+    /// hold a `String`, which nothing copies.
+    #[test]
+    fn a_flow_packs_blocks_by_their_own_widths_and_wraps_the_one_that_overruns() {
+        const TALL: f32 = 90.0;
+        let placed = std::cell::RefCell::new(Vec::new());
+        let gap = std::cell::Cell::new(0.0);
+        let mut harness = egui_kittest::Harness::new_ui(|ui| {
+            let mut knobs = Vec::new();
+            let mut ctx = SceneCtx::new(&mut knobs, None, None);
+            placed.borrow_mut().clear();
+            gap.set(ui.spacing().item_spacing.x);
+            let blocks = [
+                ("narrow".to_owned(), 100.0, 20.0),
+                ("wide".to_owned(), 300.0, TALL),
+                ("full".to_owned(), ui.available_width(), 20.0),
+                // egui asserts against a negative size,
+                // which a careless width would be.
+                ("none".to_owned(), -5.0, 20.0),
+            ];
+            ctx.flow(
+                ui,
+                blocks,
+                |(_, width, _)| *width,
+                |_, ui, (name, _, height)| {
+                    placed.borrow_mut().push((name, ui.max_rect().min));
+                    ui.allocate_exact_size(egui::vec2(10.0, height), egui::Sense::hover());
+                },
+            );
+        });
+        harness.run_steps(2);
+
+        let placed = placed.borrow();
+        let names: Vec<&str> = placed.iter().map(|(name, _)| name.as_str()).collect();
+        assert_eq!(
+            names,
+            ["narrow", "wide", "full", "none"],
+            "in order, each once"
+        );
+        let (narrow, wide, full) = (placed[0].1, placed[1].1, placed[2].1);
+        assert_eq!(narrow.y, wide.y, "two that fit share a row: {placed:?}");
+        assert!(
+            (wide.x - (narrow.x + 100.0 + gap.get())).abs() < 0.5,
+            "the second starts a gap past the first's own 100 points, \
+             though its content is narrower than that: {placed:?}"
+        );
+        assert!(
+            (full.x - narrow.x).abs() < 0.5 && full.y >= narrow.y + TALL,
+            "one as wide as the pane starts a row under the tallest of the last: {placed:?}"
+        );
+    }
+
+    #[test]
+    fn a_mask_leaves_the_padding_as_it_was_set() {
+        assert_eq!(Stage::Fit.mask(Mask::Circle).padding, PADDING);
+        assert_eq!(Stage::Fit.padding(8).mask(Mask::Circle).padding, 8);
+        assert_eq!(Stage::Fit.mask(Mask::Circle).padding(8).padding, 8);
+        assert_eq!(
+            StageSpec::from(Stage::Fit).mask_opacity,
+            1.0,
+            "a mask covers wholly unless told otherwise"
+        );
+        let opacity = |asked: f32| {
+            Stage::Fit
+                .mask(Mask::Circle)
+                .mask_opacity(asked)
+                .mask_opacity
+        };
+        assert_eq!((opacity(7.0), opacity(-1.0)), (1.0, 0.0));
+        assert_eq!(
+            opacity(f32::NAN),
+            1.0,
+            "what is no number covers wholly, rather than reach egui's painter"
+        );
+    }
+
+    const FACE: egui::Color32 = egui::Color32::from_rgb(255, 0, 0);
+    const FACE_SIDE: f32 = 100.0;
+    /// What the stage under test sits on,
+    /// as a scene's canvas is filled behind its stages.
+    const CANVAS: egui::Color32 = egui::Color32::from_rgb(0, 0, 255);
+
+    /// `add` on a frame filled with [`CANVAS`], rendered.
+    fn on_canvas(add: impl Fn(&mut SceneCtx<'_>, &mut egui::Ui)) -> image::RgbaImage {
+        let mut harness = egui_kittest::Harness::new_ui(|ui| {
+            let mut knobs = Vec::new();
+            let mut ctx = SceneCtx::new(&mut knobs, None, None);
+            egui::Frame::new()
+                .fill(CANVAS)
+                .show(ui, |ui| add(&mut ctx, ui));
+        });
+        harness.run_steps(2);
+        harness.render().expect("the stage renders")
+    }
+
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "a point inside the harness's canvas"
+    )]
+    fn pixel(image: &image::RgbaImage, at: egui::Pos2) -> [u8; 4] {
+        image.get_pixel(at.x as u32, at.y as u32).0
+    }
+
+    /// A square of [`FACE`] staged at `spec`
+    /// as egui content, or as a texture of the scene's.
+    ///
+    /// Its pixels at its top-left corner, 5 points outside
+    /// its inscribed circle and 5 inside it along the diagonal,
+    /// and at its centre.
+    fn face_pixels(spec: StageSpec, as_texture: bool) -> [[u8; 4]; 4] {
+        let drawn = std::cell::Cell::new(egui::Rect::NOTHING);
+        let image = on_canvas(|ctx, ui| {
+            if as_texture {
+                let id = egui::Id::new("face-texture");
+                // Loaded outside `data_mut`: both take the context's lock.
+                let kept = ui.data(|data| data.get_temp::<egui::TextureHandle>(id));
+                let texture = kept.unwrap_or_else(|| {
+                    let image = egui::ColorImage::filled([4, 4], FACE);
+                    let options = egui::TextureOptions::NEAREST;
+                    let loaded = ui.ctx().load_texture("face", image, options);
+                    ui.data_mut(|data| data.insert_temp(id, loaded.clone()));
+                    loaded
+                });
+                let shown = ctx
+                    .texture_stage(ui, spec, StageTexture::new(texture.id(), [100_u32, 100]))
+                    .expect("an open stage");
+                drawn.set(shown.response.rect);
+            } else {
+                ctx.stage(ui, spec, |ui| {
+                    let side = egui::Vec2::splat(FACE_SIDE);
+                    let (rect, _) = ui.allocate_exact_size(side, egui::Sense::hover());
+                    ui.painter().rect_filled(rect, 0.0, FACE);
+                    drawn.set(rect);
+                });
+            }
+        });
+        let rect = drawn.get();
+        let along = |from_centre: f32| {
+            rect.center() + egui::Vec2::splat(std::f32::consts::FRAC_1_SQRT_2) * from_centre
+        };
+        let radius = FACE_SIDE / 2.0;
+        [
+            pixel(&image, rect.min + egui::vec2(3.0, 3.0)),
+            pixel(&image, along(radius + 5.0)),
+            pixel(&image, along(radius - 5.0)),
+            pixel(&image, rect.center()),
+        ]
+    }
+
+    /// Everything of a round face's box outside its circle shows
+    /// the canvas, from the circle's edge to the corner,
+    /// and everything inside it the face: whether egui drew
+    /// the content or a texture did.
+    #[test]
+    fn a_circle_mask_covers_what_a_stage_shows_outside_its_circle() {
+        let (face, canvas) = (FACE.to_array(), CANVAS.to_array());
+        for as_texture in [false, true] {
+            let fixed = Stage::Fixed(egui::Vec2::splat(FACE_SIDE));
+            let spec = if as_texture { Stage::Fit } else { fixed };
+
+            let unmasked = face_pixels(spec.padding(0), as_texture);
+            assert_eq!(unmasked, [face; 4], "unmasked: {as_texture}");
+
+            let masked = spec.mask(Mask::Circle).padding(0);
+            let [corner, outside, inside, middle] = face_pixels(masked, as_texture);
+            assert_eq!(
+                (corner, outside),
+                (canvas, canvas),
+                "covered from the circle out: {as_texture}"
+            );
+            assert_eq!(
+                (inside, middle),
+                (face, face),
+                "shown up to the circle: {as_texture}"
+            );
+
+            // Half of the canvas's blue over the face's red.
+            let [corner, outside, ..] = face_pixels(masked.mask_opacity(0.5), as_texture);
+            for half in [corner, outside] {
+                let off = |channel: usize, from: u8| half[channel].abs_diff(from) > 4;
+                assert!(
+                    !off(0, 128) && !off(1, 0) && !off(2, 128),
+                    "half covered: {half:?} ({as_texture})"
+                );
+            }
+        }
+    }
+
+    /// Padding around a masked stage is covered with its corners,
+    /// so the checkerboard shows inside the circle alone.
+    #[test]
+    fn a_circle_mask_covers_the_padding_around_it_too() {
+        let spec = Stage::Fixed(egui::Vec2::splat(FACE_SIDE)).mask(Mask::Circle);
+        let drawn = std::cell::Cell::new(egui::Rect::NOTHING);
+        let image = on_canvas(|ctx, ui| ctx.stage(ui, spec, |ui| drawn.set(ui.max_rect())));
+        let content = drawn.get();
+        let half = f32::from(PADDING) / 2.0;
+        // Where the circle touches the content's edge the padding is nearest to it.
+        let beside_the_circle = egui::pos2(content.center().x, content.top() - half);
+        for in_the_padding in [content.min - egui::Vec2::splat(half), beside_the_circle] {
+            assert_eq!(
+                pixel(&image, in_the_padding),
+                CANVAS.to_array(),
+                "the padding at {in_the_padding:?} is the canvas's colour, not the checkerboard's"
+            );
+        }
+        assert_ne!(
+            pixel(&image, content.center()),
+            CANVAS.to_array(),
+            "the checkerboard shows in the circle"
+        );
+    }
+
+    /// A hint gallery draws where an image should be is no content to mask:
+    /// under a circle it would shrink to one as wide as its line is tall.
+    #[test]
+    fn a_masked_stage_with_nothing_to_show_keeps_its_hint_whole() {
+        let drawn = std::cell::Cell::new(egui::Rect::NOTHING);
+        let image = on_canvas(|ctx, ui| {
+            let nothing =
+                StageTexture::new(egui::TextureId::User(0), [300_u32, 300]).showing([300_u32, 0]);
+            let shown = ctx
+                .texture_stage(ui, Stage::Fit.mask(Mask::Circle), nothing)
+                .expect("an open stage");
+            drawn.set(shown.response.rect);
+        });
+        let hint = drawn.get();
+        let in_the_padding = hint.left_center() - egui::vec2(f32::from(PADDING) / 2.0, 0.0);
+        assert_ne!(
+            pixel(&image, in_the_padding),
+            CANVAS.to_array(),
+            "the checkerboard is left around the hint"
+        );
+    }
+
+    /// The pointer on a masked image is told by the circle that was painted,
+    /// which is the stage's content's and not the image's where the two differ.
+    #[test]
+    fn a_masked_image_takes_the_pointer_in_the_circle_its_stage_paints() {
+        // A 100-point image in the top-left of a 200-point masked box:
+        // the painted circle is the box's, 100 points round its centre.
+        let pressed_at = |offset: egui::Vec2| {
+            let image = std::cell::Cell::new(egui::Rect::NOTHING);
+            let seen = std::cell::RefCell::new(Vec::new());
+            let mut harness = egui_kittest::Harness::new_ui(|ui| {
+                let mut knobs = Vec::new();
+                let mut ctx = SceneCtx::new(&mut knobs, None, None);
+                let texture =
+                    StageTexture::new(egui::TextureId::User(0), [100_u32, 100]).interactive();
+                let stage = Stage::Fixed(egui::Vec2::splat(200.0)).mask(Mask::Circle);
+                let shown = ctx
+                    .texture_stage(ui, stage, texture)
+                    .expect("an open stage");
+                image.set(shown.response.rect);
+                seen.borrow_mut().extend(shown.pointers);
+            });
+            harness.step();
+            harness.input_mut().events.push(egui::Event::PointerButton {
+                pos: image.get().min + offset,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            });
+            harness.step();
+            drop(harness);
+            seen.into_inner()
+        };
+
+        let near_the_box_centre = pressed_at(egui::vec2(90.0, 90.0));
+        assert!(
+            matches!(near_the_box_centre[..], [crate::Pointer::Down { .. }]),
+            "outside the image's own circle, inside the one painted: {near_the_box_centre:?}"
+        );
+        let at_the_box_corner = pressed_at(egui::vec2(5.0, 5.0));
+        assert!(
+            at_the_box_corner.is_empty(),
+            "under the mask: {at_the_box_corner:?}"
         );
     }
 

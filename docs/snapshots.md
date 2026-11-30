@@ -18,7 +18,8 @@ References sit beside the play's file, by module, play and the check's name, one
 draw a pixel alike: `__snapshots__/form/saves_after_a_moment/saved.wgpu.png`. The check's name is lower-cased and
 dashed, `"Menu open"` as `menu-open`; the module and the play are as written. Of two scene files with one name the
 second in the build is numbered, as `form_1`, so adding or renaming one can move the other's references. The tests run
-every play at 1280×720 and scale 1 with the scene's own knobs, so a reference means one thing.
+every play at 1280×720 and scale 1 with the scene's own knobs and the catalog's own `prose_scale`, so a reference means
+one thing.
 
 A canvas that already matches passes without drawing a frame. Otherwise frames are drawn until the scene stops asking
 for them, as a shot's `settle` does, and that frame is judged. A canvas not settled when the wait budget runs out is
