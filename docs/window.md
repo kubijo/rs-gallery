@@ -30,6 +30,17 @@ Generated instances demonstrate the setting with `assets/window-icon.png`; repla
 Right-click the main title bar for the native window menu on Wayland and Windows. This is unavailable on X11 and in the
 performance window; the desktop's window-menu shortcut remains available.
 
+Beside the catalog's globals, the title bar sizes [prose](scenes.md#prose): smaller and larger step its type to the next
+tenth, between 80% and 150% of prose's own size. It starts at what the catalog sets with `[render] prose_scale`. A size
+the reader chose is shown in the link colour, and a click on it goes back to the catalog's, as does a step that lands on
+the catalog's own. Only prose is scaled; the shell and the staged components keep their size.
+
+The choice is the one thing the window remembers between runs, and only once one is made: a file for each catalog in the
+system's place for an application's data, `~/.local/share/gallery-readers/<id>.ron` on Linux. The `id` is the one
+`gallery.toml` sets, which a catalog made from the template has from its project's name; without one it is the package's
+name, and for a host that calls `gallery::run` itself, its title. A play runs at the catalog's own scale whatever the
+reader chose, as its test does, and so does a window run for `--frames`, which reads and keeps no choice.
+
 ## Hot reload
 
 A `--hot` run says where it has got to in the window: a chip in the scenes panel's corner follows the cycle — watching,

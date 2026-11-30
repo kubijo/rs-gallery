@@ -37,6 +37,7 @@ fn shot(scene: &str, out: &Utf8Path, play: &str, trace: Trace) -> Shot {
         globals: Overrides::default(),
         frames: None,
         trim: true,
+        prose_scale: 1.0,
         settle: false,
         list: false,
         template: false,

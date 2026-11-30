@@ -3,7 +3,8 @@
 //! Handed to what renders, so a test can render as any catalog would.
 
 use super::{
-    Corner, Glide, LogMode, VideoFormat, VideoFormats, check_frames, check_scale, parse_size,
+    Corner, Glide, LogMode, VideoFormat, VideoFormats, check_frames, check_prose_scale,
+    check_scale, parse_size,
 };
 
 /// Every default a catalog's `gallery.toml` sets.
@@ -22,6 +23,7 @@ pub(crate) struct RenderDefaults {
     pub(crate) scale: Option<f32>,
     pub(crate) trim: Option<bool>,
     pub(crate) frames: Option<u32>,
+    pub(crate) prose_scale: Option<f32>,
 }
 
 impl Defaults {
@@ -40,12 +42,16 @@ impl Defaults {
             check_scale(scale).map_err(|e| refused("scale", e))?;
         }
         check_frames(render.frames).map_err(|e| refused("frames", e))?;
+        if let Some(scale) = render.prose_scale {
+            check_prose_scale(scale).map_err(|e| refused("prose_scale", e))?;
+        }
         Ok(Self {
             render: RenderDefaults {
                 size,
                 scale: render.scale,
                 trim: render.trim,
                 frames: render.frames,
+                prose_scale: render.prose_scale,
             },
             record: RecordDefaults::from(&config.record),
             steps: config.plays.steps,
@@ -160,6 +166,7 @@ mod tests {
             scale = 2
             trim = false
             frames = 3
+            prose_scale = 1.25
 
             [plays]
             steps = true
@@ -173,6 +180,7 @@ mod tests {
                 scale: Some(2.0),
                 trim: Some(false),
                 frames: Some(3),
+                prose_scale: Some(1.25),
             }
         );
         assert_eq!((set.steps, set.log), (Some(true), Some(LogMode::Off)));
@@ -188,6 +196,10 @@ mod tests {
             (
                 toml::toml! { [render] frames = 0 },
                 "gallery.toml [render] frames",
+            ),
+            (
+                toml::toml! { [render] prose_scale = 3 },
+                "gallery.toml [render] prose_scale",
             ),
         ] {
             let error = of(tables).expect_err("refused");

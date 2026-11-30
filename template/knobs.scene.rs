@@ -5,7 +5,7 @@ use gallery::prelude::*;
 
 use super::globals::Globals;
 
-scene_meta! { title: "Example / Knobs" }
+scene_meta! { title: "Knobs" }
 
 /// `button` — a momentary action whose callback runs once per click.
 #[scene("button")]

@@ -383,6 +383,7 @@ fn a_catalogs_render_table_fills_what_neither_recipe_nor_shot_sets() {
             size: Some(egui::vec2(320.0, 200.0)),
             scale: Some(2.0),
             trim: Some(false),
+            prose_scale: Some(1.25),
             frames: Some(4),
         },
         ..Defaults::default()
@@ -425,6 +426,7 @@ fn a_catalogs_render_table_fills_what_neither_recipe_nor_shot_sets() {
             scale = 1
             trim = true
             frames = 5
+            prose_scale = 1.5
         },
         toml::Table::new(),
     );
@@ -435,10 +437,14 @@ fn a_catalogs_render_table_fills_what_neither_recipe_nor_shot_sets() {
     );
     let own = shot(
         "render-own",
-        toml::toml! { size = "100x100" },
+        toml::toml! {
+            size = "100x100"
+            prose_scale = 1.5
+        },
         toml::toml! {
             size = "50x50"
             frames = 6
+            prose_scale = 0.875
         },
     );
     assert_eq!(
@@ -446,6 +452,19 @@ fn a_catalogs_render_table_fills_what_neither_recipe_nor_shot_sets() {
         (egui::vec2(50.0, 50.0), Some(6)),
         "and the shot outranks its recipe"
     );
+    assert_eq!(
+        (caught.prose_scale, rooted.prose_scale, own.prose_scale),
+        (1.25, 1.5, 0.875),
+        "prose's scale goes catalog, recipe, shot as the rest do"
+    );
+    let outsized = read(
+        "render-prose-scale",
+        toml::Table::new(),
+        toml::toml! { prose_scale = 4 },
+        &catalog,
+    );
+    let refused = outsized.err().expect("refused").summary();
+    assert!(refused.contains("prose_scale = 4"), "{refused}");
     let error = read(
         "render-sizeless",
         toml::Table::new(),

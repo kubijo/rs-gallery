@@ -54,8 +54,8 @@ frames = 40 # an animated scene draws a different frame each time; pick one
 knobs = { dots = 96, accent = "#6C9CD8" }
 ```
 
-`size`, `scale`, `trim` and `frames` go shot, recipe, then `gallery.toml`'s `[render]` for every shot of the catalog;
-`--render` takes the flags, then `[render]`. A window never exits on `[render] frames`, only on `--frames`.
+`size`, `scale`, `trim`, `frames` and `prose_scale` go shot, recipe, then `gallery.toml`'s `[render]` for every shot of
+the catalog; `--render` takes the flags, then `[render]`. A window never exits on `[render] frames`, only on `--frames`.
 
 ```toml
 [render]
@@ -63,7 +63,11 @@ size = "1280x720"
 scale = 1
 trim = true # crop to what the scene drew; `--no-trim`
 frames = 4 # drawn before a shot is taken, 2 or more
+prose_scale = 1 # what prose's type is multiplied by, 0.8 to 1.5
 ```
+
+`prose_scale` has no flag. A window starts from it too, until its reader sets their own in the
+[title bar](window.md#the-title-bar); a shot never sees the reader's, so a capture is the same on every machine.
 
 ## Knobs and globals
 

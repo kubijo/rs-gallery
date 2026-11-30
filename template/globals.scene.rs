@@ -84,7 +84,7 @@ impl CatalogGlobals for Globals {
     }
 }
 
-scene_meta! { title: "Globals / Theme and language" }
+scene_meta! { title: "Globals" }
 
 /// Theme is applied by `prepare`; this scene also reads the selected language,
 /// and its own switcher writes it back so the window bar follows.

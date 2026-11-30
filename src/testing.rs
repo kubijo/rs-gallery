@@ -14,8 +14,8 @@ use crate::{
     diagnostic::Diagnostic,
     hot::HotDylib,
     render::{
-        self, Checked, DEFAULT_SCALE, DEFAULT_SIZE, Films, Overrides, Session, Shot, ShotPlay,
-        Snapshots, Testing, Trace, Update,
+        self, Checked, DEFAULT_PROSE_SCALE, DEFAULT_SCALE, DEFAULT_SIZE, Films, Overrides, Session,
+        Shot, ShotPlay, Snapshots, Testing, Trace, Update,
     },
     style::Stream,
     tree::scene_key,
@@ -69,6 +69,8 @@ pub fn __test_main(
     let config = gallery_build::Config::read(&Utf8Path::new(manifest_dir).join("gallery.toml"))
         .unwrap_or_else(|e| panic!("{e}"));
     crate::render::use_cursor(config.record.cursor.as_ref());
+    let prose_scale = config.render.prose_scale.unwrap_or(DEFAULT_PROSE_SCALE);
+    crate::render::check_prose_scale(prose_scale).unwrap_or_else(|e| panic!("{e}"));
     let dylib = crate::launcher::build_lib(package, manifest_dir, &config.path, true);
     // `name` in cargo's target directory.
     let in_target = |name: &str| {
@@ -112,6 +114,7 @@ pub fn __test_main(
         setup,
         testing,
         results,
+        prose_scale,
     });
 
     let trials = tests
@@ -188,6 +191,8 @@ struct Catalog {
     setup: fn(&egui::Context),
     testing: Testing,
     results: Results,
+    /// The catalog's `[render] prose_scale`: its prose is its look, whoever draws it.
+    prose_scale: f32,
 }
 
 thread_local! {
@@ -206,7 +211,10 @@ impl Catalog {
             scene: &test.scene,
             play: test.play.as_ref(),
         };
-        let shot = shot(test.scene.clone(), test.play.map(|play| play.name));
+        let shot = Shot {
+            prose_scale: self.prose_scale,
+            ..shot(test.scene.clone(), test.play.map(|play| play.name))
+        };
         let checked = self.results.of(trial, || self.shoot(&shot, Session::open));
         checked.outcome(self.testing.styled).map_err(Failed::from)
     }
@@ -250,6 +258,7 @@ fn shot(scene: String, play: Option<&str>) -> Shot {
         globals: Overrides::default(),
         frames: None,
         trim: true,
+        prose_scale: DEFAULT_PROSE_SCALE,
         settle: true,
         list: false,
         template: false,
@@ -327,6 +336,7 @@ mod tests {
             plays: Arc::new(plays),
             renderer: Renderer::Glow,
             setup: |_| {},
+            prose_scale: DEFAULT_PROSE_SCALE,
             testing: Testing {
                 snapshots: Snapshots::default(),
                 films: Films::new(

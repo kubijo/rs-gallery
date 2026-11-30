@@ -41,6 +41,8 @@ pub(super) fn draw_with_globals(
         .transpose()
         .map_err(Diagnostic::from)?;
     let mut harness = open(size, shot.scale, session, setup, |cc, painter| {
+        // Before the frame the harness draws as it opens, which a scene may measure by.
+        crate::prose::set_scale(&cc.egui_ctx, shot.prose_scale);
         let wgpu = cc.wgpu_render_state.clone();
         // Loudly, because the quiet alternative is worse: a capture without the render state
         // still writes a PNG, minus every paint callback the window would have drawn.

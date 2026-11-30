@@ -896,6 +896,153 @@ fn a_screenshot_check_is_judged_headless_and_shows_its_reference() {
 }
 
 #[test]
+fn the_reader_sets_proses_type_in_the_title_bar_and_goes_back_to_the_catalogs() {
+    let mut harness = shell(vec![entry("counts_once", counts_once)]);
+    harness.get_by_label("Prose size 100%");
+    harness.get_by_label("Larger prose").click();
+    harness.run_steps(2);
+    harness.get_by_label("Prose size 110%");
+    assert_eq!(harness.state().prose_choice, Some(1.1));
+    assert_eq!(
+        crate::prose::scale_set(&harness.ctx),
+        Some(1.1),
+        "and prose is told of it"
+    );
+
+    harness.get_by_label("Prose size 110%").click();
+    harness.run_steps(2);
+    harness.get_by_label("Prose size 100%");
+    assert_eq!(
+        harness.state().prose_choice,
+        None,
+        "a click on the size is the catalog's own again, not a choice of 100%"
+    );
+
+    harness.get_by_label("Smaller prose").click();
+    harness.run_steps(2);
+    harness.get_by_label("Prose size 90%");
+    assert_eq!(crate::prose::scale_set(&harness.ctx), Some(0.9));
+
+    harness.get_by_label("Larger prose").click();
+    harness.run_steps(2);
+    assert_eq!(
+        harness.state().prose_choice,
+        None,
+        "a step back onto the catalog's own is no choice of the reader's"
+    );
+}
+
+#[test]
+fn the_windows_least_size_is_set_again_when_the_zoom_moves() {
+    let mut harness = shell(vec![entry("counts_once", counts_once)]);
+    let asked = |harness: &Shell| {
+        let root = &harness.output().viewport_output[&egui::ViewportId::ROOT];
+        let least = egui::ViewportCommand::MinInnerSize(window::MIN_SIZE);
+        root.commands.contains(&least)
+    };
+    harness.step();
+    assert!(
+        !asked(&harness),
+        "nothing to set again at the zoom it opened at"
+    );
+    harness.ctx.set_zoom_factor(1.5);
+    harness.step();
+    harness.step();
+    assert!(
+        harness.state().least_at_zoom > 1.4,
+        "the least size was set for the new zoom"
+    );
+    harness.step();
+    assert!(!asked(&harness), "and once, not on every frame after");
+}
+
+#[test]
+fn a_play_runs_at_the_catalogs_scale_whatever_the_reader_chose() {
+    let mut harness = shell(vec![entry("counts_in_three_steps", counts_in_three_steps)]);
+    harness.state_mut().prose_choice = Some(1.3);
+    harness.run_steps(2);
+    assert_eq!(crate::prose::scale_set(&harness.ctx), Some(1.3));
+
+    harness
+        .state_mut()
+        .state
+        .plays
+        .run(KEY, "counts_in_three_steps");
+    until(&mut harness, |harness| {
+        harness.state().state.plays.running()
+    });
+    harness.step();
+    assert_eq!(
+        crate::prose::scale_set(&harness.ctx),
+        Some(1.0),
+        "as its test lays it out"
+    );
+    until_over(&mut harness);
+    harness.run_steps(2);
+    assert_eq!(
+        crate::prose::scale_set(&harness.ctx),
+        Some(1.3),
+        "and the reader's again once it is over"
+    );
+}
+
+#[test]
+fn only_a_reader_who_chose_has_a_choice_kept_and_only_where_it_is_remembered() {
+    #[derive(Default)]
+    struct Store(std::collections::HashMap<String, String>);
+
+    impl eframe::Storage for Store {
+        fn get_string(&self, key: &str) -> Option<String> {
+            self.0.get(key).cloned()
+        }
+
+        fn set_string(&mut self, key: &str, value: String) {
+            self.0.insert(key.to_owned(), value);
+        }
+
+        fn remove_string(&mut self, key: &str) {
+            self.0.remove(key);
+        }
+
+        fn flush(&mut self) {}
+    }
+
+    let mut harness = shell(vec![entry("counts_once", counts_once)]);
+    let mut store = Store::default();
+    let saved = |gallery: &mut Gallery<_>, store: &mut Store| {
+        eframe::App::save(gallery, store);
+        store.0.len()
+    };
+    let gallery = harness.state_mut();
+    gallery.remembers = true;
+    assert_eq!(
+        saved(gallery, &mut store),
+        0,
+        "nothing chosen, nothing kept"
+    );
+    gallery.prose_choice = Some(1.2);
+    assert_eq!(saved(gallery, &mut store), 1);
+    gallery.prose_choice = None;
+    assert_eq!(
+        saved(gallery, &mut store),
+        0,
+        "back to the catalog's, kept no more"
+    );
+    gallery.prose_choice = Some(1.2);
+    assert_eq!(saved(gallery, &mut store), 1);
+    let kept = store.0.clone();
+    gallery.remembers = false;
+    for choice in [None, Some(1.4)] {
+        gallery.prose_choice = choice;
+        saved(gallery, &mut store);
+        assert_eq!(
+            store.0, kept,
+            "a run that is measured leaves what was kept as it found it"
+        );
+    }
+}
+
+#[test]
 fn the_section_pops_out_into_a_window_of_its_own_and_comes_back() {
     let mut harness = shell(vec![entry("counts_once", counts_once)]);
     harness.get_by_label("Pop out").click();

@@ -3,7 +3,7 @@
 
 use gallery::prelude::*;
 
-scene_meta! { title: "Capture / Badge" }
+scene_meta! { title: "Badge" }
 
 #[scene(default)]
 fn badge(ctx: &mut SceneCtx, ui: &mut Ui) {

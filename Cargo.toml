@@ -20,6 +20,7 @@ eframe = { version = "0.36", default-features = false, features = [
    "wgpu",
    "glow",
    "default_fonts",
+   "persistence",
    "wayland",
    "x11",
 ] }
@@ -90,6 +91,10 @@ sanitize-filename = "0.6"
 walkdir = "2"
 gif = { version = "0.14", default-features = false, features = ["std"] }
 quantette = { version = "0.6", default-features = false, features = ["std"] }
+markdown = "1"
+latex-rust = "3"
+resvg = { version = "0.50", default-features = false }
+quick_cache = "0.7"
 
 [target.'cfg(unix)'.dependencies]
 rustix = { version = "1.1", default-features = false, features = ["std", "stdio"] }

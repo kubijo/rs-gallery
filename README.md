@@ -53,7 +53,7 @@ fn enabled(ctx: &mut SceneCtx, ui: &mut Ui) {
 
 Writing scenes:
 
-- [Authoring scenes](docs/scenes.md): scene files, stages and their sizes, the sidebar tree, keyboard ownership.
+- [Authoring scenes](docs/scenes.md): scene files, prose, stages and their sizes, the sidebar tree, keyboard ownership.
 - [Knobs and actions](docs/knobs.md): a scene's controls, read and written, and what it reports to the Actions panel.
 - [Catalog globals](docs/globals.md): controls every scene shares, such as a theme or a language, and SVG icons.
 - [Drawing with your own renderer](docs/custom-rendering.md): femtovg and raw glow, wgpu pipelines, textures of your

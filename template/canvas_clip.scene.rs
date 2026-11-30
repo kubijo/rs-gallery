@@ -4,9 +4,9 @@
 
 use gallery::prelude::*;
 
-scene_meta! { title: "Regression / Canvas containment" }
+scene_meta! { title: "Layout / Canvas clip" }
 
-#[scene]
+#[scene(default)]
 fn widened_child_clip(ctx: &mut SceneCtx, ui: &mut Ui) {
     stage!(ctx, ui, (960, 600), |ui| {
         let root = ui.available_rect_before_wrap();

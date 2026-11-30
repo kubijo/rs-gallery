@@ -68,6 +68,7 @@ mod offscreen;
 mod pass;
 mod perf;
 mod play;
+mod prose;
 mod render;
 mod sheet;
 // Gallery's own chrome as scenes, off unless asked for: a consumer's sidebar is theirs.
@@ -89,7 +90,7 @@ pub use actions::report_actions_to as __report_actions_to;
 use actions::{Log, collecting, render_actions};
 #[doc(hidden)]
 pub use context::__run_scene;
-pub use context::{Checkerboard, PADDING, SceneCtx, SceneRevision, Stage, StageSpec};
+pub use context::{Checkerboard, Mask, PADDING, SceneCtx, SceneRevision, Stage, StageSpec};
 pub use globals::{CatalogGlobals, GlobalControls, GlobalEntry, GlobalKey, GlobalLabel};
 use globals::{GlobalState, GlobalWrite};
 pub use handle::{Knob, KnobValue};
@@ -133,9 +134,9 @@ pub mod prelude {
 
     pub use crate::{
         By, Canvas, CatalogGlobals, Checkerboard, GlobalControls, GlobalKey, Icon, ImageInput,
-        Knob, MSAA_SAMPLES, Offscreen, PADDING, Pace, Pad2D, Pad2DSpec, Play, PlayResult, Pointer,
-        SceneCtx, SceneEntry, ScenePass, SceneRevision, Screenshot, Stage, StageSpec, StageTexture,
-        action, egui, play, scene, scene_meta, stage,
+        Knob, MSAA_SAMPLES, Mask, Offscreen, PADDING, Pace, Pad2D, Pad2DSpec, Play, PlayResult,
+        Pointer, SceneCtx, SceneEntry, ScenePass, SceneRevision, Screenshot, Stage, StageSpec,
+        StageTexture, action, egui, play, scene, scene_meta, stage,
     };
 }
 
@@ -611,6 +612,29 @@ pub struct Gallery<S: SceneSource> {
     gl: Option<Arc<eframe::glow::Context>>,
     globals: Option<GlobalState>,
     globals_error: Option<String>,
+    /// What the catalog multiplies prose's type by.
+    prose_scale: f32,
+    /// What its reader set instead, kept between runs.
+    prose_choice: Option<f32>,
+    /// Whether the reader's choice is taken from the last run and kept for the next.
+    remembers: bool,
+    /// The zoom the window's least size was last set at.
+    least_at_zoom: f32,
+}
+
+/// The key the reader's prose scale is stored under.
+const PROSE_CHOICE_KEY: &str = "prose-scale";
+
+/// Where the catalog named `id` keeps what its reader chose: a file of its own among
+/// every catalog's, in a directory no application's own name would give eframe.
+/// `None` for an `id` with nothing in it a file can be named by,
+/// and on a system with no place for an application's data.
+pub(crate) fn reader_storage(id: &str) -> Option<std::path::PathBuf> {
+    let catalog = sanitize_filename::sanitize(id);
+    if catalog.trim_matches('.').is_empty() {
+        return None;
+    }
+    Some(eframe::storage_dir("gallery-readers")?.join(format!("{catalog}.ron")))
 }
 
 impl<S: SceneSource> Gallery<S> {
@@ -646,6 +670,10 @@ impl<S: SceneSource> Gallery<S> {
             gl,
             globals: None,
             globals_error: None,
+            prose_scale: render::DEFAULT_PROSE_SCALE,
+            prose_choice: None,
+            remembers: false,
+            least_at_zoom: 1.0,
         }
     }
 
@@ -695,9 +723,21 @@ impl<S: SceneSource> eframe::App for Gallery<S> {
         if signaled || native_close {
             return;
         }
+        // The window's least size is in points, which a zoom makes more or fewer pixels of,
+        // and the window is told it in pixels: once as it opens, and here whenever the zoom moves.
+        let zoom = ui.ctx().zoom_factor();
+        if (zoom - self.least_at_zoom).abs() > f32::EPSILON {
+            self.least_at_zoom = zoom;
+            ui.ctx()
+                .send_viewport_cmd(egui::ViewportCommand::MinInnerSize(window::MIN_SIZE));
+        }
         // A running play's keys are the scene's alone, as in a headless run:
         // the shell's shortcuts and navigation wait until it is over.
         let playing = self.state.plays.running();
+        // A play runs over the layout its test does, at the catalog's own scale.
+        let chosen = self.prose_choice.filter(|_| !playing);
+        let reading = chosen.unwrap_or(self.prose_scale);
+        prose::set_scale(ui.ctx(), reading);
         // Keep the field's identity: Tab can move focus during layout, and reload can remove it.
         let text_edit_focus = ui
             .memory(|memory| memory.focused())
@@ -776,7 +816,31 @@ impl<S: SceneSource> eframe::App for Gallery<S> {
                     self.window_icon_texture.as_ref(),
                     &self.icons,
                     |ui| {
+                        // Right to left: the type scale by the window's buttons,
+                        // the catalog's own globals to its left.
+                        let reads = window::Reads {
+                            scale: reading,
+                            chosen: chosen.is_some(),
+                        };
+                        // Held as the globals are: a play's steps aim at the layout they found.
+                        let asked = ui
+                            .add_enabled_ui(!playing, |ui| {
+                                window::type_scale(ui, &self.icons, reads, &prose::SCALES)
+                            })
+                            .inner;
+                        let catalogs = self.prose_scale;
+                        match asked {
+                            // A step back onto the catalog's own is no choice of the reader's,
+                            // so a catalog that changes its own still reaches them.
+                            Some(window::TypeScale::To(scale)) => {
+                                let own = (scale - catalogs).abs() < f32::EPSILON;
+                                self.prose_choice = (!own).then_some(scale);
+                            }
+                            Some(window::TypeScale::Catalogs) => self.prose_choice = None,
+                            None => {}
+                        }
                         if let Some(globals) = &mut self.globals {
+                            ui.add_space(8.0);
                             ui.add_enabled_ui(!playing, |ui| {
                                 render_global_toolbar(ui, globals.knobs_mut());
                             });
@@ -1379,6 +1443,27 @@ impl<S: SceneSource> eframe::App for Gallery<S> {
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
         self.finish_shutdown();
     }
+
+    fn save(&mut self, storage: &mut dyn eframe::Storage) {
+        // A window that forgets leaves what a remembering one kept as it found it.
+        if !self.remembers {
+            return;
+        }
+        // Nothing is written for a reader who chose nothing.
+        match self.prose_choice {
+            Some(choice) => eframe::set_value(storage, PROSE_CHOICE_KEY, &Some(choice)),
+            None if storage.get_string(PROSE_CHOICE_KEY).is_some() => {
+                storage.remove_string(PROSE_CHOICE_KEY);
+            }
+            None => {}
+        }
+    }
+
+    /// Only what [`Self::save`] writes is kept between runs:
+    /// panels and windows open as the catalog sets them.
+    fn persist_egui_memory(&self) -> bool {
+        false
+    }
 }
 
 impl<S: SceneSource> Gallery<S> {
@@ -1625,6 +1710,7 @@ fn render_canvas_with(
                         )),
                     );
                     ctx.pin(pinned);
+                    prose::mark_root(ui);
                     (scene.render)(&mut ctx, ui);
                     let panicked = ctx.take_panic();
                     if let Some(panic) = &panicked {
@@ -2188,8 +2274,14 @@ pub fn run<S: SceneSource + 'static>(
     settings: Settings,
     setup: impl FnOnce(&egui::Context) + 'static,
 ) -> eframe::Result {
-    let title = launcher::window_title(settings.title.as_deref().unwrap_or(title));
-    run_with(&title, source, settings, setup, RunOptions::default())
+    let name = settings.title.as_deref().unwrap_or(title).to_owned();
+    let title = launcher::window_title(&name);
+    let options = RunOptions {
+        reader: Some(name),
+        remembers: true,
+        ..RunOptions::default()
+    };
+    run_with(&title, source, settings, setup, options)
 }
 
 /// Everything a fresh egui context needs before a scene draws into it.
@@ -2220,6 +2312,12 @@ pub(crate) struct RunOptions {
     pub(crate) scene: Option<String>,
     pub(crate) hot: Option<HotStatus>,
     pub(crate) watcher: Option<SceneWatcher>,
+    /// The catalog's `[render] prose_scale`.
+    pub(crate) prose_scale: Option<f32>,
+    /// What names where the catalog's reader's choices are kept: its `id`, or its package's name.
+    pub(crate) reader: Option<String>,
+    /// Whether the window takes its reader's choice from the last run and keeps it for the next.
+    pub(crate) remembers: bool,
 }
 
 pub(crate) fn run_with<S: SceneSource + 'static>(
@@ -2246,16 +2344,23 @@ pub(crate) fn run_with<S: SceneSource + 'static>(
     };
     let mut viewport = egui::ViewportBuilder::default()
         .with_inner_size([1280.0, 720.0 + window::TITLE_BAR_H])
+        .with_min_inner_size(window::MIN_SIZE)
         .with_decorations(false);
     if let Some(icon) = &settings.window_icon {
         viewport = viewport.with_icon(icon.clone());
     }
+    let kept_at = options.reader.as_deref().and_then(reader_storage);
+    let remembers = options.remembers && kept_at.is_some();
     eframe::run_native(
         title,
         eframe::NativeOptions {
             viewport,
             renderer,
             multisampling,
+            persist_window: false,
+            // Always a path: given none, eframe makes a directory by the window's title
+            // as it starts. A file is made only by a save, which a window that forgets skips.
+            persistence_path: kept_at.or_else(|| reader_storage("unnamed")),
             ..Default::default()
         },
         Box::new(|cc| {
@@ -2266,6 +2371,19 @@ pub(crate) fn run_with<S: SceneSource + 'static>(
             let mut gallery =
                 Gallery::new(source, settings, cc.get_proc_address.clone(), cc.gl.clone());
             gallery.frames_left = options.frames;
+            if let Some(scale) = options.prose_scale {
+                gallery.prose_scale = scale;
+            }
+            gallery.remembers = remembers;
+            let catalogs = gallery.prose_scale;
+            gallery.prose_choice = cc
+                .storage
+                .filter(|_| remembers)
+                .and_then(|kept| eframe::get_value::<Option<f32>>(kept, PROSE_CHOICE_KEY))
+                .flatten()
+                .filter(|scale| prose::SCALES.contains(scale))
+                // One the catalog has since made its own is no choice over it.
+                .filter(|scale| (scale - catalogs).abs() >= f32::EPSILON);
             gallery.scene_request = options.scene;
             gallery.hot = options.hot;
             gallery.watcher = options.watcher;

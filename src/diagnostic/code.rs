@@ -114,7 +114,7 @@ impl Kind {
 static GRAMMARS: LazyLock<Arc<arborium::GrammarStore>> = LazyLock::new(Arc::default);
 
 /// A file's tokens, line by line.
-pub(super) struct Code {
+pub(crate) struct Code {
     lines: Vec<Line>,
 }
 
@@ -132,7 +132,7 @@ impl Code {
     }
 
     /// The tokens of `text`, written in `language` as arborium names it.
-    pub(super) fn in_language(language: &str, text: &str) -> Option<Self> {
+    pub(crate) fn in_language(language: &str, text: &str) -> Option<Self> {
         let spans = arborium::Highlighter::with_store(Arc::clone(&GRAMMARS))
             .highlight_spans(language, text)
             .ok()?;
@@ -165,6 +165,13 @@ impl Code {
     /// The tokens of line `at`, counted from 0, by their bytes in it.
     pub(super) fn tokens(&self, at: usize) -> &[(Range<usize>, Kind)] {
         self.lines.get(at).map_or(&[], |line| &line.tokens)
+    }
+
+    /// Each line with its tokens, by their bytes in it.
+    pub(crate) fn lines(&self) -> impl Iterator<Item = (&str, &[(Range<usize>, Kind)])> {
+        self.lines
+            .iter()
+            .map(|line| (line.text.as_str(), line.tokens.as_slice()))
     }
 }
 
