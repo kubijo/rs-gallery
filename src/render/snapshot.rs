@@ -641,6 +641,8 @@ fn differ(reference: &RgbaImage, actual: &RgbaImage, threshold: f32) -> (u32, Rg
 #[cfg(test)]
 mod tests {
     use image::Rgba;
+    use indoc::indoc;
+    use toml::toml;
 
     use super::*;
 
@@ -692,7 +694,23 @@ mod tests {
         assert_eq!((removed, added), (2, 1));
         assert_eq!(
             diff,
-            " 0\n 1\n 2\n-3\n+three\n 4\n 5\n 6\n…\n 14\n 15\n 16\n-17\n 18\n 19\n"
+            indoc! {"
+                 0
+                 1
+                 2
+                -3
+                +three
+                 4
+                 5
+                 6
+                …
+                 14
+                 15
+                 16
+                -17
+                 18
+                 19
+            "}
         );
     }
 
@@ -744,18 +762,29 @@ mod tests {
             std::fs::write(root.join(dir).join("src/lib.rs"), "").expect("written");
         }
         for (workspace, package, of) in [
-            ("[workspace]", "[package]", ""),
-            ("[workspace]\nexclude = [\"app\"]", "[package]", "app"),
+            (toml! { [workspace] }, toml! { [package] }, ""),
             (
-                "[workspace]\nexclude = [\"app\"]\nmembers = [\"app\"]",
-                "[package]",
+                toml! {
+                    [workspace]
+                    exclude = ["app"]
+                },
+                toml! { [package] },
+                "app",
+            ),
+            (
+                toml! {
+                    [workspace]
+                    exclude = ["app"]
+                    members = ["app"]
+                },
+                toml! { [package] },
                 "",
             ),
-            ("[workspace]", "[workspace]", "app"),
-            ("[package]", "[package]", "app"),
+            (toml! { [workspace] }, toml! { [workspace] }, "app"),
+            (toml! { [package] }, toml! { [package] }, "app"),
         ] {
-            std::fs::write(root.join("Cargo.toml"), workspace).expect("written");
-            std::fs::write(root.join("app/Cargo.toml"), package).expect("written");
+            std::fs::write(root.join("Cargo.toml"), workspace.to_string()).expect("written");
+            std::fs::write(root.join("app/Cargo.toml"), package.to_string()).expect("written");
             assert_eq!(
                 play_dir("src/lib.rs", &root.join("app")),
                 Ok(root.join(of).join("src")),
@@ -769,15 +798,28 @@ mod tests {
         let scratch = tempfile::tempdir().expect("a directory");
         let root = Utf8Path::from_path(scratch.path()).expect("UTF-8");
         for (dir, manifest) in [
-            ("", "[workspace]"),
-            ("inner", "[workspace]\nexclude = [\"app\"]"),
-            ("inner/app", "[package]"),
-            ("other", "[workspace]"),
-            ("inner/pointing", "[package]\nworkspace = \"../../other\""),
+            ("", toml! { [workspace] }),
+            (
+                "inner",
+                toml! {
+                    [workspace]
+                    exclude = ["app"]
+                },
+            ),
+            ("inner/app", toml! { [package] }),
+            ("other", toml! { [workspace] }),
+            (
+                "inner/pointing",
+                toml! {
+                    [package]
+                    workspace = "../../other"
+                },
+            ),
         ] {
             std::fs::create_dir_all(root.join(dir).join("src")).expect("made");
             std::fs::write(root.join(dir).join("src/lib.rs"), "").expect("written");
-            std::fs::write(root.join(dir).join("Cargo.toml"), manifest).expect("written");
+            std::fs::write(root.join(dir).join("Cargo.toml"), manifest.to_string())
+                .expect("written");
         }
         for (package, of) in [
             ("inner/app", "src"),

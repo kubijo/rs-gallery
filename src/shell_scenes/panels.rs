@@ -92,7 +92,13 @@ fn performance(ctx: &mut SceneCtx, ui: &mut Ui) {
 /// The Source tab: a scene's own text, as `#[scene]` captured it.
 #[scene("source view", order = 4)]
 fn source_view(ctx: &mut SceneCtx, ui: &mut Ui) {
-    const SOURCE: &str = "fn plain(ctx: &mut SceneCtx, ui: &mut Ui) {\n    stage!(ctx, ui, |ui| {\n        ui.heading(\"Hello, world\");\n    });\n}\n";
+    const SOURCE: &str = indoc::indoc! {r#"
+        fn plain(ctx: &mut SceneCtx, ui: &mut Ui) {
+            stage!(ctx, ui, |ui| {
+                ui.heading("Hello, world");
+            });
+        }
+    "#};
     ctx.stage(ui, egui::vec2(460.0, 120.0), |ui| {
         render_source_view(ui, SOURCE);
     });
@@ -127,7 +133,7 @@ fn interactions(ctx: &mut SceneCtx, ui: &mut Ui) {
                 frames: 212,
                 log: TOUR.to_vec(),
                 failure: Some(PlayError::new(
-                    "expected \"Done cards\" has a child labelled \"Record a demo\", got nothing matched",
+                    r#"expected "Done cards" has a child labelled "Record a demo", got nothing matched"#,
                 )),
             }),
             false,
@@ -177,14 +183,14 @@ static TOUR: std::sync::LazyLock<Vec<Entry>> = std::sync::LazyLock::new(|| {
     };
     vec![
         entry(0, 0..23, Outcome::Passed, step("find a card")),
-        entry(1, 0..4, Outcome::Passed, gesture("click \"Search\"")),
-        entry(1, 4..17, Outcome::Passed, gesture("type \"demo\"")),
+        entry(1, 0..4, Outcome::Passed, gesture(r#"click "Search""#)),
+        entry(1, 4..17, Outcome::Passed, gesture(r#"type "demo""#)),
         entry(0, 23..87, Outcome::Passed, step("start the demo")),
         entry(
             1,
             23..72,
             Outcome::Passed,
-            gesture("drag \"Record a demo\""),
+            gesture(r#"drag "Record a demo""#),
         ),
         entry(0, 87..212, Outcome::Failed, step("finish the plan")),
     ]

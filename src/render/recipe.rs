@@ -177,7 +177,7 @@ pub(crate) fn read_recipe(
         (None, Some(own)) => path.parent().unwrap_or(Utf8Path::new(".")).join(own),
         (None, None) => {
             return Err(Diagnostic::new(format!("`{path}` sets no `out`")).hint(
-                "give the recipe a root-level `out = \"<dir>\"`, or pass --out on the command line",
+                r#"give the recipe a root-level `out = "<dir>"`, or pass --out on the command line"#,
             ));
         }
     };

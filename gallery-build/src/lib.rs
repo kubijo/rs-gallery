@@ -807,8 +807,8 @@ where
             }
             watch.push(abs.clone());
             let module = unique_module(&abs, &mut used);
-            writeln!(modules, "#[path = {:?}]\nmod {module};", abs.as_str())
-                .expect("write to String");
+            writeln!(modules, "#[path = {:?}]", abs.as_str()).expect("write to String");
+            writeln!(modules, "mod {module};").expect("write to String");
         }
     }
     Discovered { modules, watch }
@@ -1058,7 +1058,11 @@ mod tests {
         let root = tree("output-spelled", &["crate/gallery.toml", "out/kept"]);
         let output = |declared: &str| {
             let path = root.join("crate/gallery.toml");
-            let toml = format!("scene_globs = []\n[tests]\noutput = \"{declared}\"\n");
+            let toml = indoc::formatdoc! {r#"
+                scene_globs = []
+                [tests]
+                output = "{declared}"
+            "#};
             fs::write(&path, toml).expect("write the config");
             let config = Config::read(&path).expect("a config");
             config.tests.output.expect("an output")
@@ -1087,11 +1091,8 @@ mod tests {
             ],
         );
         // Relative and reaching outside the crate, as a scenes crate's own config does.
-        fs::write(
-            root.join("crate/gallery.toml"),
-            "scene_globs = [\"../**/*.scene.rs\"]\n",
-        )
-        .expect("write the config");
+        let globs = toml::toml! { scene_globs = ["../**/*.scene.rs"] };
+        fs::write(root.join("crate/gallery.toml"), globs.to_string()).expect("write the config");
 
         let config = Config::read(&root.join("crate/gallery.toml")).expect("a readable config");
         assert_eq!(
@@ -1118,13 +1119,15 @@ mod tests {
             "hot-watch-paths",
             &["crate/scene.rs", "shared/assets/palette.json"],
         );
-        fs::write(
-            root.join("crate/gallery.toml"),
-            "scene_globs = [\"scene.rs\"]\n\
-             hot_watch_paths = [\"../shared/assets\", \"../shared/./assets\", \
-             \"../shared/assets/palette.json\"]\n",
-        )
-        .expect("write the config");
+        let watching = toml::toml! {
+            scene_globs = ["scene.rs"]
+            hot_watch_paths = [
+                "../shared/assets",
+                "../shared/./assets",
+                "../shared/assets/palette.json",
+            ]
+        };
+        fs::write(root.join("crate/gallery.toml"), watching.to_string()).expect("write the config");
 
         let config = Config::read(&root.join("crate/gallery.toml")).expect("a readable config");
 
@@ -1648,37 +1651,73 @@ mod tests {
     #[test]
     fn only_cdylib_path_dependencies_are_checked() {
         let root = tree("cdylib-deps", &[]);
-        let write = |path: &str, text: &str| {
+        let write = |path: &str, manifest: toml::Table| {
             let path = root.join(path);
             fs::create_dir_all(path.parent().expect("a parent")).expect("scratch dir");
-            fs::write(path, text).expect("write a manifest");
+            fs::write(path, manifest.to_string()).expect("write a manifest");
         };
         write(
             "scenes/Cargo.toml",
-            "[package]\nname = \"scenes\"\n\n[dependencies]\n\
-             widget = { path = \"../widget\", features = [\"scene\"] }\n\
-             renamed = { path = \"../renamed\" }\n\
-             plain = { path = \"../plain\" }\n\
-             optional = { path = \"../optional\", optional = true }\n\
-             cdylib_only = { path = \"../cdylib-only\" }\n\
-             serde = \"1\"\n",
+            toml::toml! {
+                [package]
+                name = "scenes"
+
+                [dependencies]
+                widget = { path = "../widget", features = ["scene"] }
+                renamed = { path = "../renamed" }
+                plain = { path = "../plain" }
+                optional = { path = "../optional", optional = true }
+                cdylib_only = { path = "../cdylib-only" }
+                serde = "1"
+            },
         );
         write(
             "widget/Cargo.toml",
-            "[package]\nname = \"ticker-list\"\n\n[lib]\ncrate-type = [\"cdylib\", \"lib\"]\n",
+            toml::toml! {
+                [package]
+                name = "ticker-list"
+
+                [lib]
+                crate-type = ["cdylib", "lib"]
+            },
         );
         write(
             "renamed/Cargo.toml",
-            "[package]\nname = \"clock\"\n\n[lib]\nname = \"deck_clock\"\ncrate-type = [\"cdylib\", \"rlib\"]\n",
+            toml::toml! {
+                [package]
+                name = "clock"
+
+                [lib]
+                name = "deck_clock"
+                crate-type = ["cdylib", "rlib"]
+            },
         );
-        write("plain/Cargo.toml", "[package]\nname = \"plain\"\n");
+        write(
+            "plain/Cargo.toml",
+            toml::toml! {
+                [package]
+                name = "plain"
+            },
+        );
         write(
             "optional/Cargo.toml",
-            "[package]\nname = \"optional\"\n\n[lib]\ncrate-type = [\"cdylib\", \"rlib\"]\n",
+            toml::toml! {
+                [package]
+                name = "optional"
+
+                [lib]
+                crate-type = ["cdylib", "rlib"]
+            },
         );
         write(
             "cdylib-only/Cargo.toml",
-            "[package]\nname = \"cdylib-only\"\n\n[lib]\ncrate-type = [\"cdylib\"]\n",
+            toml::toml! {
+                [package]
+                name = "cdylib-only"
+
+                [lib]
+                crate-type = ["cdylib"]
+            },
         );
 
         let mut found = cdylib_path_deps(&root.join("scenes/Cargo.toml"));

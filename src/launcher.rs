@@ -268,7 +268,7 @@ fn shots(cli: &Cli, config: &Utf8Path, defaults: &render::Defaults) -> Option<re
 #[command(version)]
 #[command(group(clap::ArgGroup::new("headless").args(["render", "capture", "list_knobs", "init_capture"]).multiple(true)))]
 struct Cli {
-    /// Config to read scene globs from [default: <manifest-dir>/gallery.toml]
+    /// The catalog's config: its scene globs and every default [default: <manifest-dir>/gallery.toml]
     #[arg(long, value_name = "PATH")]
     config: Option<Utf8PathBuf>,
 
@@ -280,11 +280,13 @@ struct Cli {
     #[arg(long)]
     check_updates: bool,
 
-    /// The scene: a whole key, else a case-insensitive regex. Must match exactly one
+    /// The scene to render or list, or to open the window on:
+    /// a whole key, else a case-insensitive regex. Must match exactly one
     #[arg(long, value_name = "PATTERN")]
     scene: Option<String>,
 
     /// Frames to draw before exiting (windowed) or capturing (headless)
+    /// [default: none windowed; headless, gallery.toml's `[render] frames`, else 4]
     #[arg(long, value_name = "N")]
     frames: Option<u32>,
 
@@ -348,39 +350,47 @@ struct Cli {
     )]
     record_glide: Option<GlideFlag>,
 
-    /// Canvas size to render at [default: 1280x720]
+    /// Canvas size to render at [default: gallery.toml's
+    /// `[render] size`, else 1280x720]
     #[arg(long, value_name = "WxH")]
     size: Option<String>,
 
-    /// Device pixels to the point, as a display's scale factor would set it — the same
-    /// picture at that many times the pixels [default: 1]
+    /// Device pixels to the point, as a display's scale factor
+    /// would set it — the same picture at that many times
+    /// the pixels [default: gallery.toml's `[render] scale`, else 1]
     #[arg(long, value_name = "N")]
     scale: Option<f32>,
 
-    /// Keep the whole canvas, rather than cropping the PNG to what the scene drew
+    /// Keep the whole canvas, rather than cropping the PNG
+    /// to what the scene drew, whatever gallery.toml's `[render] trim` says
     #[arg(long)]
     no_trim: bool,
 
-    /// Print the scene's knobs, their kinds and their values, and exit
+    /// Print the scene's knobs,
+    /// their kinds and their values, and exit
     #[arg(long, requires = "scene")]
     list_knobs: bool,
 
-    /// Print a capture recipe for the scene, its knobs filled in at their current values, and exit
+    /// Print a capture recipe for the scene,
+    /// its knobs filled in at their current values, and exit
     #[arg(long, requires = "scene")]
     init_capture: bool,
 
-    /// Render every shot in a capture recipe (TOML, relative to the config) and exit
+    /// Render every shot in a capture recipe
+    /// (TOML, relative to the config) and exit
     #[arg(long, value_name = "PATH", conflicts_with_all = ["render", "scene", "list_knobs", "init_capture", "size", "scale", "no_trim"])]
     capture: Option<Utf8PathBuf>,
 
     /// Keep each play's whole log as it ran, rather than one line
     /// for a play that passed (a single `--play` always does)
+    /// [default: gallery.toml's `[plays] steps`, else off]
     #[arg(long, requires = "capture")]
     steps: bool,
 
     /// How plays are shown as they run: `live`, redrawn in place;
     /// `linear`, each play printed once it is over;
-    /// or `off` [default: live on a terminal, linear otherwise; GALLERY_LOG too]
+    /// or `off` [default: GALLERY_LOG, else gallery.toml's `[plays] log`,
+    /// else live on a terminal and linear otherwise]
     #[arg(long, value_name = "MODE")]
     log: Option<render::LogMode>,
 
@@ -389,11 +399,14 @@ struct Cli {
     out: Option<Utf8PathBuf>,
 }
 
-/// Build the scenes dylib of `package` once, blocking, so the loader finds it on first launch;
-/// where it is, which only cargo knows: its `build-dir` may be apart from where it puts it.
+/// Build the scenes dylib of `package` once, blocking, so the loader
+/// finds it on first launch; where it is, which only cargo knows:
+/// its `build-dir` may be apart from where it puts it.
 ///
-/// A headless run's entire output is the paths it wrote, which a screen of `Compiling` lines
-/// buries. `--quiet` drops that progress and still lets errors through.
+/// A headless run's entire output is the paths it wrote,
+/// which a screen of `Compiling` lines buries.
+///
+/// `--quiet` drops that progress and still lets errors through.
 pub(crate) fn build_lib(
     package: &str,
     manifest_dir: &str,
@@ -431,10 +444,14 @@ fn dylib_in(said: &[u8], file: &str) -> Option<Utf8PathBuf> {
         .find(|path| path.file_name() == Some(file))
 }
 
-/// A line saying the scenes are compiling, rubbed out again when they are.
+/// A line saying the scenes are compiling,
+/// rubbed out again when they are.
 ///
-/// A quiet build prints nothing for as long as it takes, which reads as a hang.
-/// This goes on stderr, so `--init-capture`'s TOML on stdout stays pipeable, and only to a terminal,
+/// A quiet build prints nothing for as long
+/// as it takes, which reads as a hang.
+///
+/// This goes on stderr, so `--init-capture`'s TOML
+/// on stdout stays pipeable, and only to a terminal,
 /// since a CI log has no cursor to move back over.
 struct Progress(bool);
 
@@ -458,7 +475,8 @@ impl Progress {
     }
 }
 
-/// The build the first one and every rebuild both run, so they write the one dylib the loader reads.
+/// The build the first one and every rebuild both run,
+/// so they write the one dylib the loader reads.
 fn build_command(manifest_dir: &str, config: &Utf8Path) -> Command {
     let mut command = cargo(manifest_dir, config);
     command.args(["build", "--lib"]);
@@ -468,31 +486,40 @@ fn build_command(manifest_dir: &str, config: &Utf8Path) -> Command {
     command
 }
 
-/// The cargo profile this binary was built under, read off its own path: cargo drops the host binary
-/// in `<target>/<profile-dir>/`, and every profile's directory is its own name — `dev` alone differs,
+/// The cargo profile this binary was built under,
+/// read off its own path: cargo drops the host binary
+/// in `<target>/<profile-dir>/`, and every profile's
+/// directory is its own name — `dev` alone differs,
 /// building into `debug`.
 ///
-/// The scenes dylib has to match, because [`HotDylib`] loads it from the executable's directory. Built
-/// under any other profile it lands somewhere nothing reads, and the cold compile that produced it is
-/// pure cost.
+/// The scenes dylib has to match, because [`HotDylib`]
+/// loads it from the executable's directory.
+///
+/// Built under any other profile it lands somewhere
+/// nothing reads, and the cold compile that produced
+/// it is pure cost.
 fn host_profile() -> Option<String> {
     let dir = crate::hot::profile_dir().ok()?;
     let dir = dir.file_name()?;
     Some(if dir == "debug" { "dev" } else { dir }.to_owned())
 }
 
-/// Rebuild the scenes dylib on every scene change; each fresh `.so` is what [`HotDylib`] reloads,
-/// and the cycle between the two is what `hot` carries to the shell.
+/// Rebuild the scenes dylib on every scene change;
+/// each fresh `.so` is what [`HotDylib`] reloads,
+/// and the cycle between the two is what `hot`
+/// carries to the shell.
 ///
-/// A build runs as a process group (unix) / job object (windows), so orderly shutdown
-/// takes down its whole tree before eframe tears down the graphics backends.
+/// A build runs as a process group (unix) / job object (windows),
+/// so orderly shutdown takes down its whole tree before eframe
+/// tears down the graphics backends.
 fn watch_scenes(
     manifest_dir: &str,
     config: &gallery_build::Config,
     hot: &HotStatus,
 ) -> SceneWatcher {
     let paths = watch_paths(manifest_dir, &config.hot_watch_paths);
-    // Owned by the closure: it outlives this call, being what every later rebuild is made from.
+    // Owned by the closure: it outlives this call,
+    // being what every later rebuild is made from.
     let manifest_dir = manifest_dir.to_owned();
     let config = config.path.clone();
     watch::spawn(
@@ -502,12 +529,16 @@ fn watch_scenes(
     )
 }
 
-/// A cargo command in the crate dir, naming the config only where `build.rs` would not find it.
+/// A cargo command in the crate dir, naming the config
+/// only where `build.rs` would not find it.
 ///
-/// The path rather than the globs it declares, so a bare `cargo build` and this one read the same
-/// file rather than restating each other's globs. And nothing at all for the usual config:
-/// a variable named in `rerun-if-env-changed` is part of the build script's fingerprint,
-/// so one appearing and disappearing as you alternate rebuilds the dylib whatever the globs say.
+/// The path rather than the globs it declares, so a bare `cargo build`
+/// and this one read the same file rather than restating each other's globs.
+///
+/// And nothing at all for the usual config: a variable named
+/// in `rerun-if-env-changed` is part of the build script's
+/// fingerprint, so one appearing and disappearing as you alternate
+/// rebuilds the dylib whatever the globs say.
 fn cargo(manifest_dir: &str, config: &Utf8Path) -> Command {
     let mut command = Command::new("cargo");
     command.current_dir(manifest_dir);
@@ -520,14 +551,20 @@ fn cargo(manifest_dir: &str, config: &Utf8Path) -> Command {
     command
 }
 
-/// The variables cargo set for *this* binary, which describe the package the shell was launched from
-/// and mean nothing to the build it is asking for.
+/// The variables cargo set for *this* binary,
+/// which describe the package the shell was launched
+/// from and mean nothing to the build it is asking for.
 ///
-/// They are inherited otherwise, and a build script that reads one has it in its fingerprint.
-/// `ring` reads `CARGO_MANIFEST_DIR`: cargo saw it present under the launcher and absent under
-/// a bare `cargo build`, so `ring` rebuilt on every alternation and took the dylib with it.
+/// They are inherited otherwise, and a build script
+/// that reads one has it in its fingerprint.
 ///
-/// `CARGO_HOME`, `CARGO_TARGET_DIR` and the rest of the settings are the user's, and stay.
+/// `ring` reads `CARGO_MANIFEST_DIR`: cargo saw it
+/// present under the launcher and absent under a bare
+/// `cargo build`, so `ring` rebuilt on every alternation
+/// and took the dylib with it.
+///
+/// `CARGO_HOME`, `CARGO_TARGET_DIR` and the rest
+/// of the settings are the user's, and stay.
 fn inherited_from_cargo() -> Vec<String> {
     std::env::vars()
         .map(|(name, _)| name)
@@ -546,8 +583,9 @@ fn inherited_from_cargo() -> Vec<String> {
         .collect()
 }
 
-/// The `gallery.toml` a scenes `build.rs` reads when nothing points it elsewhere,
-/// canonicalised as [`gallery_build::Config`] canonicalises the one it is given.
+/// The `gallery.toml` a scenes `build.rs` reads
+/// when nothing points it elsewhere, canonicalised
+/// as [`gallery_build::Config`] canonicalises the one it is given.
 fn default_config(manifest_dir: &str) -> Utf8PathBuf {
     let path = Utf8Path::new(manifest_dir).join("gallery.toml");
     path.canonicalize_utf8().unwrap_or(path)
@@ -627,6 +665,9 @@ fn canonical(path: &Utf8Path) -> Utf8PathBuf {
 #[cfg(test)]
 mod tests {
     use std::fs;
+
+    use indoc::indoc;
+    use toml::toml;
 
     use super::*;
 
@@ -799,11 +840,11 @@ mod tests {
             ("Enabled=true", "Enabled", "true"),
             ("Scale=2", "Scale", "2"),
             ("Scale=1.5", "Scale", "1.5"),
-            ("Text=\"quoted\"", "Text", "quoted"),
+            (r#"Text="quoted""#, "Text", "quoted"),
             ("Flat backdrop=true", "Flat backdrop", "true"),
             (r#"Text="\u0007""#, "Text", "\u{7}"),
             ("Text=one=two", "Text", "one=two"),
-            ("Text=\"one=two\"", "Text", "one=two"),
+            (r#"Text="one=two""#, "Text", "one=two"),
         ] {
             let parsed = render::parse_assignment(assignment).expect("an assignment");
             assert_eq!(parsed.key, key);
@@ -1001,7 +1042,12 @@ Language = "English"
             );
         }
         let mut broken_recipe = fs::read_to_string(&recipe).unwrap();
-        broken_recipe.push_str("\n[[shot]]\nname = \"bad\"\nscene = \"no-such-scene\"\n");
+        broken_recipe.push_str(indoc! {r#"
+
+            [[shot]]
+            name = "bad"
+            scene = "no-such-scene"
+        "#});
         fs::write(&recipe, broken_recipe).unwrap();
         let output = run_cli(&[
             "gallery",
@@ -1028,7 +1074,7 @@ Language = "English"
             "--global",
             "Language=Finnish",
         ]);
-        assert!(String::from_utf8_lossy(&output.stdout).contains("Language = \"Finnish\""));
+        assert!(String::from_utf8_lossy(&output.stdout).contains(r#"Language = "Finnish""#));
         let output = succeeds(&[
             "gallery",
             "--scene",
@@ -1041,7 +1087,7 @@ Language = "English"
         ]);
         let generated = String::from_utf8_lossy(&output.stdout);
         assert!(generated.contains("enabled = false"), "{generated}");
-        assert!(generated.contains("Language = \"Finnish\""), "{generated}");
+        assert!(generated.contains(r#"Language = "Finnish""#), "{generated}");
         let output = run_cli(&[
             "gallery",
             "--scene",
@@ -1112,7 +1158,8 @@ Language = "English"
         );
     }
 
-    /// Through clap rather than a hand-built `Cli`, so the flags themselves are part of what is tested.
+    /// Through clap rather than a hand-built `Cli`,
+    /// so the flags themselves are part of what is tested.
     fn cli(args: &[&str]) -> Cli {
         Cli::parse_from(args)
     }
@@ -1164,7 +1211,8 @@ Language = "English"
         assert!(!shot.list && !shot.template, "a render only renders");
     }
 
-    /// A recipe-less run has nowhere to write `trim = false`, so the flag is the only way to keep the canvas.
+    /// A recipe-less run has nowhere to write `trim = false`,
+    /// so the flag is the only way to keep the canvas.
     #[test]
     fn no_trim_keeps_the_whole_canvas_that_a_render_would_otherwise_crop() {
         let shot = one_shot(&[
@@ -1217,16 +1265,17 @@ Language = "English"
         );
     }
 
-    fn local_package(path: &Utf8Path, name: &str, dependencies: &str, source: &str) {
+    fn local_package(path: &Utf8Path, name: &str, dependencies: toml::Table, source: &str) {
         fs::create_dir_all(path.join("src")).expect("package source directory");
-        fs::write(
-            path.join("Cargo.toml"),
-            format!(
-                "[package]\nname = \"{name}\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\
-                 [dependencies]\n{dependencies}"
-            ),
-        )
-        .expect("package manifest");
+        let mut package = toml! {
+            version = "0.1.0"
+            edition = "2024"
+        };
+        package.insert("name".to_owned(), name.into());
+        let mut manifest = toml::Table::new();
+        manifest.insert("package".to_owned(), package.into());
+        manifest.insert("dependencies".to_owned(), dependencies.into());
+        fs::write(path.join("Cargo.toml"), manifest.to_string()).expect("package manifest");
         fs::write(path.join("src/lib.rs"), source).expect("package source");
     }
 
@@ -1243,25 +1292,34 @@ Language = "English"
         local_package(
             &app,
             "app-gallery",
-            "feature = { path = \"../feature\" }\n",
-            "include!(\"example.scene.rs\");\n",
+            toml! { feature = { path = "../feature" } },
+            r#"include!("example.scene.rs");"#,
         );
         fs::write(
             app.join("src/example.scene.rs"),
-            "pub fn scene() { feature::draw(); }\n",
+            "pub fn scene() { feature::draw(); }",
         )
         .expect("scene calling the sibling component crate");
         fs::create_dir(app.join(".cargo")).expect("fixture Cargo config directory");
-        fs::write(app.join(".cargo/config.toml"), "[net]\noffline = true\n")
+        let offline = toml! {
+            [net]
+            offline = true
+        };
+        fs::write(app.join(".cargo/config.toml"), offline.to_string())
             .expect("fixture Cargo config");
         local_package(
             &feature,
             "feature",
-            "ui = { path = \"../ui\" }\n",
-            "pub fn draw() { ui::draw(); }\n",
+            toml! { ui = { path = "../ui" } },
+            "pub fn draw() { ui::draw(); }",
         );
-        local_package(&ui, "ui", "serde = \"1\"\n", "pub fn draw() {}\n");
-        local_package(&unrelated, "unrelated", "", "pub fn draw() {}\n");
+        local_package(&ui, "ui", toml! { serde = "1" }, "pub fn draw() {}");
+        local_package(
+            &unrelated,
+            "unrelated",
+            toml::Table::new(),
+            "pub fn draw() {}",
+        );
         let asset = root.join("shared/palette.json");
         fs::create_dir_all(asset.parent().expect("asset directory")).expect("asset directory");
         fs::write(&asset, "{}").expect("asset");
@@ -1282,9 +1340,12 @@ Language = "English"
         );
     }
 
-    /// Cargo sets these for the shell binary it launched. Inherited into the build the shell asks
-    /// for, they reach every build script cargo runs and land in its fingerprint — `ring` reads
-    /// `CARGO_MANIFEST_DIR`, so it rebuilt whenever a launcher run and a bare `cargo build`
+    /// Cargo sets these for the shell binary it launched.
+    ///
+    /// Inherited into the build the shell asks for,
+    /// they reach every build script cargo runs and land
+    /// in its fingerprint — `ring` reads `CARGO_MANIFEST_DIR`,
+    /// so it rebuilt whenever a launcher run and a bare `cargo build`
     /// alternated, and the scenes dylib came with it.
     #[test]
     fn a_cargo_command_drops_what_cargo_set_for_the_shell_itself() {
@@ -1323,8 +1384,9 @@ Language = "English"
                 })
         };
 
-        // The one `build.rs` finds by itself. Saying it anyway would put the variable in the build
-        // script's fingerprint, and a bare `cargo build` in between would then rebuild the dylib.
+        // The one `build.rs` finds by itself. Saying it anyway
+        // would put the variable in the build script's fingerprint,
+        // and a bare `cargo build` in between would then rebuild the dylib.
         let usual = cargo("/work/app", Utf8Path::new("/work/app/gallery.toml"));
         assert_eq!(carried(&usual), None, "the default goes unsaid");
 

@@ -513,6 +513,7 @@ fn took(ms: u64) -> String {
 #[cfg(test)]
 mod tests {
     use camino::Utf8PathBuf;
+    use indoc::indoc;
 
     use crate::diagnostic::{Highlighted, Kind as TokenKind, Token};
 
@@ -592,7 +593,7 @@ mod tests {
     }
 
     fn filter(page: &str, name: &str) -> usize {
-        let label = between(page, &format!("<label for=\"show-{name}\""), "</label>");
+        let label = between(page, &format!(r#"<label for="show-{name}""#), "</label>");
         between(label, "<b>", "</b>").parse().expect("a number")
     }
 
@@ -638,8 +639,7 @@ mod tests {
             play,
             stored("plays", "smoke::plays::Other", Verdict::Passed),
         ]);
-        let said =
-            "not run since <time datetime=\"2026-11-24T08:30:00.000Z\">2026-11-24 08:30 UTC</time>";
+        let said = r#"not run since <time datetime="2026-11-24T08:30:00.000Z">2026-11-24 08:30 UTC</time>"#;
         assert_eq!(page.matches(said).count(), 2, "{page}");
         assert_eq!(filter(&page, "earlier"), 2);
         let ran = between(&page, "<h2>", "</h2>");
@@ -655,10 +655,10 @@ mod tests {
             earlier,
             stored("plays", "smoke::plays::Other", Verdict::Passed),
         ]);
-        let scene = between(&page, "<section class=\"scene", "</section>");
+        let scene = between(&page, r#"<section class="scene"#, "</section>");
         let since = between(
             scene,
-            "<span class=\"since trial passed earlier\">",
+            r#"<span class="since trial passed earlier">"#,
             "</h3>",
         );
         assert!(since.contains("not run since"), "{since}");
@@ -672,14 +672,14 @@ mod tests {
         let page = render(&[passing]);
         let tag = between(&page, "<details", ">");
         assert!(!tag.contains("open"), "{tag}");
-        let body = between(&page, "<div class=\"body\">", "</details>");
+        let body = between(&page, r#"<div class="body">"#, "</details>");
         assert!(body.contains("button `Save` exists"), "{body}");
         assert!(!body.contains("did not finish"), "{body}");
         let video = between(body, "<video", ">");
         for attribute in [
             "controls",
-            "preload=\"none\"",
-            "src=\"plays/adds/video.glow.mp4\"",
+            r#"preload="none""#,
+            r#"src="plays/adds/video.glow.mp4""#,
         ] {
             assert!(video.contains(attribute), "{video}");
         }
@@ -713,7 +713,8 @@ mod tests {
             stored("plays", "play::plays::Todo::adds", Verdict::Passed),
         ]);
         let map = between(&page, "<nav", "</nav>");
-        let link = |of: &str| between(map, &format!("href=\"#plays.glow.{of}\""), ">").to_owned();
+        let link =
+            |of: &str| between(map, &format!(r##"href="#plays.glow.{of}""##), ">").to_owned();
         assert!(link("smoke::plays::Todo").contains("hidden"));
         assert!(!link("play::plays::Todo::adds").contains("hidden"));
     }
@@ -725,11 +726,11 @@ mod tests {
             stored("other", "smoke::other::Todo", Verdict::Failed),
         ]);
         let map = between(&page, "<nav", "</nav>");
-        for part in map.split("<section class=\"catalog\">").skip(1) {
+        for part in map.split(r#"<section class="catalog">"#).skip(1) {
             let part = part.split("</section>").next().expect("its end");
-            assert_eq!(part.matches("class=\"trial ").count(), 1, "{part}");
+            assert_eq!(part.matches(r#"class="trial "#).count(), 1, "{part}");
         }
-        assert_eq!(map.matches("<section class=\"catalog\">").count(), 2);
+        assert_eq!(map.matches(r#"<section class="catalog">"#).count(), 2);
     }
 
     #[test]
@@ -742,7 +743,7 @@ mod tests {
     fn a_line_that_passed_says_what_was_noted_of_it() {
         let mut line = logged(LineOutcome::Passed);
         line.notes.push("two were added".to_owned());
-        assert!(page_of(line).contains("<p class=\"note\">two were added</p>"));
+        assert!(page_of(line).contains(r#"<p class="note">two were added</p>"#));
     }
 
     #[test]
@@ -757,11 +758,11 @@ mod tests {
             test.kept.took_ms = 700;
         }
         let page = render(&tests);
-        let scene = between(&page, "<section class=\"scene", "</h3>");
-        assert!(scene.starts_with(" failed\""), "{scene}");
+        let scene = between(&page, r#"<section class="scene"#, "</h3>");
+        assert!(scene.starts_with(r#" failed""#), "{scene}");
         assert!(scene.contains("failed:</span>"), "{scene}");
         assert!(scene.contains(">2.1 s<"), "{scene}");
-        let path = between(&page, "<span class=\"path\">", "</h3>");
+        let path = between(&page, r#"<span class="path">"#, "</h3>");
         assert!(path.contains("lists::"), "{path}");
         assert!(!path.contains("plays::"), "{path}");
     }
@@ -787,8 +788,8 @@ mod tests {
                 .map(|(n, verdict)| stored("plays", &format!("smoke::plays::{n}"), *verdict))
                 .collect();
             let page = render(&tests);
-            let icon = between(&page, "<link rel=\"icon\"", ">");
-            let uri = between(icon, "href=\"data:image/svg+xml,", "\"");
+            let icon = between(&page, r#"<link rel="icon""#, ">");
+            let uri = between(icon, r#"href="data:image/svg+xml,"#, r#"""#);
             let svg = percent_encoding::percent_decode_str(uri).decode_utf8();
             let svg = svg.expect("UTF-8").into_owned();
             between(&svg, "<rect", "/>").to_owned()
@@ -797,7 +798,7 @@ mod tests {
         let unfinished = icon(&[Passed, Unfinished]);
         let failed = icon(&[Unfinished, Failed, Passed]);
         assert!(passed != unfinished && unfinished != failed && failed != passed);
-        assert!(failed.contains("fill=\"#c22f36\""), "{failed}");
+        assert!(failed.contains(r##"fill="#c22f36""##), "{failed}");
     }
 
     #[test]
@@ -805,11 +806,11 @@ mod tests {
         use Verdict::Passed;
         let drawn = stored("plays", "smoke::plays::Todo", Passed);
         let alone = render(std::slice::from_ref(&drawn));
-        assert!(!alone.contains("class=\"trials\""), "{alone}");
-        assert!(alone.contains("<span class=\"plain trial passed\""));
+        assert!(!alone.contains(r#"class="trials""#), "{alone}");
+        assert!(alone.contains(r#"<span class="plain trial passed""#));
         let played = stored("plays", "play::plays::Todo::adds", Passed);
         let both = render(&[drawn, played]);
-        let trials = between(&both, "class=\"trials\"", "</section>");
+        let trials = between(&both, r#"class="trials""#, "</section>");
         assert!(trials.contains(">drawn</span>"), "{trials}");
         assert!(trials.contains(">adds</span>"), "{trials}");
     }
@@ -830,7 +831,7 @@ mod tests {
             trial("zebra", 0),
         ]);
         let order = ["zebra", "moth", "ant", "ape", "bee"];
-        let at = order.map(|name| page.find(&format!("id=\"plays.glow.smoke::plays::{name}\"")));
+        let at = order.map(|name| page.find(&format!(r#"id="plays.glow.smoke::plays::{name}""#)));
         assert!(at.is_sorted() && at.iter().all(Option::is_some), "{at:?}");
     }
 
@@ -845,8 +846,8 @@ mod tests {
         }
         let page = render(&all);
         let mut ids: Vec<&str> = page
-            .match_indices(" id=\"")
-            .map(|(at, _)| between(&page[at..], " id=\"", "\""))
+            .match_indices(r#" id=""#)
+            .map(|(at, _)| between(&page[at..], r#" id=""#, r#"""#))
             .collect();
         let all = ids.len();
         ids.sort_unstable();
@@ -863,13 +864,13 @@ mod tests {
         ]);
         let map = between(&page, "<nav", "</nav>");
         for (link, verdict) in [("adds", "failed"), ("a/b", "unfinished")] {
-            let at = map.find(&format!("::{link}\"")).expect("a link");
+            let at = map.find(&format!(r#"::{link}""#)).expect("a link");
             let link = between(&map[at..], ">", "</a>");
             assert!(link.contains(&format!("{verdict}:</span>")), "{link}");
         }
-        for (at, _) in map.match_indices("href=\"#") {
-            let id = between(&map[at..], "href=\"#", "\"");
-            assert!(page.contains(&format!(" id=\"{id}\"")), "{id}");
+        for (at, _) in map.match_indices(r##"href="#"##) {
+            let id = between(&map[at..], r##"href="#"##, r#"""#);
+            assert!(page.contains(&format!(r#" id="{id}""#)), "{id}");
         }
     }
 
@@ -898,10 +899,10 @@ mod tests {
             stored("plays", "smoke::plays::Todo", Verdict::Passed),
         ]);
         assert!(
-            page.contains("<span class=\"found\">12 pixels differ, 50 allowed</span>"),
+            page.contains(r#"<span class="found">12 pixels differ, 50 allowed</span>"#),
             "{page}"
         );
-        assert!(page.contains("<li class=\"check tolerated\""), "{page}");
+        assert!(page.contains(r#"<li class="check tolerated""#), "{page}");
         let summary = between(&page, "<summary>", "</summary>");
         assert!(summary.contains(">tolerated</span>"), "{summary}");
         assert_eq!(filter(&page, "tolerated"), 1);
@@ -912,7 +913,7 @@ mod tests {
         );
         let untouched = render(&[stored("plays", "smoke::plays::Todo", Verdict::Passed)]);
         assert!(
-            !untouched.contains("id=\"show-tolerated\""),
+            !untouched.contains(r#"id="show-tolerated""#),
             "no filter for none"
         );
     }
@@ -937,7 +938,7 @@ mod tests {
             tokens,
         });
         let page = render(&[failed]);
-        between(&page, "<pre class=\"failure\">", "</pre>").to_owned()
+        between(&page, r#"<pre class="failure">"#, "</pre>").to_owned()
     }
 
     fn token(start: usize, end: usize, kind: TokenKind) -> Token {
@@ -957,34 +958,38 @@ mod tests {
         );
         assert_eq!(
             shown,
-            "× play <span class=\"tick\">`</span><span class=\"named\">adds</span>\
-             <span class=\"tick\">`</span> failed"
+            concat!(
+                r#"× play <span class="tick">`</span><span class="named">adds</span>"#,
+                r#"<span class="tick">`</span> failed"#
+            )
         );
     }
 
     #[test]
     fn a_failures_code_is_coloured_by_what_each_token_is_and_escaped() {
-        let text = "× it failed\n3 │ let x = \"<b>\"; // é";
+        let text = indoc! {r#"
+            × it failed
+            3 │ let x = "<b>"; // é"#};
         let at = |part: &str| text.find(part).expect("in the text");
         let shown = failure_shown(
             text,
             vec![
                 token(at("let"), at("let") + 3, TokenKind::Keyword),
-                token(at("\"<b>\""), at(";"), TokenKind::String),
+                token(at(r#""<b>""#), at(";"), TokenKind::String),
                 token(at("//"), text.len(), TokenKind::Comment),
             ],
         );
-        assert!(
-            shown.starts_with("× it failed\n3 │ <span class=\"keyword\">let</span> x = "),
-            "{shown}"
-        );
-        let string = between(&shown, "<span class=\"string\">", "</span>");
+        let starts = indoc! {r#"
+            × it failed
+            3 │ <span class="keyword">let</span> x = "#};
+        assert!(shown.starts_with(starts), "{shown}");
+        let string = between(&shown, r#"<span class="string">"#, "</span>");
         assert!(
             string.contains('b') && !string.contains(['<', '"']),
             "{string}"
         );
         assert!(
-            shown.ends_with("<span class=\"comment\">// é</span>"),
+            shown.ends_with(r#"<span class="comment">// é</span>"#),
             "{shown}"
         );
     }
@@ -992,24 +997,32 @@ mod tests {
     #[test]
     fn a_snapshots_diff_is_classed_by_its_tokens_and_the_words_that_changed() {
         let mut line = logged(LineOutcome::Failed);
-        line.diff = Some(" {\n-  \"on\": \"<no>\"\n+  \"on\": \"yes\"\n…\n".to_owned());
+        let written = indoc! {r#"
+             {
+            -  "on": "<no>"
+            +  "on": "yes"
+            …
+        "#};
+        line.diff = Some(written.to_owned());
         let page = page_of(line);
-        let diff = between(&page, "<pre class=\"diff\">", "</pre>");
-        let lines: Vec<&str> = diff.split("<span class=\"").skip(1).collect();
+        let diff = between(&page, r#"<pre class="diff">"#, "</pre>");
+        let lines: Vec<&str> = diff.split(r#"<span class=""#).skip(1).collect();
         assert!(
-            diff.starts_with("<span class=\"alike\"><span class=\"sign\"> </span>{</span>"),
+            diff.starts_with(r#"<span class="alike"><span class="sign"> </span>{</span>"#),
+            "{diff}"
+        );
+        let removed = concat!(
+            r#"<span class="removed"><span class="sign">-</span>  "#,
+            r#"<span class="string">&#34;on&#34;</span>: "#,
+            r#"<span class="string changed">&#34;&#60;no&#62;&#34;</span></span>"#
+        );
+        assert!(diff.contains(removed), "{lines:?}");
+        assert!(
+            diff.contains(r#"<span class="string changed">&#34;yes&#34;</span>"#),
             "{diff}"
         );
         assert!(
-            diff.contains("<span class=\"removed\"><span class=\"sign\">-</span>  <span class=\"string\">&#34;on&#34;</span>: <span class=\"string changed\">&#34;&#60;no&#62;&#34;</span></span>"),
-            "{lines:?}"
-        );
-        assert!(
-            diff.contains("<span class=\"string changed\">&#34;yes&#34;</span>"),
-            "{diff}"
-        );
-        assert!(
-            diff.ends_with("<span class=\"alike\"><span class=\"sign\">…</span></span>"),
+            diff.ends_with(r#"<span class="alike"><span class="sign">…</span></span>"#),
             "{diff}"
         );
     }
@@ -1037,10 +1050,14 @@ mod tests {
     #[test]
     fn a_note_keeps_its_lines() {
         let mut line = logged(LineOutcome::Failed);
-        line.notes.push("Difference:\n-one\n+two".to_owned());
+        let written = indoc! {"
+            Difference:
+            -one
+            +two"};
+        line.notes.push(written.to_owned());
         let page = page_of(line);
-        let note = between(&page, "<p class=\"note\">", "</p>");
-        assert_eq!(note, "Difference:\n-one\n+two");
+        let note = between(&page, r#"<p class="note">"#, "</p>");
+        assert_eq!(note, written);
         let styles = include_str!("../../templates/page.css");
         assert!(between(styles, ".note {", "}").contains("white-space: pre-wrap"));
     }
@@ -1055,14 +1072,14 @@ mod tests {
             });
         }
         let page = page_of(line);
-        let images = between(&page, "<div class=\"images\">", "</div>");
+        let images = between(&page, r#"<div class="images">"#, "</div>");
         assert!(
-            images.contains("src=\"a%20b/one.png\"") && !images.contains("one.json"),
+            images.contains(r#"src="a%20b/one.png""#) && !images.contains("one.json"),
             "{images}"
         );
-        let links = between(&page, "<p class=\"links\">", "</p>");
+        let links = between(&page, r#"<p class="links">"#, "</p>");
         assert!(
-            links.contains("href=\"a%20b/one.json\"") && !links.contains("one.png"),
+            links.contains(r#"href="a%20b/one.json""#) && !links.contains("one.png"),
             "{links}"
         );
     }
@@ -1072,12 +1089,12 @@ mod tests {
         let mut line = logged(LineOutcome::Passed);
         line.seek = Some(1.25);
         let page = page_of(line);
-        let link = between(&page, "<a class=\"seek\"", "</a>");
+        let link = between(&page, r#"<a class="seek""#, "</a>");
         assert!(
-            link.contains("href=\"plays/adds/video.glow.mp4#t=1.250\""),
+            link.contains(r#"href="plays/adds/video.glow.mp4#t=1.250""#),
             "{link}"
         );
-        assert!(link.contains("data-at=\"1.250\""), "{link}");
+        assert!(link.contains(r#"data-at="1.250""#), "{link}");
     }
 
     #[test]

@@ -196,7 +196,7 @@ mod tests {
         assert_eq!(shortest(f64::from(0.1_f32)), 0.1);
         assert_eq!(shortest(16_777_217.0), 16_777_217.0);
         for number in [1.0 / 3.0, 5e-324, 1.797_693_134_862_315_7e308, -0.000_1] {
-            let json = format!("[{{\"numeric_value\":{number}}}]");
+            let json = format!(r#"[{{"numeric_value":{number}}}]"#);
             let once = rewritten(json.as_bytes()).expect("a tree");
             assert_eq!(
                 rewritten(once.as_bytes()).as_deref(),
@@ -219,7 +219,7 @@ mod tests {
     fn what_is_no_tree_is_refused() {
         for json in [
             "{}",
-            "[{\"rôle\": \"Button\"}]",
+            r#"[{"rôle": "Button"}]"#,
             "[] []",
             "version https://git-lfs",
         ] {

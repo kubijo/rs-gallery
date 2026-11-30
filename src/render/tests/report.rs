@@ -165,7 +165,12 @@ fn step(label: &str) -> What {
 
 #[test]
 fn a_diff_is_coloured_cut_where_it_would_fill_the_screen_and_acts_on_no_terminal() {
-    let shown = diff_lines("-old `a\n+new\n same\n", false);
+    let diff = indoc! {"
+        -old `a
+        +new
+         same
+    "};
+    let shown = diff_lines(diff, false);
     assert!(shown.contains("\u{1b}[31m-old `a"), "{shown:?}");
     assert!(shown.contains("\u{1b}[32m+new"), "{shown:?}");
     assert!(shown.ends_with("\n same"), "{shown:?}");
@@ -192,12 +197,10 @@ fn a_diff_is_coloured_cut_where_it_would_fill_the_screen_and_acts_on_no_terminal
 fn lines_cut_off_a_diff_still_count_in_how_its_lines_pair() {
     // Cut at 40, one removed line meets one of three added in its place,
     // which as a whole are changed whole, as the report shows them.
-    let diff = format!(
-        "{}-  \"on\": true\n{}",
-        " {\n".repeat(39),
-        "+  \"on\": false\n".repeat(3)
-    );
-    let shown = diff_lines(&diff, true);
+    let mut lines = vec![" {"; 39];
+    lines.push(r#"-  "on": true"#);
+    lines.extend([r#"+  "on": false"#; 3]);
+    let shown = diff_lines(&lines.join("\n"), true);
     assert!(
         !shown.contains("48;5;88m") && !shown.contains("48;5;28m"),
         "{shown:?}"
@@ -221,7 +224,7 @@ fn a_skipped_check_says_why() {
         subject: "canvas".to_owned(),
         matcher: "to_match_screenshot",
         negated: false,
-        expected: "matches screenshot \"saved\"".to_owned(),
+        expected: r#"matches screenshot "saved""#.to_owned(),
         actual: Some("not compared in a capture".to_owned()),
         explanation: None,
         message: None,
@@ -231,7 +234,7 @@ fn a_skipped_check_says_why() {
     skipped.outcome = Some(Outcome::Skipped);
     let list = style::plain(&step_list("shot", "play", &[skipped], false));
     assert!(
-        list.contains("– canvas matches screenshot \"saved\"  not compared in a capture"),
+        list.contains(r#"– canvas matches screenshot "saved"  not compared in a capture"#),
         "{list}"
     );
 }
@@ -242,7 +245,7 @@ fn a_tolerated_check_is_marked_apart_and_says_how_much_differs() {
         subject: "canvas".to_owned(),
         matcher: "to_match_screenshot",
         negated: false,
-        expected: "matches screenshot \"saved\"".to_owned(),
+        expected: r#"matches screenshot "saved""#.to_owned(),
         actual: Some("12 pixels differ, 50 allowed".to_owned()),
         explanation: None,
         message: None,
@@ -254,7 +257,7 @@ fn a_tolerated_check_is_marked_apart_and_says_how_much_differs() {
     assert!(list.contains("\u{1b}[33m≈"), "{list:?}");
     assert!(
         style::plain(&list)
-            .contains("≈ canvas matches screenshot \"saved\"  12 pixels differ, 50 allowed"),
+            .contains(r#"≈ canvas matches screenshot "saved"  12 pixels differ, 50 allowed"#),
         "{list}"
     );
     let reported = serde_json::to_value(EntryReport::of(&tolerated)).expect("JSON");
@@ -264,7 +267,7 @@ fn a_tolerated_check_is_marked_apart_and_says_how_much_differs() {
 #[test]
 fn a_plays_log_lists_steps_gestures_and_checks_as_a_tree_with_the_failure_marked() {
     let saved = crate::play::log::Check {
-        subject: "\"Saved\"".to_owned(),
+        subject: r#""Saved""#.to_owned(),
         matcher: "to_exist",
         negated: false,
         expected: "exists".to_owned(),
@@ -282,7 +285,7 @@ fn a_plays_log_lists_steps_gestures_and_checks_as_a_tree_with_the_failure_marked
             3..5,
             true,
             What::Gesture {
-                label: "type \"Ada\"".to_owned(),
+                label: r#"type "Ada""#.to_owned(),
             },
         ),
         entry(1, 5..65, false, What::Check(Box::new(saved))),
@@ -305,8 +308,8 @@ fn a_plays_log_lists_steps_gestures_and_checks_as_a_tree_with_the_failure_marked
             ('✓', "open"),
             ('✓', "ready"),
             ('×', "save"),
-            ('✓', "type \"Ada\""),
-            ('×', "\"Saved\" exists")
+            ('✓', r#"type "Ada""#),
+            ('×', r#""Saved" exists"#)
         ],
         "in the order they began, each marked as it ended:\n{list}"
     );

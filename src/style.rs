@@ -138,7 +138,10 @@ mod tests {
     fn a_panel_lines_up_its_right_border_whatever_its_lines_carry() {
         let link = Hyperlink::with_url("file:///tmp/a");
         let linked = format!("see {link}{}{link:#}", paint(PATH, "/tmp/a"));
-        let content = format!("short\n{linked}\na much longer line");
+        let content = indoc::formatdoc! {"
+            short
+            {linked}
+            a much longer line"};
         for title in [
             None,
             Some("1 of 5 · a shot"),

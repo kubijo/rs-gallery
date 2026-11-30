@@ -29,7 +29,7 @@ fn a_key_lists_its_chord_and_typed_text_its_quoted_run() {
     log.frame(&[Event::Text("hi".to_owned())]);
     assert_eq!(
         log.shown(1.0).keys,
-        ["Shift+Tab", "\"hi\""],
+        ["Shift+Tab", r#""hi""#],
         "a release lists nothing"
     );
 }
@@ -41,10 +41,10 @@ fn text_typed_a_character_at_a_time_lists_as_one_run_until_a_key_ends_it() {
         log.frame(&[Event::Text(typed.to_owned())]);
         log.frame(&[]);
     }
-    assert_eq!(log.shown(1.0).keys, ["\"hi\""]);
+    assert_eq!(log.shown(1.0).keys, [r#""hi""#]);
     log.frame(&[key(Key::Enter, true, Modifiers::NONE)]);
     log.frame(&[Event::Text("!".to_owned())]);
-    assert_eq!(log.shown(1.0).keys, ["\"hi\"", "Enter", "\"!\""]);
+    assert_eq!(log.shown(1.0).keys, [r#""hi""#, "Enter", r#""!""#]);
 }
 
 #[test]
@@ -54,7 +54,7 @@ fn a_click_ends_the_typed_run() {
     log.frame(&[click(true)]);
     log.frame(&[click(false)]);
     log.frame(&[Event::Text("cd".to_owned())]);
-    assert_eq!(log.shown(1.0).keys, ["\"ab\"", "\"cd\""]);
+    assert_eq!(log.shown(1.0).keys, [r#""ab""#, r#""cd""#]);
 }
 
 #[test]
@@ -66,7 +66,7 @@ fn text_typed_after_a_run_has_gone_starts_a_new_one() {
     }
     assert!(log.shown(1.0).keys.is_empty(), "the run's time is up");
     log.frame(&[Event::Text("!".to_owned())]);
-    assert_eq!(log.shown(1.0).keys, ["\"!\""]);
+    assert_eq!(log.shown(1.0).keys, [r#""!""#]);
 }
 
 #[test]

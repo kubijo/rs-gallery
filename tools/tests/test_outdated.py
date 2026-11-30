@@ -1,5 +1,6 @@
 import json
 import subprocess
+from inspect import cleandoc
 from pathlib import Path
 
 import pytest
@@ -70,8 +71,13 @@ def test_command_preserves_cargo_errors_and_applies_repo_policy(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, returncode: int
 ) -> None:
     (tmp_path / "outdated.toml").write_text(
-        '[[exceptions]]\npackages = ["egui"]\nproject = "0.36.2"\nlatest = "0.37.0"\n'
-        'reason = "Keep scenes compatible."\n'
+        cleandoc("""
+            [[exceptions]]
+            packages = ["egui"]
+            project = "0.36.2"
+            latest = "0.37.0"
+            reason = "Keep scenes compatible."
+        """)
     )
     monkeypatch.setattr(outdated, "root", lambda: tmp_path)
 

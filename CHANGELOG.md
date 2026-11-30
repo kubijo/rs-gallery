@@ -11,23 +11,22 @@ Upgrading from 0.16: [docs/MIGRATING.md](docs/MIGRATING.md#from-016).
   `gallery::Knob` is `KnobState` ([migrating](docs/MIGRATING.md#knob-handles)).
 - **Breaking: `just` recipes moved into `dev`, `demo` and `release` modules**, as in `just dev::validate`
   ([migrating](docs/MIGRATING.md#just-recipes-in-modules)).
-- **Plays**: `#[play(scene)]` scripts a scene's gestures, steps, waiting matchers and knobs
-  ([plays](README.md#driving-a-scene-with-plays)).
+- **Plays**: `#[play(scene)]` scripts a scene's gestures, steps, waiting matchers and knobs ([plays](docs/plays.md)).
 - **Captures run plays** with `play =` and `--play`, keeping a screenshot per step of a failing one; the instance
-  justfile gains `just play` ([capturing](README.md#capturing-a-play)).
+  justfile gains `just play` ([capturing](docs/plays.md#capturing-a-play)).
 - **Screenshot and accessibility-tree checks** against references beside the play, budgets in `[snapshots]`
-  ([screenshots](README.md#comparing-screenshots), [trees](README.md#comparing-what-a-scene-says)).
+  ([screenshots](docs/snapshots.md#comparing-screenshots), [trees](docs/snapshots.md#comparing-what-a-scene-says)).
 - **Recordings** of shots and plays as MP4, APNG or GIF, input and pointer drawn, defaults in `[record]`, and
-  `just showcase` ([recording](README.md#recording)).
+  `just showcase` ([recording](docs/recording.md)).
 - **Catalog tests**: `gallery::test_main!` makes every scene and play a test, with an HTML report and failing plays'
-  videos ([testing](README.md#testing-a-catalog),
-  [existing instances](docs/MIGRATING.md#catalog-tests-in-an-existing-instance)).
-- **Interactions panel** runs a scene's plays live on its canvas ([watching](README.md#watching-a-play-in-the-window)).
+  videos ([testing](docs/testing.md), [existing instances](docs/MIGRATING.md#catalog-tests-in-an-existing-instance)).
+- **Interactions panel** runs a scene's plays live on its canvas
+  ([watching](docs/plays.md#watching-a-play-in-the-window)).
 - **A play's log shows as it runs**, set by `--steps`, `--log`, `GALLERY_LOG` and `[plays]`; a failed play no longer
-  stops the run ([capturing](README.md#capturing-a-play)).
-- **Catalog defaults**: `gallery.toml`'s `[render]` for every shot ([rendering](README.md#rendering-scenes-to-images)).
+  stops the run ([capturing](docs/plays.md#capturing-a-play)).
+- **Catalog defaults**: `gallery.toml`'s `[render]` for every shot ([rendering](docs/rendering.md)).
 - **Knob ranges follow the accessor**, and a recipe or `set_knob` value waits for a knob that can take it; a key stays
-  on one knob ([rendering](README.md#rendering-scenes-to-images)).
+  on one knob ([rendering](docs/rendering.md#knobs-and-globals)).
 - **Errors read as miette reports**, the source a failure points at highlighted.
 - **A panicking scene fails only itself**, in the window, a capture or a test.
 - **Fixed**: slider steps of `1e-5` or less snapped to whole numbers; recipes refused a reversed range; a knob sharing

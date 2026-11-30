@@ -1278,11 +1278,11 @@ fn a_plays_pace_sets_how_many_frames_its_drags_scrolls_and_typing_take() {
                 - entry["frames"][0].as_u64().expect("a start")
         };
         [
-            span("drag \"pad\""),
-            span("scroll \"pad\""),
-            span("type \"abc\""),
-            span("type \"\""),
-            span("fill \"Field\""),
+            span(r#"drag "pad""#),
+            span(r#"scroll "pad""#),
+            span(r#"type "abc""#),
+            span(r#"type """#),
+            span(r#"fill "Field""#),
         ]
     };
     assert_eq!(
@@ -2504,7 +2504,7 @@ fn text_typed_by_two_gestures_shows_as_two_runs_on_the_recording() {
     );
     outcome.unwrap_or_else(|failure| panic!("{}", failure.plain()));
     let laid = crate::render::KEYS_LAID.with_borrow(Clone::clone);
-    assert_eq!(laid, ["\"ab\"", "\"cd\""]);
+    assert_eq!(laid, [r#""ab""#, r#""cd""#]);
 }
 
 #[test]

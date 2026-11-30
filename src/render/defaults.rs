@@ -95,33 +95,36 @@ impl From<&gallery_build::Record> for RecordDefaults {
 #[cfg(test)]
 mod tests {
     use camino::Utf8PathBuf;
+    use toml::toml;
 
     use super::*;
 
     /// What a catalog whose `gallery.toml` has `record` records with.
-    fn read(record: &str) -> RecordDefaults {
+    fn read(record: toml::Table) -> RecordDefaults {
         let scratch = tempfile::tempdir().expect("a directory");
         let dir = Utf8PathBuf::from_path_buf(scratch.path().to_owned()).expect("UTF-8");
         let path = dir.join("gallery.toml");
-        std::fs::write(
-            &path,
-            format!("scene_globs = [\"*.scene.rs\"]\n[record]\n{record}"),
-        )
-        .expect("written");
+        let mut catalog = toml! { scene_globs = ["*.scene.rs"] };
+        catalog.insert("record".to_owned(), record.into());
+        std::fs::write(&path, catalog.to_string()).expect("written");
         let config = gallery_build::Config::read(&path).unwrap_or_else(|e| panic!("{e}"));
         RecordDefaults::from(&config.record)
     }
 
     #[test]
     fn a_catalogs_record_table_is_what_its_recordings_are_made_with() {
-        assert_eq!(read(""), RecordDefaults::default());
+        assert_eq!(read(toml::Table::new()), RecordDefaults::default());
         assert_eq!(
-            read(r#"format = ["apng", "mp4"]"#).formats,
+            read(toml! { format = ["apng", "mp4"] }).formats,
             VideoFormats::of([VideoFormat::Apng, VideoFormat::Mp4])
         );
-        assert_eq!(read("hold = 0.25").hold, Some(0.25));
-        assert_eq!(read("input = false").input, None);
-        let glide = read("glide = \"linear\"\nglide_speed = 600").glide;
+        assert_eq!(read(toml! { hold = 0.25 }).hold, Some(0.25));
+        assert_eq!(read(toml! { input = false }).input, None);
+        let glide = read(toml! {
+            glide = "linear"
+            glide_speed = 600
+        })
+        .glide;
         assert_eq!(
             (glide.easing, glide.speed),
             (Some(gallery_build::Easing::Linear), 600.0)
@@ -132,7 +135,9 @@ mod tests {
             ("top-left", Corner::TopLeft),
             ("top-right", Corner::TopRight),
         ] {
-            assert_eq!(read(&format!("input = \"{name}\"")).input, Some(corner));
+            let mut record = toml::Table::new();
+            record.insert("input".to_owned(), name.into());
+            assert_eq!(read(record).input, Some(corner));
         }
     }
 

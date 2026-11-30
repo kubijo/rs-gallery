@@ -1,11 +1,21 @@
 use std::io::ErrorKind;
 
+use indoc::indoc;
 use percent_encoding::percent_decode_str;
 
 use super::{
     output::{Rebuilt, filed, is_had, places},
     *,
 };
+
+/// The manifest of a package of this name.
+fn package_named(name: &str) -> String {
+    let mut package = toml::Table::new();
+    package.insert("name".to_owned(), name.into());
+    let mut manifest = toml::Table::new();
+    manifest.insert("package".to_owned(), package.into());
+    manifest.to_string()
+}
 
 /// A directory, and the crates whose tests are reported in its `out`;
 /// no warning of theirs goes unseen.
@@ -56,8 +66,7 @@ impl Scratch {
         let trials = scenes.iter().map(|scene| format!("smoke::{scene}"));
         let manifest_dir = self.path().join(krate);
         fs::create_dir_all(&manifest_dir).expect("made");
-        let manifest = format!("[package]\nname = \"{krate}\"\n");
-        fs::write(manifest_dir.join("Cargo.toml"), manifest).expect("written");
+        fs::write(manifest_dir.join("Cargo.toml"), package_named(krate)).expect("written");
         let tested = Tested {
             output: self.out(),
             krate: krate.to_owned(),
@@ -91,7 +100,7 @@ impl Scratch {
 
 /// Each test on `page`, in its order.
 fn shown(page: &str) -> Vec<(String, Verdict, bool)> {
-    let trials = page.match_indices("id=\"").filter_map(|(at, _)| {
+    let trials = page.match_indices(r#"id=""#).filter_map(|(at, _)| {
         let id = page[at + 4..].split('"').next().expect("a whole tag");
         let of_trial = |at| id[at..].starts_with(".smoke::") || id[at..].starts_with(".play::");
         let dot = id
@@ -161,6 +170,11 @@ mod logs {
         log::{Attachment, Kept},
     };
 
+    const DIFFERENCE: &str = indoc! {"
+        Difference:
+        -3
+        +2"};
+
     fn check(outcome: Option<Outcome>, kept: Option<Kept>) -> Entry {
         Entry {
             depth: 2,
@@ -176,9 +190,12 @@ mod logs {
                 subject: "label `Total`".to_owned(),
                 matcher: "to_have_value",
                 negated: false,
-                expected: "value is\n  equal to \"2\"".to_owned(),
-                actual: Some("\"3\"".to_owned()),
-                explanation: Some("Difference:\n-3\n+2".to_owned()),
+                expected: indoc! {r#"
+                    value is
+                      equal to "2""#}
+                .to_owned(),
+                actual: Some(r#""3""#.to_owned()),
+                explanation: Some(DIFFERENCE.to_owned()),
                 message: Some("two were added".to_owned()),
                 kept,
             })),
@@ -201,7 +218,7 @@ mod logs {
     fn a_check_says_what_it_found_unless_it_passed_or_never_ended() {
         let dir = Scratch::new();
         let said = "two were added".to_owned();
-        let why = "Difference:\n-3\n+2".to_owned();
+        let why = DIFFERENCE.to_owned();
         for (outcome, shown, found, notes) in [
             (
                 Some(Outcome::Failed),
@@ -227,7 +244,7 @@ mod logs {
             assert_eq!(line.outcome, shown);
             assert_eq!(line.found.is_some(), found, "{outcome:?}");
             assert_eq!(line.notes, notes, "{outcome:?}");
-            assert_eq!(line.text, "label `Total` value is equal to \"2\"");
+            assert_eq!(line.text, r#"label `Total` value is equal to "2""#);
             assert_eq!((line.depth, line.frames), (2, 2));
             let source = line.source.as_deref().expect("somewhere");
             assert!(source.ends_with("plays.scene.rs:7"), "{source}");
@@ -250,7 +267,12 @@ mod logs {
         })
         .collect();
         for (diff, names) in [
-            (Some("-a\n+b"), &["reference", "actual"][..]),
+            (
+                Some(indoc! {"
+                    -a
+                    +b"}),
+                &["reference", "actual"][..],
+            ),
             (None, &["reference", "actual", "diff"][..]),
         ] {
             let kept = Kept {
@@ -639,7 +661,7 @@ mod runs {
             results.close().expect("the report");
         }
         let manifest = |krate: &str| dir.path().join(krate).join("Cargo.toml");
-        fs::write(manifest("renamed"), "[package]\nname = \"now-named\"\n").expect("written");
+        fs::write(manifest("renamed"), package_named("now-named")).expect("written");
         fs::remove_dir_all(dir.path().join("gone")).expect("removed");
         fs::write(manifest("broken"), "being edited [").expect("written");
 
@@ -890,8 +912,8 @@ mod runs {
         drawn(&results, "plays::one", Some("of another version"));
         let path = results.output.results().join("smoke/plays/one.fragment");
         let fragment = fs::read_to_string(&path).expect("read");
-        let version = format!("\"gallery\":\"{}\"", env!("CARGO_PKG_VERSION"));
-        let other = fragment.replacen(&version, "\"gallery\":\"0.0.0\"", 1);
+        let version = format!(r#""gallery":"{}""#, env!("CARGO_PKG_VERSION"));
+        let other = fragment.replacen(&version, r#""gallery":"0.0.0""#, 1);
         assert_ne!(other, fragment);
         fs::write(&path, other).expect("written");
 
@@ -912,7 +934,7 @@ mod runs {
         let dir = Scratch::new();
         let results = dir.results("my_plays", "1", &["my_plays::one"]);
         let manifest = dir.path().join("my_plays/Cargo.toml");
-        fs::write(manifest, "[package]\nname = \"my-plays\"\n").expect("written");
+        fs::write(manifest, package_named("my-plays")).expect("written");
         drawn(&results, "my_plays::one", None);
         let other = dir.results("other", "1", &["other::one"]);
         drawn(&other, "other::one", None);

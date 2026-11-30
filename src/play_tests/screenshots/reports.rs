@@ -41,8 +41,11 @@ fn reported(
         manifest_dir: dir.to_owned(),
         renderer: "glow",
     };
-    let manifest_of_plays = "[package]\nname = \"plays\"\n";
-    std::fs::write(dir.join("Cargo.toml"), manifest_of_plays).expect("written");
+    let manifest_of_plays = toml::toml! {
+        [package]
+        name = "plays"
+    };
+    std::fs::write(dir.join("Cargo.toml"), manifest_of_plays.to_string()).expect("written");
     let warned = Arc::new(Mutex::new(Vec::new()));
     let warnings = Arc::clone(&warned);
     let results = Results::new(tested, [name.to_owned()], move |warning: &Diagnostic| {
@@ -70,7 +73,7 @@ fn reported(
 /// Everything the report in `dir/out` links to or shows.
 fn links(dir: &Utf8Path) -> Vec<String> {
     let page = std::fs::read_to_string(dir.join("out").join(PAGE)).expect("the report");
-    let mut links: Vec<String> = [" href=\"", " src=\""]
+    let mut links: Vec<String> = [r#" href=""#, r#" src=""#]
         .iter()
         .flat_map(|attribute| page.split(attribute).skip(1))
         .map(|rest| rest.split('"').next().unwrap_or_default().to_owned())
@@ -145,7 +148,7 @@ fn a_line_of_the_log_says_where_the_video_shows_it_begin() {
         assert!((seek - expected).abs() < 1e-9, "{seeks:?}, {expected}");
     }
     let page = std::fs::read_to_string(dir.join("out").join(PAGE)).expect("the report");
-    assert_eq!(page.matches("class=\"seek\"").count(), 3);
+    assert_eq!(page.matches(r#"class="seek""#).count(), 3);
 }
 
 #[test]
@@ -219,11 +222,11 @@ fn a_tree_that_changed_is_reported_with_its_lines() {
     reported(says_other, reads, &dir, Video::Off);
     let page = std::fs::read_to_string(dir.join("out").join(PAGE)).expect("the report");
     assert!(
-        page.contains("<span class=\"removed\"><span class=\"sign\">-"),
+        page.contains(r#"<span class="removed"><span class="sign">-"#),
         "{page}"
     );
     assert!(
-        page.contains("<span class=\"added\"><span class=\"sign\">+"),
+        page.contains(r#"<span class="added"><span class="sign">+"#),
         "{page}"
     );
     assert!(page.contains("Goodbye"), "{page}");

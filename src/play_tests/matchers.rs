@@ -135,10 +135,10 @@ fn the_report_logs_every_step_gesture_and_check_in_the_order_they_ran() {
         "{shot}"
     );
     let check = &log[2];
-    assert_eq!(check["subject"], "\"Name\"");
+    assert_eq!(check["subject"], r#""Name""#);
     assert_eq!(check["matcher"], "to_have_value");
-    assert_eq!(check["expected"], "value is equal to \"Ada\"");
-    assert_eq!(check["actual"], "\"Ada\"");
+    assert_eq!(check["expected"], r#"value is equal to "Ada""#);
+    assert_eq!(check["actual"], r#""Ada""#);
     assert_eq!(check["outcome"], "passed");
     assert!(
         check["at"]
@@ -161,9 +161,9 @@ fn a_failed_check_is_in_the_report_beside_the_one_reason() {
     }
     let failed = failed_shot(widgets, "misnamed-report", misnamed);
     assert_eq!(failed["check"]["matcher"], "to_have_value", "{failed}");
-    assert_eq!(failed["check"]["actual"], "\"Adam\"", "{failed}");
+    assert_eq!(failed["check"]["actual"], r#""Adam""#, "{failed}");
     assert_eq!(
-        failed.to_string().matches("\"reason\":").count(),
+        failed.to_string().matches(r#""reason":"#).count(),
         1,
         "only the failure's own reason is named so: {failed}"
     );
@@ -318,7 +318,7 @@ fn a_panic_while_polling_counts_as_not_yet_and_is_reported_if_it_lasts() {
     }
     let failed = failed_shot(widgets, "missing-poll", missing);
     assert!(
-        reason(&failed).contains("nothing matches \"Absent\""),
+        reason(&failed).contains(r#"nothing matches "Absent""#),
         "{failed}"
     );
 }
@@ -459,7 +459,12 @@ fn every_matcher_fails_saying_what_it_expected_and_what_it_found() {
         .filter_map(|(name, run, expected)| {
             let failed = failed_shot(states, name, run);
             let got = reason(&failed);
-            (got != expected).then(|| format!("{name}:\n  expected: {expected}\n  got:      {got}"))
+            (got != expected).then(|| {
+                indoc::formatdoc! {"
+                    {name}:
+                      expected: {expected}
+                      got:      {got}"}
+            })
         })
         .collect();
     assert!(wrong.is_empty(), "\n{}", wrong.join("\n"));

@@ -7,6 +7,9 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
+use indoc::{formatdoc, indoc};
+use toml::toml;
+
 struct Fixture {
     root: PathBuf,
 }
@@ -23,44 +26,64 @@ impl Fixture {
         ));
         fs::create_dir(&root).unwrap();
         let fixture = Self { root };
-        fixture.write(
-            "widget/Cargo.toml",
-            "[package]\nname = 'review-widget'\nversion = '0.1.0'\nedition = '2024'\n\
-             [lib]\ncrate-type = ['cdylib', 'rlib']\n\
-             [features]\nscene = []\n\
-             [workspace]\n",
-        );
+        let widget = toml! {
+            [package]
+            name = "review-widget"
+            version = "0.1.0"
+            edition = "2024"
+
+            [lib]
+            crate-type = ["cdylib", "rlib"]
+
+            [features]
+            scene = []
+
+            [workspace]
+        };
+        fixture.write("widget/Cargo.toml", &widget.to_string());
         fixture.write(
             "widget/src/lib.rs",
-            "#[cfg(feature = \"scene\")] pub fn scene() {}\npub fn ordinary() {}\n",
+            indoc! {r#"
+                #[cfg(feature = "scene")] pub fn scene() {}
+                pub fn ordinary() {}
+            "#},
         );
         let helper = toml::Value::String(env!("CARGO_MANIFEST_DIR").to_owned());
         for (name, dependency, source) in [
             (
                 "scenes",
-                "{ path = '../widget', features = ['scene'] }",
-                "pub fn scene() { review_widget::scene(); }\n",
+                toml! { path = "../widget" features = ["scene"] },
+                "pub fn scene() { review_widget::scene(); }",
             ),
             (
                 "optional",
-                "{ path = '../widget', optional = true }",
-                "pub fn ordinary() {}\n",
+                toml! { path = "../widget" optional = true },
+                "pub fn ordinary() {}",
             ),
         ] {
+            let dependency = toml::Value::Table(dependency);
             fixture.write(
                 &format!("{name}/Cargo.toml"),
-                &format!(
-                    "[package]\nname = 'review-{name}'\nversion = '0.1.0'\nedition = '2024'\n\
-                     [dependencies]\nreview-widget = {dependency}\n\
-                     [build-dependencies]\ngallery-build = {{ path = {helper} }}\n\
-                     [workspace]\n"
-                ),
+                &formatdoc! {r#"
+                    [package]
+                    name = "review-{name}"
+                    version = "0.1.0"
+                    edition = "2024"
+
+                    [dependencies]
+                    review-widget = {dependency}
+
+                    [build-dependencies]
+                    gallery-build = {{ path = {helper} }}
+
+                    [workspace]
+                "#},
             );
             fixture.write(
                 &format!("{name}/build.rs"),
-                "fn main() { gallery_build::discover_from_env(); }\n",
+                "fn main() { gallery_build::discover_from_env(); }",
             );
-            fixture.write(&format!("{name}/gallery.toml"), "scene_globs = []\n");
+            fixture.write(&format!("{name}/gallery.toml"), "scene_globs = []");
             fixture.write(&format!("{name}/src/lib.rs"), source);
             // Resolve against the versions already fetched for this test run, even when
             // the local registry also contains newer releases. Cargo prunes unused entries.
@@ -170,7 +193,10 @@ fn an_overwrite_warns_but_checks_and_unused_optional_dependencies_do_not() {
     success(fixture.cargo("widget", &["check", "--features", "scene"]));
     fixture.write(
         "scenes/gallery.toml",
-        "scene_globs = []\n# rerun discovery\n",
+        indoc! {"
+            scene_globs = []
+            # rerun discovery
+        "},
     );
     let first = success(fixture.cargo("scenes", &["build"]));
     assert!(

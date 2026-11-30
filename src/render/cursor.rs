@@ -226,7 +226,7 @@ mod tests {
             "foreign.svg",
             &format!(r#"{arrow}<foreignObject width="4" height="4"><p>Hi</p></foreignObject>"#),
         );
-        let text = svg("text.svg", &format!("{arrow}<text y=\"20\">A</text>"));
+        let text = svg("text.svg", &format!(r#"{arrow}<text y="20">A</text>"#));
         let hidden_layer = svg(
             "hidden-layer.svg",
             &format!(r#"{arrow}<g style="display:none"><text y="20">A</text></g>"#),

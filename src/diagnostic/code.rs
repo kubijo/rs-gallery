@@ -319,7 +319,7 @@ impl Perform for Splitter {
 
 #[cfg(test)]
 mod tests {
-    use indoc::indoc;
+    use indoc::{formatdoc, indoc};
     use miette::MietteSpanContents;
 
     use super::*;
@@ -384,7 +384,7 @@ mod tests {
         let third = kinds_on(&code, 2);
         assert!(third.contains(&("let", Kind::Keyword)), "{third:?}");
         assert!(third.contains(&("static", Kind::Label)), "{third:?}");
-        assert!(third.contains(&("r\"Ada\"", Kind::String)), "{third:?}");
+        assert!(third.contains(&(r#"r"Ada""#, Kind::String)), "{third:?}");
         let fourth = kinds_on(&code, 3);
         assert!(fourth.contains(&("assert_eq!", Kind::Macro)), "{fourth:?}");
         assert!(
@@ -397,7 +397,11 @@ mod tests {
 
     #[test]
     fn a_line_is_told_by_what_opened_before_it() {
-        let code = Code::of("a.rs", "/* one\n two */ let x = 1;\n").expect("a grammar");
+        let source = indoc! {"
+            /* one
+             two */ let x = 1;
+        "};
+        let code = Code::of("a.rs", source).expect("a grammar");
         let second = kinds_on(&code, 1);
         assert_eq!(
             second.first(),
@@ -414,7 +418,12 @@ mod tests {
 
     #[test]
     fn miette_is_given_each_line_of_its_window_in_pieces_that_make_it_up() {
-        let code = Code::of("a.rs", "/* one\n two */ let x = 1;\nlet y = 2;\n").expect("a grammar");
+        let source = indoc! {"
+            /* one
+             two */ let x = 1;
+            let y = 2;
+        "};
+        let code = Code::of("a.rs", source).expect("a grammar");
         let pieces = drawn(
             &Frame::coloured(code),
             1,
@@ -438,24 +447,34 @@ mod tests {
 
     #[test]
     fn marks_come_out_as_tokens_and_other_styles_are_dropped() {
-        let code = Code::of("a.rs", "let ü = \"é\";\n").expect("a grammar");
+        let written = r#"let ü = "é";"#;
+        let code = Code::of("a.rs", written).expect("a grammar");
         let frame = Frame::marked(code);
         let source = MietteSpanContents::new(b"", (0, 0).into(), 0, 0, 1);
         let mut state = frame.start_highlighter_state(&source);
         let line: String = state
-            .highlight_line("let ü = \"é\";")
+            .highlight_line(written)
             .iter()
             .map(ToString::to_string)
             .collect();
         let underlined = anstyle::Style::new().underline();
-        let drawn = format!("{underlined}× it{underlined:#}\n  1 │ {line}\n");
+        let drawn = formatdoc! {"
+            {underlined}× it{underlined:#}
+              1 │ {line}
+        "};
         let split = Highlighted::split(&drawn);
-        assert_eq!(split.text, "× it\n  1 │ let ü = \"é\";\n");
+        assert_eq!(
+            split.text,
+            indoc! {r#"
+                × it
+                  1 │ let ü = "é";
+            "#}
+        );
         let tokens: Vec<(&str, Kind)> = split
             .tokens
             .iter()
             .map(|token| (&split.text[token.start..token.end], token.kind))
             .collect();
-        assert_eq!(tokens, [("let", Kind::Keyword), ("\"é\"", Kind::String)]);
+        assert_eq!(tokens, [("let", Kind::Keyword), (r#""é""#, Kind::String)]);
     }
 }
