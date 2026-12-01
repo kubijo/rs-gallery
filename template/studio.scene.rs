@@ -46,6 +46,9 @@ impl Default for Poster {
 #[scene(default)]
 fn studio(ctx: &mut SceneCtx, ui: &mut Ui) {
     ctx.stage(ui, Stage::Fill.padding(0), |ui| {
+        // Dark whatever the catalog's theme: a stage that fills the canvas, lit,
+        // dazzles beside the dark window around it.
+        ui.style_mut().visuals = ui.ctx().style_of(egui::Theme::Dark).visuals.clone();
         let id = ui.make_persistent_id("studio-demo-state");
         let mut poster = ui.data_mut(|data| data.get_temp_mut_or_default::<Poster>(id).clone());
 
@@ -68,17 +71,21 @@ fn studio(ctx: &mut SceneCtx, ui: &mut Ui) {
     });
 }
 
-/// Pale bands of every swatch across the whole stage.
+/// Dim bands of every swatch across the whole stage.
 fn backdrop(ui: &Ui) {
+    // Toward a mid grey, not the darkest, so every band lands near one lightness.
+    let ground = ui.visuals().widgets.inactive.bg_fill;
+    // Ink has no hue to show: its band would only be a dark gap among the colours.
+    let hues: Vec<_> = SWATCHES.iter().filter(|(name, _)| *name != "Ink").collect();
     let full = ui.max_rect();
-    let width = full.width() / SWATCHES.len() as f32;
-    for (at, (_, colour)) in SWATCHES.iter().enumerate() {
+    let width = full.width() / hues.len() as f32;
+    for (at, (_, colour)) in hues.into_iter().enumerate() {
         let band = egui::Rect::from_min_size(
             full.min + egui::vec2(width * at as f32, 0.0),
             egui::vec2(width, full.height()),
         );
         ui.painter()
-            .rect_filled(band, 0.0, colour.lerp_to_gamma(egui::Color32::WHITE, 0.7));
+            .rect_filled(band, 0.0, gallery::mix(*colour, ground, 0.65));
     }
 }
 

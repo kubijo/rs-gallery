@@ -67,7 +67,7 @@ pub(crate) fn open_apart<A: eframe::App + 'static>(
 
 /// A renderer drawing a harness's frames without the cursor egui_kittest adds to them:
 /// a screenshot has no cursor, as a real one has none, and a recording draws gallery's own.
-struct Cursorless<R>(R);
+pub(crate) struct Cursorless<R>(pub(crate) R);
 
 impl<R: egui_kittest::TestRenderer> egui_kittest::TestRenderer for Cursorless<R> {
     fn setup_eframe(&self, cc: &mut eframe::CreationContext<'_>, frame: &mut eframe::Frame) {

@@ -44,7 +44,7 @@ mkdir -p "$out"
 
 cargo generate --path "$repo/template" --destination "$repo/.tmp" --name demo-profile --no-workspace \
     --vcs none --silent --define gallery_git=LOCAL --define scene_globs='*.scene.rs' \
-    --define title='gallery profile'
+    --define title='Gallery profile'
 
 sed -i \
     -e "s#gallery = { git = \"LOCAL\" }#gallery = { path = \"$repo\" }#" \

@@ -41,7 +41,7 @@ mkdir -p "$repo/.tmp"
 # with paths shortened to initials (`~/d/k/r/.tmp/demo-wgpu`).
 if ! generated=$(cargo generate --path "$repo/template" --destination "$repo/.tmp" \
     --name "demo-$variant" --no-workspace --vcs none --silent --define gallery_git=LOCAL \
-    --define scene_globs='*.scene.rs' --define title="gallery demo ($variant)" 2>&1); then
+    --define scene_globs='*.scene.rs' --define title="Gallery demo ($variant)" 2>&1); then
     printf '%s\n' "$generated" >&2
     exit 1
 fi

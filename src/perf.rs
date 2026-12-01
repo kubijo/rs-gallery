@@ -5,7 +5,10 @@
 
 use std::time::{Duration, Instant};
 
-use crate::{HAIRLINE, MUTED, header_bar, header_title};
+use crate::{
+    chrome, theme,
+    theme::space::{INSET, ITEM},
+};
 
 const TABLE_ROW_H: f32 = 18.0;
 const TABLE_LABEL_W: f32 = 96.0;
@@ -15,10 +18,6 @@ pub(crate) const PERF_WINDOW_SIZE: [f32; 2] = [380.0, 240.0 + crate::window::TIT
 const PERF_GRID: egui::Color32 = egui::Color32::from_rgba_premultiplied(0x50, 0x50, 0x50, 0x80);
 const PERF_GRID_LABEL: egui::Color32 =
     egui::Color32::from_rgba_premultiplied(0x70, 0x70, 0x70, 0xA0);
-/// Bar colours by frame time: green ≤ 60 fps, yellow ≤ 30 fps, red below.
-const PERF_GOOD: egui::Color32 = egui::Color32::from_rgb(0x4C, 0xAF, 0x50);
-const PERF_WARN: egui::Color32 = egui::Color32::from_rgb(0xE0, 0xB0, 0x30);
-const PERF_BAD: egui::Color32 = egui::Color32::from_rgb(0xD9, 0x3A, 0x3A);
 
 /// Park the perf window beside the shell rather than over it, flipping left when the monitor has no
 /// room. `None` when the shell's geometry is unknown — Wayland never reports it — leaving it to the WM.
@@ -99,20 +98,17 @@ impl PerfStats {
 }
 
 pub(crate) fn render_performance(ui: &mut egui::Ui, perf: &PerfStats) {
-    {
-        let mut header = header_bar(ui);
-        header.label(header_title("Performance"));
-    }
+    chrome::Bar::titled("Performance").show(ui, |_| {});
 
-    ui.add_space(6.0);
+    ui.add_space(ITEM);
     render_metric_table(ui, perf);
 
     // Taken as a rect rather than through a `horizontal`, whose cross-axis sizing caps the height.
-    ui.add_space(6.0);
+    ui.add_space(ITEM);
     let left = ui.available_rect_before_wrap();
     let plot = egui::Rect::from_min_max(
-        egui::pos2(left.left() + 6.0, left.top()),
-        egui::pos2(left.right() - 6.0, left.bottom() - 6.0),
+        egui::pos2(left.left() + INSET, left.top()),
+        egui::pos2(left.right() - INSET, left.bottom() - INSET),
     );
     ui.allocate_rect(plot, egui::Sense::hover());
     render_sparkline(ui, &perf.costs, perf.write_idx, plot);
@@ -130,13 +126,13 @@ fn render_metric_table(ui: &mut egui::Ui, perf: &PerfStats) {
 
     let avail = ui.available_rect_before_wrap();
     let table = egui::Rect::from_min_size(
-        egui::pos2(avail.left() + 6.0, avail.top()),
-        egui::vec2(avail.width() - 12.0, TABLE_ROW_H * rows.len() as f32),
+        egui::pos2(avail.left() + INSET, avail.top()),
+        egui::vec2(avail.width() - 2.0 * INSET, TABLE_ROW_H * rows.len() as f32),
     );
     ui.allocate_rect(table, egui::Sense::hover());
 
     let painter = ui.painter();
-    let rule = egui::Stroke::new(1.0, HAIRLINE);
+    let rule = egui::Stroke::new(1.0, theme::line::DIVIDER);
     painter.rect_stroke(table, 0.0, rule, egui::StrokeKind::Inside);
     let divider = table.left() + TABLE_LABEL_W;
     painter.vline(divider, table.y_range(), rule);
@@ -148,18 +144,18 @@ fn render_metric_table(ui: &mut egui::Ui, perf: &PerfStats) {
         }
         let mid = top + TABLE_ROW_H / 2.0;
         painter.text(
-            egui::pos2(table.left() + 8.0, mid),
+            egui::pos2(table.left() + ITEM, mid),
             egui::Align2::LEFT_CENTER,
             name,
             font.clone(),
-            MUTED,
+            theme::text::FAINT,
         );
         painter.text(
-            egui::pos2(divider + 8.0, mid),
+            egui::pos2(divider + ITEM, mid),
             egui::Align2::LEFT_CENTER,
             reading,
             font.clone(),
-            egui::Color32::WHITE,
+            theme::text::NORMAL,
         );
         top += TABLE_ROW_H;
     }
@@ -191,7 +187,7 @@ fn render_sparkline(ui: &egui::Ui, costs: &[f32; 30], write_idx: usize, rect: eg
     ui.painter().rect_stroke(
         border_rect,
         0.0,
-        egui::Stroke::new(1.0, HAIRLINE),
+        egui::Stroke::new(1.0, theme::line::DIVIDER),
         egui::StrokeKind::Outside,
     );
 
@@ -229,12 +225,13 @@ fn render_sparkline(ui: &egui::Ui, costs: &[f32; 30], write_idx: usize, rect: eg
         if bar_h < 0.5 {
             continue;
         }
+        // How the frame's time sits against 60 and 30 frames a second.
         let color = if t <= 1.0 / 60.0 {
-            PERF_GOOD
+            theme::status::OK
         } else if t <= 1.0 / 30.0 {
-            PERF_WARN
+            theme::status::WARN
         } else {
-            PERF_BAD
+            theme::status::BAD
         };
         let bar_top = (spark_bottom - bar_h).floor();
         let bar_rect = egui::Rect::from_min_size(

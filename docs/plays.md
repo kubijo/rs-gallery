@@ -143,13 +143,27 @@ one marked orange in its place, and the run on the right. Its log fills in as it
 and a failure says why, in which step, from which line, with what was on screen.
 
 While a play runs, the window is the play's: the scene's header turns orange in place of its toggles and names the play,
-its step and its progress; the canvas is outlined; none of your pointer or keyboard reaches the window, and its
-shortcuts wait. Space pauses the play once its gesture is over, Space again resumes it, and Esc stops it. Paused, your
-pointer works anywhere but the canvas: Resume, Step to the next step's end, Restart and Stop are buttons then, and once
-the play is over, Run again repeats it and Reset clears it. The canvas never moves under a play: the panels around it,
-the window's size and the global knobs hold still until it is over. A play takes over with nothing of yours held down,
-lets go of what it held when it stops, and hands your modifiers back. New scene code under `--hot` runs the last play
-again. Pop out moves the section into a window of its own, whose buttons work while the play goes on.
+its step and its progress; the canvas is outlined; the play's pointer is drawn where it is, as a recording draws it,
+pressed while it holds a button; none of your pointer or keyboard reaches the window, and its shortcuts wait. Space
+pauses the play once its gesture is over, Space again resumes it, and Esc stops it. Paused, your pointer works anywhere
+but the canvas: Resume, Step to the next step's end, Restart and Stop are buttons then, and once the play is over, Run
+again repeats it and Reset clears it. The canvas never moves under a play that is going: the panels around it and the
+window keep their size, and can be sized again while it is paused, as a play resumed aims afresh. The panels stay open
+and the global knobs hold still until it is over. A play takes over with nothing of yours held down, lets go of what it
+held when it stops, and hands your modifiers back. New scene code under `--hot` runs the last play again. Pop out moves
+the section into a window of its own, whose buttons work while the play goes on.
+
+A step in the run's log is a button: a click stands the play paused at that step's end. For a step already over the play
+runs again from the start, at full speed whatever its pace is set to; for one still ahead it plays on from where it is.
+The steps ahead are listed dimmed, as the play's longest run so far logged them. To watch a step happen, go to the one
+before it and Step. Resume, Step, a pause or a stop on the way there end the errand.
+
+A play is over in a second or two, too fast to follow, so the section's header has a slider to slow it by, its speed
+shown on hover: at a half, a quarter or an eighth each of the play's frames takes that many of the window's, and the
+play rests before each gesture and at each step's end. Its clicks stay clicks, and it draws the frames it would at full
+speed. A click on the speed it reads, or a double click on the slider, goes back to full speed. The pace can be changed
+while a play is paused, or from the popped-out window as it goes. It is the window's alone and lasts as long as the
+window is open: a test, a capture and a recording run as they always did.
 
 A live run is for watching and debugging; the headless run's verdict is the one that counts. Live frames follow the
 display, so a scene that depends on time can differ, and a screenshot or tree check is skipped, showing its committed

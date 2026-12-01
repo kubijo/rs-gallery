@@ -10,10 +10,12 @@ use binpack2d::{
 };
 
 use crate::{
-    HEADER_BG, PANEL_BG,
     diagnostic::Diagnostic,
     render::{Size, open},
 };
+
+/// What the captures are laid out on: a step off the canvas each was drawn on, so a capture's edge shows.
+const GROUND: egui::Color32 = egui::Color32::from_gray(0x26);
 
 /// One capture, waiting to be placed.
 pub(crate) struct Panel {
@@ -468,7 +470,7 @@ impl Sheet {
 impl eframe::App for Sheet {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         egui::CentralPanel::default()
-            .frame(egui::Frame::NONE.fill(HEADER_BG))
+            .frame(egui::Frame::NONE.fill(GROUND))
             .show(ui, |ui| {
                 let caption = ui.visuals().weak_text_color();
                 let painter = ui.painter();
@@ -488,7 +490,7 @@ impl eframe::App for Sheet {
                     );
                     // The panels carry their own background, so this only guards against a capture
                     // with transparency letting the sheet show through it.
-                    painter.rect_filled(panel, 0.0, PANEL_BG);
+                    painter.rect_filled(panel, 0.0, crate::theme::surface::CANVAS);
                     painter.image(
                         texture.id(),
                         panel,

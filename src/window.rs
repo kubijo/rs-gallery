@@ -1,28 +1,29 @@
 //! Gallery-owned native-window chrome: title-bar controls and borderless resize hit targets.
 
-use crate::{HAIRLINE, HEADER_BG, Icons, MUTED, PANEL_BG};
+use crate::{
+    Icons, theme,
+    theme::space::{INLINE, INSET, ITEM},
+};
 
-pub(crate) const TITLE_BAR_H: f32 = 28.0;
+pub(crate) const TITLE_BAR_H: f32 = theme::size::TITLE_BAR;
 const ACTION_W: f32 = 32.0;
 const ACTIONS_W: f32 = ACTION_W * 3.0;
-const ICON_SIZE: f32 = 12.0;
 const TITLE_ICON_SIZE: f32 = 16.0;
 const TITLE_ICON_GAP: f32 = 6.0;
-/// How wide [`type_scale`] is, its frame counted.
-const TYPE_SCALE_W: f32 = 104.0;
+/// How wide [`type_scale`] is at most, its sides counted.
+const TYPE_SCALE_W: f32 = 212.0;
 /// The least of a title the bar keeps, and so the least it is dragged by.
 const TITLE_LEAST: f32 = 48.0;
 /// The narrowest a window holds its icon, that much of its title,
 /// its type scale and its buttons whole.
 pub(crate) const MIN_WIDTH: f32 =
-    8.0 + TITLE_ICON_SIZE + TITLE_ICON_GAP + TITLE_LEAST + 12.0 + TYPE_SCALE_W + 4.0 + ACTIONS_W;
+    ITEM + TITLE_ICON_SIZE + TITLE_ICON_GAP + TITLE_LEAST + INSET + TYPE_SCALE_W + ITEM + ACTIONS_W;
 /// The least a window is, in points.
 pub(crate) const MIN_SIZE: egui::Vec2 = egui::vec2(MIN_WIDTH, 4.0 * TITLE_BAR_H);
 const EDGE_W: f32 = 6.0;
 const CORNER_W: f32 = 12.0;
 const DOUBLE_CLICK_DELAY: f64 = 0.3;
 const DOUBLE_CLICK_DISTANCE: f32 = 6.0;
-const CLOSE_HOVER: egui::Color32 = egui::Color32::from_rgb(0xC4, 0x2B, 0x1C);
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum Action {
@@ -84,15 +85,11 @@ fn title_bar_inner(
 
     // Compositors may withdraw native focus while moving decorationless windows.
     outer_border(ui.ctx());
-    ui.painter().rect_filled(rect, 0.0, PANEL_BG);
-    ui.painter().hline(
-        rect.x_range(),
-        rect.bottom(),
-        egui::Stroke::new(1.0, HAIRLINE),
-    );
+    ui.painter()
+        .rect_filled(rect, 0.0, theme::surface::TITLE_BAR);
 
     let controls = controls_rect(rect);
-    let mut title_left = rect.left() + 8.0;
+    let mut title_left = rect.left() + ITEM;
     if let Some(icon) = title_icon {
         let icon_rect = egui::Rect::from_min_size(
             egui::pos2(title_left, rect.center().y - TITLE_ICON_SIZE / 2.0),
@@ -107,21 +104,29 @@ fn title_bar_inner(
         title_left = icon_rect.right() + TITLE_ICON_GAP;
     }
 
-    let title_font = egui::FontId::proportional(11.0);
+    let title_font = egui::FontId::new(
+        theme::size::WINDOW_TITLE_TEXT,
+        theme::shell_family(ui, crate::fonts::SHELL),
+    );
     let title_width = ui
         .painter()
-        .layout_no_wrap(title.to_owned(), title_font.clone(), egui::Color32::WHITE)
+        .layout_no_wrap(title.to_owned(), title_font.clone(), theme::text::NORMAL)
         .size()
         .x;
     // The title gives way to what the bar holds, down to a stub of it:
     // the title's place is also what the window is dragged by.
-    let kept = title_width.min(TITLE_LEAST) + 12.0;
-    let toolbar_left = (title_left + kept).min(controls.left() - 4.0);
+    let kept = title_width.min(TITLE_LEAST) + INSET;
+    let toolbar_right = controls.left() - ITEM;
+    let toolbar_left = (title_left + kept).min(toolbar_right);
     let toolbar_rect = egui::Rect::from_min_max(
         egui::pos2(toolbar_left, rect.top()),
-        egui::pos2(controls.left() - 4.0, rect.bottom()),
+        egui::pos2(toolbar_right, rect.bottom()),
     );
     let contents_left = if let Some(add_contents) = add_contents {
+        let mut parting = ui.new_child(egui::UiBuilder::new().max_rect(
+            egui::Rect::from_x_y_ranges(toolbar_right..=controls.left(), rect.y_range()),
+        ));
+        crate::chrome::separator(&mut parting, theme::line::SEPARATOR);
         let mut contents = ui.new_child(
             egui::UiBuilder::new()
                 .id_salt("gallery-window-toolbar")
@@ -140,7 +145,7 @@ fn title_bar_inner(
 
     let drag_rect = egui::Rect::from_min_max(
         rect.min,
-        egui::pos2((contents_left - 4.0).max(rect.left()), rect.bottom()),
+        egui::pos2((contents_left - INLINE).max(rect.left()), rect.bottom()),
     );
     let drag = ui
         .interact(
@@ -192,13 +197,13 @@ fn title_bar_inner(
     );
 
     ui.painter()
-        .with_clip_rect(drag_rect.shrink2(egui::vec2(8.0, 0.0)))
+        .with_clip_rect(drag_rect.shrink2(egui::vec2(ITEM, 0.0)))
         .text(
             egui::pos2(title_left, drag_rect.center().y),
             egui::Align2::LEFT_CENTER,
             title,
             title_font,
-            egui::Color32::WHITE,
+            theme::text::NORMAL,
         );
 
     // Wayland needs the button-press serial while the implicit pointer grab is live.
@@ -243,7 +248,7 @@ fn outer_border(ctx: &egui::Context) {
     ctx.layer_painter(layer).rect_stroke(
         ctx.viewport_rect(),
         0.0,
-        egui::Stroke::new(1.0, HAIRLINE),
+        egui::Stroke::new(1.0, theme::line::DIVIDER),
         egui::StrokeKind::Inside,
     );
 }
@@ -301,27 +306,16 @@ fn control(
     icon: &crate::svg::Icon,
     danger: bool,
 ) -> egui::Response {
-    let response = ui.interact(rect, ui.make_persistent_id(id), egui::Sense::click());
-    response.widget_info(|| {
-        egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), label)
-    });
-    let fill = if response.is_pointer_button_down_on() || response.hovered() {
-        if danger { CLOSE_HOVER } else { HEADER_BG }
+    let hot = if danger {
+        theme::accent::DANGER
     } else {
-        PANEL_BG
+        theme::state::HOVER
     };
-    ui.painter().rect_filled(rect, 0.0, fill);
-    icon.paint(
-        ui.painter(),
-        egui::Rect::from_center_size(rect.center(), egui::Vec2::splat(ICON_SIZE)),
-        if response.hovered() {
-            egui::Color32::WHITE
-        } else {
-            MUTED
-        },
-    );
-    response
-        .on_hover_cursor(egui::CursorIcon::PointingHand)
+    crate::chrome::IconCell::new(icon, label)
+        .id_salt(id)
+        .fill(Some(theme::surface::TITLE_BAR), hot)
+        .ink(theme::text::FAINT, theme::text::NORMAL)
+        .show_at(ui, rect)
         .on_hover_text(label)
 }
 
@@ -333,24 +327,6 @@ pub(crate) enum TypeScale {
     Catalogs,
 }
 
-/// The next tenth over `scale` when `larger`, else
-/// the one under it; `None` where that leaves `range`.
-pub(crate) fn type_step(
-    scale: f32,
-    larger: bool,
-    range: &std::ops::RangeInclusive<f32>,
-) -> Option<f32> {
-    // Off a tenth by a float's error is still that tenth.
-    const NEAR: f32 = 1e-3;
-    let tenths = scale * 10.0;
-    let next = if larger {
-        (tenths + NEAR).floor() + 1.0
-    } else {
-        (tenths - NEAR).ceil() - 1.0
-    } / 10.0;
-    range.contains(&next).then_some(next)
-}
-
 /// What [`type_scale`] shows: the scale prose is read at,
 /// and whether the reader chose it over the catalog's own.
 #[derive(Clone, Copy)]
@@ -359,116 +335,54 @@ pub(crate) struct Reads {
     pub(crate) chosen: bool,
 }
 
-/// The reader's control over prose's type, in a frame of its own:
-/// smaller, what it sizes and by how much, larger.
-/// A click between the two goes back to the catalog's own.
+/// The reader's control over prose's type: the tenths of `range`, larger to the right.
+/// A size of the reader's own reads as a link, and a click on it goes back to the catalog's.
+/// With what was asked, the place it took in the bar.
 pub(crate) fn type_scale(
     ui: &mut egui::Ui,
     icons: &Icons,
     Reads { scale, chosen }: Reads,
     range: &std::ops::RangeInclusive<f32>,
-) -> Option<TypeScale> {
-    /// Phosphor's regular strokes are a sixteenth of the icon wide:
-    /// at 16 they are a whole pixel, and under it they are drawn as a blur.
-    const GLYPH: f32 = 16.0;
-    const SLOT: f32 = GLYPH + 6.0;
-    /// As wide as the longest it reads, so a step moves nothing beside it.
-    const PERCENT_WIDTH: f32 = 36.0;
-
-    let step = |ui: &mut egui::Ui, larger: bool| {
-        let (label, icon) = if larger {
-            ("Larger prose", &icons.type_larger)
+) -> (Option<TypeScale>, egui::Rect) {
+    let tenths = |scale: f32| (scale * 10.0).round();
+    let last = tenths(*range.end());
+    let scales: Vec<f32> = std::iter::successors(Some(tenths(*range.start())), |at| Some(at + 1.0))
+        .take_while(|at| *at <= last)
+        .map(|at| at / 10.0)
+        .collect();
+    let percent = |scale: f32| format!("{:.0}%", scale * 100.0);
+    let steps: Vec<String> = scales.iter().copied().map(percent).collect();
+    let off = |step: &f32| (step - scale).abs();
+    let nearest = scales
+        .iter()
+        .enumerate()
+        .min_by(|(_, one), (_, other)| off(one).total_cmp(&off(other)));
+    let shown = crate::stepped::Stepped {
+        icon: &icons.type_size,
+        sets: "Prose size",
+        steps: &steps,
+        at: nearest.map_or(0, |(at, _)| at),
+        reads: &percent(scale),
+        hint: if chosen {
+            "Prose type size, your own. Click the size, or double-click the slider, for the catalog's."
         } else {
-            ("Smaller prose", &icons.type_smaller)
-        };
-        let next = type_step(scale, larger, range);
-        let sense = if next.is_some() {
-            egui::Sense::click()
-        } else {
-            egui::Sense::hover()
-        };
-        let (rect, response) = ui.allocate_exact_size(egui::Vec2::splat(SLOT), sense);
-        response.widget_info(|| {
-            egui::WidgetInfo::labeled(egui::WidgetType::Button, next.is_some(), label)
-        });
-        let ink = match next {
-            None => MUTED,
-            Some(_) if response.hovered() => {
-                let lit = ui.visuals().widgets.hovered.weak_bg_fill;
-                ui.painter().rect_filled(rect, 0.0, lit);
-                egui::Color32::WHITE
-            }
-            Some(_) => ui.visuals().strong_text_color(),
-        };
-        let drawn = egui::Rect::from_center_size(rect.center(), egui::Vec2::splat(GLYPH));
-        icon.paint(ui.painter(), drawn, ink);
-        let response = response.on_hover_text(label);
-        let clicked = next.is_some() && response.on_hover_cursor(POINTING).clicked();
-        next.filter(|_| clicked).map(TypeScale::To)
-    };
-
-    let frame = egui::Frame::new()
-        .fill(HEADER_BG)
-        .stroke(egui::Stroke::new(1.0, HAIRLINE));
-    // No taller than its buttons: a frame left the bar's whole height fills it.
-    // Its whole width, as a frame given less sets its content past the right edge.
-    let hugging = egui::vec2(3.0 * SLOT + PERCENT_WIDTH, SLOT) + frame.total_margin().sum();
+            "Prose type size, the catalog's own."
+        },
+        held: "Prose is at the catalog's own size while a play runs.",
+        back: chosen.then_some("The catalog's prose size"),
+    }
+    .show(ui);
     debug_assert!(
-        (hugging.x - TYPE_SCALE_W).abs() < 0.5,
-        "the window's least width counts the type scale as {TYPE_SCALE_W} wide, not {}",
-        hugging.x
+        shown.rect.width() <= TYPE_SCALE_W,
+        "the window's least width counts the type scale as {TYPE_SCALE_W} wide at most, not {}",
+        shown.rect.width()
     );
-    // Left to right in a block of its own, so Tab walks it as it reads.
-    let reading = egui::Layout::left_to_right(egui::Align::Center);
-    ui.allocate_ui_with_layout(hugging, reading, |ui| {
-        frame
-            .show(ui, |ui| {
-                ui.spacing_mut().item_spacing.x = 0.0;
-                let smaller = step(ui, false);
-                // The icon and the size it reads are one button, and one stop for Tab.
-                let read = format!("{:.0}%", scale * 100.0);
-                let both = egui::vec2(SLOT + PERCENT_WIDTH, SLOT);
-                let (rect, reset) = ui.allocate_exact_size(both, egui::Sense::click());
-                let enabled = ui.is_enabled();
-                reset.widget_info(|| {
-                    let label = format!("Prose size {read}");
-                    egui::WidgetInfo::labeled(egui::WidgetType::Button, enabled, label)
-                });
-                // The reader's own choice reads apart from the catalog's, which a click goes back to.
-                let ink = if chosen {
-                    ui.visuals().hyperlink_color
-                } else {
-                    ui.visuals().strong_text_color()
-                };
-                let (icon, percent) = rect.split_left_right_at_x(rect.left() + SLOT);
-                let drawn = egui::Rect::from_center_size(icon.center(), egui::Vec2::splat(GLYPH));
-                icons.type_size.paint(ui.painter(), drawn, ink);
-                ui.painter().text(
-                    percent.center(),
-                    egui::Align2::CENTER_CENTER,
-                    &read,
-                    egui::FontId::proportional(12.0),
-                    ink,
-                );
-                let reset = reset
-                    .on_hover_cursor(POINTING)
-                    .on_hover_text(if chosen {
-                        "Prose type size, your own. Click for the catalog's."
-                    } else {
-                        "Prose type size, the catalog's own."
-                    })
-                    .on_disabled_hover_text("Prose is at the catalog's own size while a play runs.")
-                    .clicked()
-                    .then_some(TypeScale::Catalogs);
-                let larger = step(ui, true);
-                smaller.or(reset).or(larger)
-            })
-            .inner
-    })
-    .inner
+    let asked = shown.asked.map(|asked| match asked {
+        crate::stepped::Asked::Step(at) => TypeScale::To(scales[at]),
+        crate::stepped::Asked::Back => TypeScale::Catalogs,
+    });
+    (asked, shown.rect)
 }
-
-const POINTING: egui::CursorIcon = egui::CursorIcon::PointingHand;
 
 /// Translate one chrome action into the native viewport operation it represents.
 pub(crate) fn apply(
@@ -506,6 +420,40 @@ pub(crate) fn apply(
         Action::Close => egui::ViewportCommand::Close,
     };
     ctx.send_viewport_cmd(command);
+}
+
+/// The inside of a window of the shell's own beside its main one, decorationless as that is:
+/// the shell's look, gallery's title bar over `body`, and the bar's drag, maximize and edge resize.
+/// Whether it was asked to close, by its bar or the window manager, and what `body` gave back.
+pub(crate) fn shell_window<R>(
+    ui: &mut egui::Ui,
+    fallback_title: &str,
+    window_icon: Option<&egui::TextureHandle>,
+    icons: &Icons,
+    body: impl FnOnce(&mut egui::Ui) -> R,
+) -> (bool, R) {
+    let (title, maximized) = state(ui.ctx(), fallback_title);
+    theme::chrome(ui);
+    let mut action = None;
+    let inner = egui::CentralPanel::default()
+        .frame(egui::Frame::NONE.fill(theme::surface::PANEL))
+        .show(ui, |ui| {
+            action = egui::Panel::top(ui.id().with("gallery-window-titlebar"))
+                .exact_size(TITLE_BAR_H)
+                .frame(egui::Frame::NONE)
+                .show(ui, |ui| {
+                    title_bar(ui, &title, maximized, window_icon, icons)
+                })
+                .inner;
+            body(ui)
+        })
+        .inner;
+    // eframe exposes no native window handle to a viewport beside the main one.
+    apply(ui.ctx(), action, maximized, |_| {});
+    resize(ui.ctx());
+    let closed =
+        action == Some(Action::Close) || ui.input(|input| input.viewport().close_requested());
+    (closed, inner)
 }
 
 pub(crate) fn state(ctx: &egui::Context, fallback_title: &str) -> (String, bool) {
@@ -620,37 +568,6 @@ mod tests {
         egui::Rect::from_min_max(egui::Pos2::ZERO, egui::Pos2::new(200.0, 120.0));
 
     #[test]
-    fn a_type_step_is_the_next_tenth_and_stops_at_the_ranges_ends() {
-        let range = 0.8..=1.5;
-        let stepped = |scale, larger| type_step(scale, larger, &range);
-        assert_eq!(
-            (stepped(1.0, true), stepped(1.0, false)),
-            (Some(1.1), Some(0.9))
-        );
-        assert_eq!(
-            (stepped(1.25, true), stepped(1.25, false)),
-            (Some(1.3), Some(1.2)),
-            "from between two tenths, to the nearest either way"
-        );
-        assert_eq!(
-            (stepped(1.5, true), stepped(0.8, false)),
-            (None, None),
-            "no further than the range"
-        );
-        let mut scale = 0.8;
-        let mut walked = vec![scale];
-        while let Some(next) = stepped(scale, true) {
-            scale = next;
-            walked.push(scale);
-        }
-        assert_eq!(
-            walked,
-            [0.8, 0.9, 1.0, 1.1, 1.2, 1.3, 1.4, 1.5],
-            "every tenth on the way up, none twice"
-        );
-    }
-
-    #[test]
     fn corners_take_precedence_over_edges() {
         assert_eq!(
             resize_target(BOUNDS, egui::pos2(4.0, 8.0)),
@@ -711,8 +628,35 @@ mod tests {
     }
 
     #[test]
+    fn the_maximize_control_stays_one_widget_whichever_way_it_reads() {
+        use kittest::NodeT as _;
+
+        let icons = Icons::load();
+        let mut harness = egui_kittest::Harness::new_ui_state(
+            move |ui, maximized: &mut bool| {
+                title_bar(ui, "gallery", *maximized, None, &icons);
+            },
+            false,
+        );
+        harness.run();
+        let maximize = harness
+            .get_by_label("Maximize window")
+            .accesskit_node()
+            .id();
+        *harness.state_mut() = true;
+        harness.run();
+        assert_eq!(
+            harness.get_by_label("Restore window").accesskit_node().id(),
+            maximize,
+            "its label changed, the widget did not"
+        );
+    }
+
+    #[test]
     fn a_bar_holding_more_than_it_has_room_for_keeps_a_stub_of_its_title_to_be_dragged_by() {
         let icons = Icons::load();
+        let took = Rc::new(std::cell::Cell::new(egui::Rect::NOTHING));
+        let placed = took.clone();
         let mut harness = egui_kittest::Harness::builder()
             .with_size(egui::vec2(MIN_WIDTH, 200.0))
             .build_ui(move |ui| {
@@ -727,7 +671,8 @@ mod tests {
                             scale: 1.0,
                             chosen: false,
                         };
-                        type_scale(ui, &icons, reads, &(0.8..=1.5));
+                        let (_, took) = type_scale(ui, &icons, reads, &(0.8..=1.5));
+                        placed.set(took);
                         // More than the bar has left beside the type scale.
                         ui.allocate_exact_size(egui::vec2(300.0, 10.0), egui::Sense::hover());
                     },
@@ -739,14 +684,10 @@ mod tests {
             drag.width() >= TITLE_LEAST,
             "room to drag the window by, clear of its {EDGE_W}-point resize edge: {drag:?}"
         );
-        let (smaller, larger) = (
-            harness.get_by_label("Smaller prose").rect(),
-            harness.get_by_label("Larger prose").rect(),
-        );
+        let took = took.get();
         assert!(
-            drag.right() <= smaller.left() && larger.right() <= MIN_WIDTH - ACTIONS_W,
-            "and the type scale whole between it and the window's buttons: \
-             {drag:?} {smaller:?} {larger:?}"
+            drag.right() <= took.left() && took.right() <= MIN_WIDTH - ACTIONS_W,
+            "and the type scale whole between it and the window's buttons: {drag:?} {took:?}"
         );
     }
 
@@ -1031,8 +972,8 @@ mod tests {
             .focused = Some(false);
         harness.step();
 
-        assert!(paints(&harness, PANEL_BG));
-        assert!(paints_border(&harness, HAIRLINE));
+        assert!(paints(&harness, theme::surface::TITLE_BAR));
+        assert!(paints_border(&harness, theme::line::DIVIDER));
     }
 
     fn paints_border(harness: &egui_kittest::Harness<'_>, color: egui::Color32) -> bool {

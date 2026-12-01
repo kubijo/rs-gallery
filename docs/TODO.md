@@ -4,7 +4,7 @@
 
 ### Frame-cost meter
 
-The perf window (`gallery · perf`) shows what a frame costs the CPU to build.
+The perf window (`Performance`) shows what a frame costs the CPU to build.
 
 - [ ] GPU paint cost via wgpu `TIMESTAMP_QUERY` (async readback, N frames later) as a second reading.
 

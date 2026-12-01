@@ -20,8 +20,8 @@ Upgrading from 0.16: [docs/MIGRATING.md](docs/MIGRATING.md#from-016).
   `just showcase` ([recording](docs/recording.md)).
 - **Catalog tests**: `gallery::test_main!` makes every scene and play a test, with an HTML report and failing plays'
   videos ([testing](docs/testing.md), [existing instances](docs/MIGRATING.md#catalog-tests-in-an-existing-instance)).
-- **Interactions panel** runs a scene's plays live on its canvas
-  ([watching](docs/plays.md#watching-a-play-in-the-window)).
+- **Interactions panel** runs a scene's plays live on its canvas, the play's pointer drawn, at a speed slow enough to
+  follow when one is picked, and to any step's end on a click ([watching](docs/plays.md#watching-a-play-in-the-window)).
 - **A play's log shows as it runs**, set by `--steps`, `--log`, `GALLERY_LOG` and `[plays]`; a failed play no longer
   stops the run ([capturing](docs/plays.md#capturing-a-play)).
 - **Catalog defaults**: `gallery.toml`'s `[render]` for every shot ([rendering](docs/rendering.md)).
@@ -34,11 +34,17 @@ Upgrading from 0.16: [docs/MIGRATING.md](docs/MIGRATING.md#from-016).
   highlighted code and LaTeX formulas, wrapped at a width that reads ([prose](docs/scenes.md#prose)). Its type is scaled
   by `[render] prose_scale`, and by each reader from the title bar, which the window remembers for the catalog, named by
   its package or by `id` in `gallery.toml` ([title bar](docs/window.md#the-title-bar)).
+- **The shell's own look**: panels stand apart on darker gutters, its text is set in Inter, scene and play names read as
+  sentences, and gallery's title bar heads each of its windows, the popped-out Interactions one included. Scenes and
+  their captures keep the catalog's look.
+- **The template's Form, Checks and Keyboard scenes sit on stages** in the catalog's theme; Studio and Tasks are dark.
+- **`gallery::mix`** mixes two colours in OKLCh, so a blend between hues stays as vivid as its ends.
 - **Errors read as miette reports**, the source a failure points at highlighted.
 - **A panicking scene fails only itself**, in the window, a capture or a test.
 - **Fixed**: slider steps of `1e-5` or less snapped to whole numbers; recipes refused a reversed range; a knob sharing
   its label with a group or button was out of a recipe's reach; captures cut off windows and popups; the Actions panel
-  heard nothing from a scenes dylib; an `Icon` drew its hidden paths.
+  heard nothing from a scenes dylib; an `Icon` drew its hidden paths; on Wayland, Ctrl+C left a covered window running
+  until it was looked at.
 - **Dependencies**: usvg 0.50, notify 9, process-wrap 11, simplecss 0.2, svgtypes 0.16, gif 0.14 and quantette 0.6.
 
 ## [0.16.0] - 2026-10-26

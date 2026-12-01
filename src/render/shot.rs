@@ -913,7 +913,7 @@ impl eframe::App for Canvas {
             _ => None,
         };
         egui::CentralPanel::default()
-            .frame(egui::Frame::NONE.fill(PANEL_BG))
+            .frame(egui::Frame::NONE.fill(crate::theme::surface::CANVAS))
             .show(ui, |ui| {
                 let wgpu_deps = wgpu.clone().map(|state| crate::WgpuDeps {
                     state,

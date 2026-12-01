@@ -616,7 +616,8 @@ fn one_colour_comes_out_the_same_by_every_route_a_scene_can_draw_it() {
     let across: Vec<[u8; 4]> = (0..image.width())
         .map(|x| image.get_pixel(x, row).0)
         .collect();
-    let opaque = |drawn: &[u8; 4]| drawn[3] == u8::MAX && drawn != &crate::PANEL_BG.to_array();
+    let opaque =
+        |drawn: &[u8; 4]| drawn[3] == u8::MAX && drawn != &crate::theme::surface::CANVAS.to_array();
     let first = across
         .iter()
         .position(opaque)
@@ -824,7 +825,7 @@ fn a_capture_ends_in_canvas_under_a_fixed_scrolling_stage() {
     for x in 0..image.width() {
         assert_eq!(
             image.get_pixel(x, bottom).0,
-            PANEL_BG.to_array(),
+            crate::theme::surface::CANVAS.to_array(),
             "({x}, {bottom}) of {}×{} is canvas under the stage, not the stage itself",
             image.width(),
             image.height()

@@ -189,6 +189,72 @@ fn shell(plays: Vec<PlayEntry>) -> Shell {
     harness
 }
 
+/// The window as [`shell`] has it, for renders a person looks at: in the fonts the window has,
+/// and with the catalog's own cursor where the pointer is, pressed while a button is down,
+/// not the triangle `egui_kittest` paints there instead.
+fn showcase(plays: Vec<PlayEntry>) -> Shell {
+    let gallery = Gallery::new(
+        Counter(plays, SceneRevision::INITIAL),
+        Settings::new(Renderer::Wgpu),
+        None,
+        None,
+    );
+    let mut harness = egui_kittest::Harness::builder()
+        .with_size(egui::vec2(1000.0, 700.0))
+        .with_step_dt(1.0 / 60.0)
+        .renderer(crate::render::Cursorless(
+            egui_kittest::wgpu::WgpuTestRenderer::new(),
+        ))
+        .build_eframe(|cc| {
+            crate::install_context(cc, |_| {});
+            gallery
+        });
+    harness.ctx.add_plugin(ShowcasePointer);
+    harness.run_steps(2);
+    harness
+}
+
+/// Paints the catalog's cursor over everything, where the pointer is.
+struct ShowcasePointer;
+
+impl egui::Plugin for ShowcasePointer {
+    fn debug_name(&self) -> &'static str {
+        "gallery-showcase-pointer"
+    }
+
+    fn on_end_pass(&mut self, ui: &mut egui::Ui) {
+        let ctx = ui.ctx();
+        let Some(at) = ctx.input(|input| input.pointer.hover_pos()) else {
+            return;
+        };
+        let pressed = ctx.input(|input| input.pointer.primary_down());
+        let Ok(cursor) = crate::render::cursor() else {
+            return;
+        };
+        let over = egui::LayerId::new(
+            egui::Order::Debug,
+            egui::Id::new("gallery-showcase-pointer"),
+        );
+        cursor.paint(&ctx.layer_painter(over), at, pressed);
+    }
+}
+
+#[test]
+fn a_showcase_render_shows_the_catalogs_cursor_and_not_egui_kittests_triangle() {
+    let mut harness = showcase(vec![entry("counts_once", counts_once)]);
+    // Over the Controls panel's empty ground, clear of anything else dark.
+    let at = egui::pos2(900.0, 600.0);
+    harness.hover_at(at);
+    harness.run_steps(2);
+    let image = harness.render().expect("a render");
+    // Inside the cursor's dark body, and inside the white triangle `egui_kittest` would paint.
+    let inside = image.get_pixel(at.x as u32 + 5, at.y as u32 + 5).0;
+    assert!(
+        inside[..3].iter().all(|channel| *channel < 13),
+        "the catalog's dark cursor, not a white triangle nor the bare panel: {inside:?}"
+    );
+}
+
 /// Draw frames until the play started is over.
 fn until_over(harness: &mut Shell) {
     until(harness, |harness| {
@@ -741,20 +807,20 @@ fn the_running_play_is_marked_in_the_list_in_place_of_its_run_button() {
     until(&mut harness, |harness| steps_done(harness) >= 1);
     harness.state().state.plays.pause();
     until(&mut harness, |harness| harness.state().state.plays.paused());
-    harness.get_by_label("counts_once").click();
+    harness.get_by_label("Counts once").click();
     harness.run_steps(2);
     assert!(
         harness
-            .query_by_label("Running counts_in_three_steps")
+            .query_by_label("Running Counts in three steps")
             .is_some()
     );
     assert!(
         harness
-            .query_by_label("Run counts_in_three_steps")
+            .query_by_label("Run Counts in three steps")
             .is_none()
     );
     assert!(
-        harness.query_by_label("Run counts_once").is_some(),
+        harness.query_by_label("Run Counts once").is_some(),
         "the one picked still runs on its button"
     );
     harness.state().state.plays.resume();
@@ -762,12 +828,12 @@ fn the_running_play_is_marked_in_the_list_in_place_of_its_run_button() {
     harness.run_steps(2);
     assert!(
         harness
-            .query_by_label("Running counts_in_three_steps")
+            .query_by_label("Running Counts in three steps")
             .is_none()
     );
     assert!(
         harness
-            .query_by_label("Run counts_in_three_steps")
+            .query_by_label("Run Counts in three steps")
             .is_some()
     );
 }
@@ -898,9 +964,18 @@ fn a_screenshot_check_is_judged_headless_and_shows_its_reference() {
 #[test]
 fn the_reader_sets_proses_type_in_the_title_bar_and_goes_back_to_the_catalogs() {
     let mut harness = shell(vec![entry("counts_once", counts_once)]);
-    harness.get_by_label("Prose size 100%");
-    harness.get_by_label("Larger prose").click();
-    harness.run_steps(2);
+    // The slider's steps, a key each, larger to the right.
+    let step = |harness: &mut Shell, from: &str, key: egui::Key| {
+        harness.get_by_label(from).focus();
+        harness.run_steps(2);
+        harness.key_press(key);
+        harness.run_steps(2);
+    };
+    assert!(
+        harness.query_by_label("The catalog's prose size").is_none(),
+        "no way back from the catalog's own"
+    );
+    step(&mut harness, "Prose size 100%", egui::Key::ArrowRight);
     harness.get_by_label("Prose size 110%");
     assert_eq!(harness.state().prose_choice, Some(1.1));
     assert_eq!(
@@ -909,7 +984,7 @@ fn the_reader_sets_proses_type_in_the_title_bar_and_goes_back_to_the_catalogs() 
         "and prose is told of it"
     );
 
-    harness.get_by_label("Prose size 110%").click();
+    harness.get_by_label("The catalog's prose size").click();
     harness.run_steps(2);
     harness.get_by_label("Prose size 100%");
     assert_eq!(
@@ -918,13 +993,11 @@ fn the_reader_sets_proses_type_in_the_title_bar_and_goes_back_to_the_catalogs() 
         "a click on the size is the catalog's own again, not a choice of 100%"
     );
 
-    harness.get_by_label("Smaller prose").click();
-    harness.run_steps(2);
+    step(&mut harness, "Prose size 100%", egui::Key::ArrowLeft);
     harness.get_by_label("Prose size 90%");
     assert_eq!(crate::prose::scale_set(&harness.ctx), Some(0.9));
 
-    harness.get_by_label("Larger prose").click();
-    harness.run_steps(2);
+    step(&mut harness, "Prose size 90%", egui::Key::ArrowRight);
     assert_eq!(
         harness.state().prose_choice,
         None,
@@ -954,6 +1027,513 @@ fn the_windows_least_size_is_set_again_when_the_zoom_moves() {
     );
     harness.step();
     assert!(!asked(&harness), "and once, not on every frame after");
+}
+
+#[test]
+fn a_slowed_play_draws_its_own_frames_over_more_of_the_windows_and_clicks_as_it_did() {
+    // The play's own frames, and the window's while it ran.
+    let run_at = |slow: u32| {
+        let mut harness = shell(vec![entry("counts_in_three_steps", counts_in_three_steps)]);
+        harness.state().state.plays.slow(slow);
+        let from = harness.ctx.cumulative_frame_nr();
+        harness
+            .state_mut()
+            .state
+            .plays
+            .run(KEY, "counts_in_three_steps");
+        until_over(&mut harness);
+        let finished = harness.state().state.plays.finished().expect("over");
+        assert!(
+            finished.failure.is_none(),
+            "every click still a click at a pace of {slow}: {:?}",
+            finished.failure.as_ref().map(play::PlayError::reason)
+        );
+        (finished.frames, harness.ctx.cumulative_frame_nr() - from)
+    };
+    let (own, windows) = run_at(1);
+    for slow in [4, 8] {
+        let (slowed_own, slowed_windows) = run_at(slow);
+        assert_eq!(slowed_own, own, "the play draws the frames it always did");
+        assert!(
+            slowed_windows >= u64::from(slow) * windows,
+            "over {slow} times the window's frames and more, with its rests: \
+             {slowed_windows} against {windows}"
+        );
+    }
+}
+
+#[test]
+fn a_plays_pointer_is_drawn_on_the_window_while_it_has_one_and_not_after() {
+    // The pictures the last frame painted over the button the play clicks:
+    // the button has none of its own, so each is the play's cursor.
+    let pointers = |harness: &Shell| {
+        let by = harness.get_by_label("Count").rect();
+        let painted = harness.output().shapes.iter();
+        painted
+            .filter(|clipped| {
+                matches!(&clipped.shape, egui::Shape::Mesh(picture)
+                    if picture.texture_id != egui::TextureId::default()
+                        && by.intersects(picture.calc_bounds()))
+            })
+            .count()
+    };
+    let mut harness = shell(vec![entry("counts_in_three_steps", counts_in_three_steps)]);
+    assert_eq!(pointers(&harness), 0, "no play, no pointer of one");
+    harness.state().state.plays.slow(4);
+    harness
+        .state_mut()
+        .state
+        .plays
+        .run(KEY, "counts_in_three_steps");
+    until(&mut harness, |harness| steps_done(harness) >= 1);
+    harness.step();
+    assert_eq!(
+        pointers(&harness),
+        1,
+        "the play's, on the button it clicked"
+    );
+    until_over(&mut harness);
+    harness.run_steps(3);
+    assert_eq!(pointers(&harness), 0, "and none once the play is over");
+}
+
+#[test]
+fn the_reader_picks_a_plays_pace_in_the_interactions_header() {
+    let mut harness = shell(vec![entry("counts_once", counts_once)]);
+    assert_eq!(harness.state().state.plays.slowed(), 1);
+    // The slider's steps, a key each, slower to the left.
+    harness.get_by_label("Play speed 1×").focus();
+    harness.run_steps(2);
+    for (key, slowed, says) in [
+        (egui::Key::ArrowLeft, 2, "Play speed 1/2"),
+        (egui::Key::ArrowLeft, 4, "Play speed 1/4"),
+        (egui::Key::ArrowRight, 2, "Play speed 1/2"),
+    ] {
+        harness.key_press(key);
+        harness.run_steps(2);
+        assert_eq!(harness.state().state.plays.slowed(), slowed);
+        harness.get_by_label(says);
+    }
+
+    // Back to full speed: by the speed it reads, or a double click on the slider.
+    harness.get_by_label("Full play speed").click();
+    harness.run_steps(2);
+    assert_eq!(harness.state().state.plays.slowed(), 1);
+    assert!(
+        harness.query_by_label("Full play speed").is_none(),
+        "no way back from full speed"
+    );
+    harness.state().state.plays.slow(8);
+    // A second on, or egui counts the click above with these two as a triple.
+    harness.run_steps(60);
+    let slider = harness.get_by_label("Play speed 1/8").rect().center();
+    for _ in 0..2 {
+        for pressed in [true, false] {
+            harness.event(egui::Event::PointerButton {
+                pos: slider,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            });
+            harness.step();
+        }
+    }
+    harness.run_steps(2);
+    assert_eq!(harness.state().state.plays.slowed(), 1);
+}
+
+#[test]
+fn a_click_on_a_step_stands_the_play_paused_at_that_steps_end() {
+    let mut harness = shell(vec![entry("counts_in_three_steps", counts_in_three_steps)]);
+    let stands_at = |harness: &mut Shell, step: &str, done: usize| {
+        harness.get_by_label(step).click();
+        until(harness, |harness| {
+            harness.state().state.plays.paused() && steps_done(harness) == done
+        });
+        harness.run_steps(2);
+        harness.get_by_label(format!("{done} clicked").as_str());
+    };
+    harness
+        .state_mut()
+        .state
+        .plays
+        .run(KEY, "counts_in_three_steps");
+    until_over(&mut harness);
+    harness.run_steps(2);
+
+    // Slowed, to tell a replay by: it takes no more of the window's frames than the play's own.
+    harness.state().state.plays.slow(8);
+    let from = harness.ctx.cumulative_frame_nr();
+    stands_at(&mut harness, "count to 2", 2);
+    let replayed = harness.ctx.cumulative_frame_nr() - from;
+    let log = harness.state().state.plays.log();
+    let second = log.iter().find(
+        |entry| matches!(&entry.what, play::log::What::Step { label, .. } if label == "count to 2"),
+    );
+    let own = second.expect("the step it stands at").frames.end;
+    assert!(
+        replayed < 4 * u64::from(own),
+        "from the start again at full speed, not an eighth of it: \
+         {replayed} of the window's frames for {own} of the play's"
+    );
+    harness.state().state.plays.slow(1);
+
+    stands_at(&mut harness, "count to 3", 3);
+    assert!(
+        harness.state().state.plays.running(),
+        "onward from where it stood, and paused at the last step's end before it is over"
+    );
+    stands_at(&mut harness, "count to 1", 1);
+    harness.get_by_label("count to 3");
+    harness.state().state.plays.stop();
+    until_over(&mut harness);
+}
+
+#[test]
+fn a_plays_run_button_shows_only_on_the_row_under_the_pointer_or_with_the_focus() {
+    let mut harness = shell(vec![
+        entry("counts_once", counts_once),
+        entry("counts_to_nine", counts_to_nine),
+    ]);
+    let green = egui::Color32::from_rgb(46, 140, 64);
+    // The run buttons the last frame drew, by their own green.
+    let drawn = |harness: &Shell| {
+        let painted = harness.output().shapes.iter();
+        painted
+            .filter(|clipped| {
+                matches!(&clipped.shape, egui::Shape::Rect(rect)
+                    if rect.fill == green || rect.fill == crate::theme::lit(green))
+            })
+            .count()
+    };
+    assert_eq!(drawn(&harness), 0, "none with the pointer elsewhere");
+    let (first, second) = (
+        harness.get_by_label("Counts once").rect(),
+        harness.get_by_label("Counts to nine").rect(),
+    );
+    assert_eq!(
+        second.top(),
+        first.bottom(),
+        "a row starts where the last ends, not where its button does"
+    );
+    // Its last cell is as tall as the header.
+    let header = harness.get_by_label("Pop out").rect();
+    assert_eq!(
+        first.top(),
+        header.bottom() + crate::theme::line::DIVIDER_WIDTH,
+        "and the first right under the header's gutter, no strip of the panel's ground between"
+    );
+    assert_eq!(
+        header.width(),
+        header.height(),
+        "that cell square, as a row's run button is"
+    );
+
+    harness.get_by_label("Counts to nine").hover();
+    harness.run_steps(2);
+    assert_eq!(drawn(&harness), 1, "its own, the row hovered");
+    harness.get_by_label("Run Counts to nine").hover();
+    harness.run_steps(2);
+    assert_eq!(drawn(&harness), 1, "and still there with the pointer on it");
+
+    harness.hover_at(egui::pos2(500.0, 200.0));
+    harness.get_by_label("Counts once").focus();
+    harness.run_steps(2);
+    assert_eq!(drawn(&harness), 1, "the focused row's");
+    harness.get_by_label("Run Counts once").focus();
+    harness.run_steps(2);
+    assert_eq!(drawn(&harness), 1, "and there to be tabbed to");
+}
+
+#[test]
+fn a_plays_row_and_its_end_cell_share_their_edges_at_any_display_scale() {
+    let mut harness = shell(vec![
+        entry("counts_once", counts_once),
+        entry("counts_in_three_steps", counts_in_three_steps),
+    ]);
+    harness.state().state.plays.slow(8);
+    harness
+        .state_mut()
+        .state
+        .plays
+        .run(KEY, "counts_in_three_steps");
+    until(&mut harness, |harness| steps_done(harness) >= 1);
+    harness.state().state.plays.pause();
+    until(&mut harness, |harness| harness.state().state.plays.paused());
+    for scale in [1.0, 1.25, 1.5, 1.75] {
+        harness.ctx.set_zoom_factor(scale);
+        harness.run_steps(4);
+        let row = harness
+            .get_by_role_and_label(egui::accesskit::Role::Button, "Counts in three steps")
+            .rect();
+        let marker = harness.get_by_label("Running Counts in three steps").rect();
+        let image = harness.render().expect("a render");
+        let px = |v: f32| (v * scale) as u32;
+        // A column of the row's own fill, and one of the running marker's, either side of where they meet,
+        // read around the row's top and bottom edges: its middle holds its text and the marker's icon.
+        let (fill, cell) = (px(marker.left()) - 2, px(marker.left()) + 2);
+        let picked = crate::theme::state::SELECTED.to_array();
+        let running = crate::theme::accent::PLAYING.to_array();
+        let (top, bottom) = (px(row.top()), px(row.bottom()));
+        for y in (top - 3..top + 3).chain(bottom - 3..bottom + 3) {
+            let row_has = image.get_pixel(fill, y).0 == picked;
+            let cell_has = image.get_pixel(cell, y).0 == running;
+            assert_eq!(
+                row_has, cell_has,
+                "at {scale}×, pixel row {y}: the row's fill and its end cell \
+                 start and end on the same pixel rows"
+            );
+        }
+    }
+    harness.state().state.plays.stop();
+    until_over(&mut harness);
+}
+
+#[test]
+fn the_running_marker_bounces_its_dots_while_the_play_goes_and_rests_them_paused() {
+    let mut harness = shell(vec![entry("counts_in_three_steps", counts_in_three_steps)]);
+    // How high each of the marker's dots stands this frame, left to right.
+    let dots = |harness: &Shell| {
+        let marker = harness.get_by_label("Running Counts in three steps").rect();
+        let mut dots: Vec<(f32, f32)> = harness
+            .output()
+            .shapes
+            .iter()
+            .filter_map(|clipped| match &clipped.shape {
+                egui::Shape::Circle(dot) if marker.contains(dot.center) => {
+                    Some((dot.center.x, dot.center.y))
+                }
+                _ => None,
+            })
+            .collect();
+        dots.sort_by(|one, other| one.0.total_cmp(&other.0));
+        dots.into_iter().map(|(_, y)| y).collect::<Vec<_>>()
+    };
+    harness.state().state.plays.slow(8);
+    harness
+        .state_mut()
+        .state
+        .plays
+        .run(KEY, "counts_in_three_steps");
+    until(&mut harness, |harness| {
+        harness.state().state.plays.has_window()
+    });
+
+    let mut seen = Vec::new();
+    for _ in 0..30 {
+        harness.step();
+        seen.push(dots(&harness));
+    }
+    assert!(
+        seen.iter().all(|frame| frame.len() == 3),
+        "three dots: {seen:?}"
+    );
+    for at in 0..3 {
+        let heights: std::collections::BTreeSet<_> =
+            seen.iter().map(|frame| frame[at].to_bits()).collect();
+        assert!(
+            heights.len() > 2,
+            "dot {at} hops as the play goes: {seen:?}"
+        );
+    }
+    assert!(
+        seen.iter().any(|frame| frame[0] != frame[2]),
+        "and not all together: {seen:?}"
+    );
+
+    harness.state().state.plays.pause();
+    until(&mut harness, |harness| harness.state().state.plays.paused());
+    harness.run_steps(3);
+    let rested = dots(&harness);
+    assert!(
+        rested.iter().all(|y| *y == rested[0]),
+        "paused, they sit level: {rested:?}"
+    );
+    harness.state().state.plays.stop();
+    until_over(&mut harness);
+}
+
+/// The shell with most of its chrome showing, for a look at it rather than a check:
+/// at rest with the Actions panel open, then a play paused on the canvas
+/// after replaying to its second step, its plays listed under it.
+/// `SHOWCASE_SCALE` sets the display scale, 1 when unset.
+#[test]
+#[ignore = "a render to look at, not a check: `just dev::showcase`"]
+fn showcase_the_shell_mid_play() {
+    let scale: f32 = std::env::var("SHOWCASE_SCALE")
+        .map(|scale| scale.parse().expect("SHOWCASE_SCALE is a number"))
+        .unwrap_or(1.0);
+    let mut harness = showcase(vec![
+        entry("counts_once", counts_once),
+        entry("counts_in_three_steps", counts_in_three_steps),
+        entry("counts_to_nine", counts_to_nine),
+    ]);
+    let evidence = camino::Utf8PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(".tmp/evidence");
+    std::fs::create_dir_all(&evidence).expect("the evidence directory");
+    harness.ctx.set_zoom_factor(scale);
+    harness.state_mut().state.show_actions = true;
+    harness.run_steps(3);
+    let idle = evidence.join(format!("showcase-idle@{scale}x.png"));
+    harness
+        .render()
+        .expect("a render")
+        .save(&idle)
+        .expect("saved");
+    println!("{idle}");
+    harness.state_mut().state.show_actions = false;
+    harness.ctx.set_zoom_factor(1.0);
+    harness.run_steps(2);
+    harness
+        .state_mut()
+        .state
+        .plays
+        .run(KEY, "counts_in_three_steps");
+    until_over(&mut harness);
+    harness.run_steps(2);
+    harness.get_by_label("count to 2").click();
+    until(&mut harness, |harness| {
+        harness.state().state.plays.paused() && steps_done(harness) == 2
+    });
+    harness.ctx.set_zoom_factor(scale);
+    harness.run_steps(3);
+    let path = evidence.join(format!("showcase@{scale}x.png"));
+    harness
+        .render()
+        .expect("a render")
+        .save(&path)
+        .expect("saved");
+    println!("{path}");
+    harness.get_by_label("count to 1").hover();
+    harness.run_steps(3);
+    let hover = evidence.join(format!("showcase-hover@{scale}x.png"));
+    harness
+        .render()
+        .expect("a render")
+        .save(&hover)
+        .expect("saved");
+    println!("{hover}");
+    harness.state().state.plays.stop();
+    until_over(&mut harness);
+}
+
+#[test]
+fn pop_out_held_back_while_a_play_runs_neither_lights_nor_shows_the_pointer() {
+    let mut harness = shell(vec![entry("counts_in_three_steps", counts_in_three_steps)]);
+    harness.state().state.plays.slow(8);
+    harness
+        .state_mut()
+        .state
+        .plays
+        .run(KEY, "counts_in_three_steps");
+    until(&mut harness, |harness| steps_done(harness) >= 1);
+    let cell = harness.get_by_label("Pop out").rect();
+    harness.hover_at(cell.center());
+    harness.run_steps(2);
+    assert_ne!(
+        harness.output().platform_output.cursor_icon,
+        egui::CursorIcon::PointingHand,
+        "nothing to click while it is held back"
+    );
+    let lit = harness.output().shapes.iter().any(|clipped| {
+        matches!(&clipped.shape, egui::Shape::Rect(rect)
+            if rect.fill == crate::theme::state::HOVER && rect.rect == cell)
+    });
+    assert!(!lit, "nor a hover fill on it");
+    harness.state().state.plays.stop();
+    until_over(&mut harness);
+}
+
+#[test]
+fn a_run_cell_takes_a_click_at_its_edge_in_a_list_too_long_to_show() {
+    const NAMES: [&str; 12] = [
+        "play_01", "play_02", "play_03", "play_04", "play_05", "play_06", "play_07", "play_08",
+        "play_09", "play_10", "play_11", "play_12",
+    ];
+    let mut harness = shell(
+        NAMES
+            .into_iter()
+            .map(|name| entry(name, counts_in_three_steps))
+            .collect(),
+    );
+    harness.state().state.plays.slow(8);
+    let cell = harness.get_by_label("Run Play 01").rect();
+    let edge = cell.right_center() - egui::vec2(1.0, 0.0);
+    harness.hover_at(edge);
+    harness.run_steps(2);
+    for pressed in [true, false] {
+        harness.event(egui::Event::PointerButton {
+            pos: edge,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        });
+        harness.step();
+    }
+    harness.run_steps(2);
+    assert!(
+        harness.state().state.plays.running(),
+        "the click ran the play, not the list's scroll bar"
+    );
+    harness.state().state.plays.stop();
+    until_over(&mut harness);
+}
+
+#[test]
+fn a_banner_cell_under_the_pointer_brightens_the_accent_rather_than_greying_it() {
+    let mut harness = shell(vec![entry("counts_in_three_steps", counts_in_three_steps)]);
+    harness.state().state.plays.slow(8);
+    harness
+        .state_mut()
+        .state
+        .plays
+        .run(KEY, "counts_in_three_steps");
+    until(&mut harness, |harness| steps_done(harness) >= 1);
+    harness.state().state.plays.pause();
+    until(&mut harness, |harness| harness.state().state.plays.paused());
+    harness.run_steps(2);
+    // The banner's, over the canvas, above the run's own in its pane.
+    let resume = harness
+        .query_all_by_label("Resume")
+        .map(|node| node.rect())
+        .min_by(|a, b| a.top().total_cmp(&b.top()))
+        .expect("Resume in the banner");
+    harness.hover_at(resume.center());
+    harness.run_steps(2);
+    let overlay = harness.output().shapes.iter().any(|clipped| {
+        matches!(&clipped.shape, egui::Shape::Rect(rect)
+            if rect.fill == crate::theme::state::HOVER_OVERLAY && rect.rect == resume)
+    });
+    assert!(
+        overlay,
+        "the accent under it lightened, not a grey laid on it"
+    );
+    harness.state().state.plays.stop();
+    until_over(&mut harness);
+}
+
+#[test]
+fn the_interactions_sections_own_controls_show_the_pointer() {
+    let mut harness = shell(vec![entry("counts_once", counts_once)]);
+    let row = harness.get_by_label("Counts once").rect();
+    for (what, at) in [
+        (
+            "the speed slider",
+            harness.get_by_label("Play speed 1×").rect().center(),
+        ),
+        ("a play's row", row.left_center() + egui::vec2(10.0, 0.0)),
+        (
+            "its run button",
+            harness.get_by_label("Run Counts once").rect().center(),
+        ),
+    ] {
+        harness.hover_at(at);
+        harness.run_steps(2);
+        assert_eq!(
+            harness.output().platform_output.cursor_icon,
+            egui::CursorIcon::PointingHand,
+            "{what}"
+        );
+    }
 }
 
 #[test]
@@ -1049,7 +1629,7 @@ fn the_section_pops_out_into_a_window_of_its_own_and_comes_back() {
     harness.run_steps(2);
     assert!(harness.query_by_label("in a window of its own").is_some());
     assert!(
-        harness.query_by_label("counts_once").is_some(),
+        harness.query_by_label("Counts once").is_some(),
         "the plays are listed in the window"
     );
     // The window's own; the bar under the canvas lies beneath the window here.
@@ -1060,7 +1640,7 @@ fn the_section_pops_out_into_a_window_of_its_own_and_comes_back() {
         .click();
     harness.run_steps(2);
     assert!(harness.query_by_label("in a window of its own").is_none());
-    assert!(harness.query_by_label("counts_once").is_some());
+    assert!(harness.query_by_label("Counts once").is_some());
 }
 
 #[test]
@@ -1074,7 +1654,7 @@ fn a_scene_with_plays_shows_them_under_its_canvas_unasked_and_runs_one_on_its_bu
         "the section says what it is"
     );
     assert!(harness.query_by_label_contains("Pick a play").is_some());
-    harness.get_by_label("counts_to_nine").click();
+    harness.get_by_label("Counts to nine").click();
     harness.run_steps(2);
     assert!(
         harness.query_by_label("Not run yet").is_some(),
@@ -1082,7 +1662,7 @@ fn a_scene_with_plays_shows_them_under_its_canvas_unasked_and_runs_one_on_its_bu
     );
     assert!(!harness.state().state.plays.running());
     assert!(harness.query_by_label("0 clicked").is_some());
-    harness.get_by_label("Run counts_once").click();
+    harness.get_by_label("Run Counts once").click();
     harness.step();
     until_over(&mut harness);
     harness.run_steps(2);
@@ -1159,7 +1739,7 @@ fn while_a_play_runs_the_canvas_takes_none_of_the_users_input_and_says_so() {
     harness.run_steps(3);
     assert!(
         harness
-            .query_by_label_contains("Paused counts_in_three_steps")
+            .query_by_label_contains("Paused Counts in three steps")
             .is_some(),
         "the header over the canvas says what is playing"
     );
@@ -1183,6 +1763,43 @@ fn while_a_play_runs_the_canvas_takes_none_of_the_users_input_and_says_so() {
         "the play counted on undisturbed: {:?}",
         finished.failure.as_ref().map(play::PlayError::reason)
     );
+}
+
+#[test]
+fn a_running_play_holds_the_canvas_header_parted_as_a_paused_one_does() {
+    let mut harness = shell(vec![entry("counts_in_three_steps", counts_in_three_steps)]);
+    harness.state().state.plays.slow(8);
+    harness
+        .state_mut()
+        .state
+        .plays
+        .run(KEY, "counts_in_three_steps");
+    until(&mut harness, |harness| steps_done(harness) >= 1);
+    assert!(!harness.state().state.plays.paused());
+    harness.get_by_label_contains("Playing Counts in three steps");
+    let rules = |harness: &Shell| {
+        let separator = crate::theme::line::SEPARATOR_ON_FILL;
+        harness
+            .output()
+            .shapes
+            .iter()
+            .filter(|clipped| matches!(&clipped.shape, egui::Shape::Rect(rect) if rect.fill == separator))
+            .count()
+    };
+    assert_eq!(
+        rules(&harness),
+        2,
+        "running: its state, its keys and its progress"
+    );
+    harness.state().state.plays.pause();
+    until(&mut harness, |harness| harness.state().state.plays.paused());
+    assert_eq!(
+        rules(&harness),
+        2,
+        "paused: its state, its buttons and its progress"
+    );
+    harness.state().state.plays.stop();
+    until_over(&mut harness);
 }
 
 #[test]
@@ -1349,6 +1966,60 @@ fn a_running_play_keeps_the_panels_around_the_canvas_where_they_are() {
     harness.state().state.plays.stop();
 }
 
+#[cfg(not(target_os = "macos"))]
+#[test]
+fn the_window_is_resized_by_its_edge_under_a_paused_play_and_not_under_one_going() {
+    let mut harness = shell(vec![entry("counts_in_three_steps", counts_in_three_steps)]);
+    // A press on the window's right edge, and whether it started a resize.
+    let resizes = |harness: &mut Shell| {
+        let edge = harness.ctx.viewport_rect().right_center() - egui::vec2(2.0, 0.0);
+        harness.hover_at(edge);
+        harness.step();
+        harness.event(egui::Event::PointerButton {
+            pos: edge,
+            button: egui::PointerButton::Primary,
+            pressed: true,
+            modifiers: egui::Modifiers::NONE,
+        });
+        harness.step();
+        let root = &harness.output().viewport_output[&egui::ViewportId::ROOT];
+        let began = root
+            .commands
+            .iter()
+            .any(|command| matches!(command, egui::ViewportCommand::BeginResize(_)));
+        harness.event(egui::Event::PointerButton {
+            pos: edge,
+            button: egui::PointerButton::Primary,
+            pressed: false,
+            modifiers: egui::Modifiers::NONE,
+        });
+        harness.step();
+        began
+    };
+    harness.state().state.plays.slow(8);
+    harness
+        .state_mut()
+        .state
+        .plays
+        .run(KEY, "counts_in_three_steps");
+    until(&mut harness, |harness| {
+        harness.state().state.plays.has_window()
+    });
+    assert!(
+        !resizes(&mut harness),
+        "the canvas holds still under a play"
+    );
+
+    harness.state().state.plays.pause();
+    until(&mut harness, |harness| harness.state().state.plays.paused());
+    assert!(
+        resizes(&mut harness),
+        "paused, the window is the reader's to size"
+    );
+    harness.state().state.plays.stop();
+    until_over(&mut harness);
+}
+
 #[test]
 fn a_plays_typing_never_lands_in_the_window_around_the_canvas() {
     let mut harness = shell(vec![entry("types_blind", types_blind)]);
@@ -1501,7 +2172,7 @@ fn space_pauses_a_running_play_and_resumes_it() {
     harness.run_steps(2);
     assert!(
         harness
-            .query_by_label_contains("Paused counts_in_three_steps")
+            .query_by_label_contains("Paused Counts in three steps")
             .is_some()
     );
     harness.key_press(egui::Key::Space);
@@ -1528,7 +2199,7 @@ fn while_a_play_goes_on_the_users_pointer_reaches_nothing_in_the_window() {
     until(&mut harness, |harness| {
         harness.ctx.input(|input| input.pointer.any_down())
     });
-    harness.get_by_label("counts_once").click();
+    harness.get_by_label("Counts once").click();
     harness.run_steps(3);
     assert!(
         harness.query_by_label("Not run yet").is_none(),

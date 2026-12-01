@@ -5,7 +5,7 @@
 
 fn main() -> gallery::eframe::Result {
     gallery::run(
-        "gallery — shell scenes",
+        "Gallery — shell scenes",
         gallery::Linked,
         gallery::Settings::new(gallery::Renderer::Wgpu),
         |_| {},

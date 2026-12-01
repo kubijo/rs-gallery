@@ -43,8 +43,8 @@ tiny-skia = { version = "0.12", default-features = false, features = ["std", "si
 sublime_fuzzy = "0.7"
 process-wrap = { version = "11", features = ["std"] }
 ctrlc = { version = "3.5.2", features = ["termination"] }
-convert_case = "0.12"
 egui_extras = { version = "0.36.0", default-features = false }
+palette = { version = "0.7.7", default-features = false, features = ["std"] }
 semver = "1"
 ureq = "3"
 clap = { version = "4", features = ["derive"] }
@@ -56,7 +56,10 @@ kittest = "0.4"
 image = { version = "0.25", default-features = false, features = ["png"] }
 png = "0.18"
 crc32fast = "1"
-openh264 = "0.9"
+# Without its default features: one of them makes its allocator the whole process's.
+rusty_h264 = { version = "0.17", default-features = false, features = ["std", "asm"] }
+rusty_h264-common = { version = "0.17", default-features = false, features = ["std", "asm"] }
+yuv = "0.8"
 muxide = { version = "0.5", default-features = false }
 glutin = { version = "0.32", default-features = false, features = ["egl"] }
 supports-hyperlinks = "3"
@@ -134,3 +137,12 @@ version = "0.16.0"
 edition = "2024"
 publish = false
 repository = "https://github.com/kubijo/rs-gallery"
+
+# What encodes and reads back every frame of a test's video: unoptimised, the encoder takes
+# 40 ms a frame at 960×540 where optimised it takes 1. By name, so the rest debugs as before.
+[profile.dev.package]
+rusty_h264-accel = { opt-level = 3 }
+rusty_h264-common = { opt-level = 3 }
+rusty_h264-decoder = { opt-level = 3 }
+rusty_h264-encoder = { opt-level = 3 }
+yuv = { opt-level = 3 }

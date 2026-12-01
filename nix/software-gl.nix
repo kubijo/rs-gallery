@@ -15,14 +15,9 @@ pkgs.writeShellApplication {
 
     # Mesa's own libraries are opened at runtime,
     # so they have to be findable.
-    #
-    # libstdc++ too, which openh264 links against: a linker a developer's own
-    # cargo config names, such as `-fuse-ld=mold`, skips the nixpkgs ld wrapper
-    # that writes its store path into the binary's RUNPATH.
     LD_LIBRARY_PATH = pkgs.lib.makeLibraryPath [
       pkgs.mesa
       pkgs.libGL
-      pkgs.stdenv.cc.cc.lib
     ];
 
     # A runner has no GPU to fall back on.

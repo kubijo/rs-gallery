@@ -12,4 +12,4 @@ exclude = ["justfile", "assets/window-icon.png"]
 [placeholders]
 gallery_git = { type = "string", prompt = "gallery framework git URL", default = "https://example.com/gallery.git" }
 scene_globs = { type = "string", prompt = "Scene glob, relative to gallery.toml", default = "*.scene.rs" }
-title = { type = "string", prompt = "Window title", default = "components" }
+title = { type = "string", prompt = "Window title", default = "Components" }

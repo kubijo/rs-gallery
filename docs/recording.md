@@ -77,8 +77,10 @@ cursor_hotspot = [1, 1]
 ## Formats
 
 - **MP4** (H.264), the default: small, and seekable and pausable in any player, with a keyframe every second. Up to
-  3840×2160 pixels, either way up. Encoded by OpenH264, which builds from bundled C++, so a first build needs a C++
-  compiler.
+  3840×2160 pixels, either way up. Encoded in Rust by [rusty_h264](https://crates.io/crates/rusty_h264), so a catalog
+  needs no C++ compiler and no C++ runtime. Unoptimised it is slow, about 40 ms a frame at 960×540, which a
+  `[profile.dev.package]` entry for its crates brings to 1 ms; the template's `Cargo.toml` has it. Its colours are
+  BT.709 at limited range, which its stream says, so no player has to guess.
 - **APNG**: lossless and byte-identical between runs, so a recording can itself be compared, but few players can pause
   or seek it. A frame that repeats lengthens the one before it, and only the rectangle that changed is written.
 - **GIF**: shows anywhere an image does (chat, issues, READMEs), byte-identical between runs. Its limits:

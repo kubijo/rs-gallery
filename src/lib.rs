@@ -22,8 +22,6 @@ use std::{
     time::{Duration, Instant},
 };
 
-use convert_case::{Case, Casing};
-
 // A scene file names `gallery::prelude` and `::gallery::`, paths that resolve everywhere
 // but inside gallery itself. Aliasing the crate to its own name makes them resolve here too,
 // so `scaffold_scenes` below can type-check the scenes a scaffold ships.
@@ -49,6 +47,7 @@ pub use gallery_macros::{play, scene};
 pub use inventory;
 
 mod actions;
+mod chrome;
 mod context;
 mod diagnostic;
 mod fonts;
@@ -71,6 +70,8 @@ mod play;
 mod prose;
 mod render;
 mod sheet;
+mod stepped;
+mod theme;
 // Gallery's own chrome as scenes, off unless asked for: a consumer's sidebar is theirs.
 // The sibling of `scaffold_scenes` below, which type-checks the template's.
 #[cfg(feature = "shell-scenes")]
@@ -112,6 +113,7 @@ pub use play::{
     By, Canvas, DEFAULT_WAIT_FRAMES, DRAG_FRAMES, Expect, ExpectCanvas, Expected, Found, Numeric,
     Pace, Play, PlayEntry, PlayError, PlayResult, SCROLL_FRAMES, SceneKey, Screenshot, Subject,
 };
+pub use theme::mix;
 
 /// googletest's matchers, for what a play expects of a value: `eq`, `contains_substring`,
 /// `gt`, `all!`, `any!`, `not` and the rest. A plain value stands for `eq` to it.
@@ -121,7 +123,9 @@ pub mod matchers {
 use svg::Icons;
 pub use svg::{Icon, IconError};
 pub use testing::__test_main;
-use tree::{TreeNode, breadcrumb, build_tree, fuzzy, node_matches, scene_key, visible_scenes};
+use tree::{
+    TreeNode, breadcrumb, build_tree, fuzzy, node_matches, scene_key, scene_title, visible_scenes,
+};
 use watch::{HotPhase, HotStatus, SceneWatcher, render_build_bar, render_hot_chip};
 
 /// Common imports for scene files: `use gallery::prelude::*;`
@@ -368,8 +372,13 @@ static SIGNAL_TARGET: OnceLock<Arc<Mutex<Option<Shutdown>>>> = OnceLock::new();
 #[derive(Clone, Default)]
 struct Shutdown {
     requested: Arc<AtomicBool>,
+    /// Whether a frame has seen the request, or the window is gone already.
+    heeded: Arc<AtomicBool>,
     context: Arc<Mutex<Option<egui::Context>>>,
 }
+
+/// How long a window has to draw the frame that closes it.
+const CLOSING_GRACE: Duration = Duration::from_millis(500);
 
 impl Shutdown {
     fn install() -> Self {
@@ -397,6 +406,15 @@ impl Shutdown {
     }
 
     fn request(&self) {
+        self.request_within(CLOSING_GRACE, || std::process::exit(130));
+    }
+
+    /// Ask the window to close, and `give_up` if no frame of its has seen that within `grace`.
+    ///
+    /// egui closes a viewport at the end of a frame, and a Wayland compositor asks a window
+    /// that is covered or on another workspace for none: left to the frame alone,
+    /// such a window outlives its Ctrl-C until it is looked at.
+    fn request_within(&self, grace: Duration, give_up: impl FnOnce()) {
         self.requested.store(true, Ordering::Release);
         let context = self
             .context
@@ -405,6 +423,10 @@ impl Shutdown {
             .and_then(|context| context.as_ref().cloned());
         if let Some(context) = context {
             context.send_viewport_cmd_to(egui::ViewportId::ROOT, egui::ViewportCommand::Close);
+        }
+        std::thread::sleep(grace);
+        if !self.heeded.load(Ordering::Acquire) {
+            give_up();
         }
     }
 
@@ -417,12 +439,14 @@ impl Shutdown {
         }
         let requested = self.requested.load(Ordering::Acquire);
         if requested {
+            self.heeded.store(true, Ordering::Release);
             context.send_viewport_cmd_to(egui::ViewportId::ROOT, egui::ViewportCommand::Close);
         }
         requested
     }
 
     fn detach(&self) {
+        self.heeded.store(true, Ordering::Release);
         if let Ok(mut context) = self.context.lock() {
             *context = None;
         }
@@ -715,6 +739,8 @@ impl<S: SceneSource> Gallery<S> {
 
 impl<S: SceneSource> eframe::App for Gallery<S> {
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
+        fonts::follow_proportional(ui.ctx());
+        theme::chrome(ui);
         let signaled = self
             .shutdown
             .as_ref()
@@ -734,6 +760,9 @@ impl<S: SceneSource> eframe::App for Gallery<S> {
         // A running play's keys are the scene's alone, as in a headless run:
         // the shell's shortcuts and navigation wait until it is over.
         let playing = self.state.plays.running();
+        // The canvas holds still under a play that is going: the window and the panels around it
+        // keep their size. Paused, they are the reader's to size: a play resumed aims afresh.
+        let sized = !playing || self.state.plays.paused();
         // A play runs over the layout its test does, at the catalog's own scale.
         let chosen = self.prose_choice.filter(|_| !playing);
         let reading = chosen.unwrap_or(self.prose_scale);
@@ -804,7 +833,7 @@ impl<S: SceneSource> eframe::App for Gallery<S> {
             ));
         }
 
-        let (window_title, maximized) = window::state(ui.ctx(), "gallery");
+        let (window_title, maximized) = window::state(ui.ctx(), launcher::DEFAULT_WINDOW_TITLE);
         let title_action = egui::Panel::top("gallery-window-titlebar")
             .exact_size(window::TITLE_BAR_H)
             .frame(egui::Frame::NONE)
@@ -825,7 +854,7 @@ impl<S: SceneSource> eframe::App for Gallery<S> {
                         // Held as the globals are: a play's steps aim at the layout they found.
                         let asked = ui
                             .add_enabled_ui(!playing, |ui| {
-                                window::type_scale(ui, &self.icons, reads, &prose::SCALES)
+                                window::type_scale(ui, &self.icons, reads, &prose::SCALES).0
                             })
                             .inner;
                         let catalogs = self.prose_scale;
@@ -840,7 +869,7 @@ impl<S: SceneSource> eframe::App for Gallery<S> {
                             None => {}
                         }
                         if let Some(globals) = &mut self.globals {
-                            ui.add_space(8.0);
+                            chrome::separator(ui, theme::line::SEPARATOR);
                             ui.add_enabled_ui(!playing, |ui| {
                                 render_global_toolbar(ui, globals.knobs_mut());
                             });
@@ -849,8 +878,7 @@ impl<S: SceneSource> eframe::App for Gallery<S> {
                 )
             })
             .inner
-            // The canvas holds still under a play: the window keeps its size.
-            .filter(|action| !playing || *action != window::Action::ToggleMaximize);
+            .filter(|action| sized || *action != window::Action::ToggleMaximize);
         window::apply(ui.ctx(), title_action, maximized, |position| {
             if let Some(window) = frame.winit_window() {
                 window.show_window_menu(position);
@@ -895,7 +923,7 @@ impl<S: SceneSource> eframe::App for Gallery<S> {
                 self.perf_pos = perf_window_pos(ui.ctx());
             }
             let mut builder = egui::ViewportBuilder::default()
-                .with_title("gallery · perf")
+                .with_title(PERF_TITLE)
                 .with_inner_size(PERF_WINDOW_SIZE)
                 .with_decorations(false);
             if let Some(icon) = &self.window_icon {
@@ -911,40 +939,17 @@ impl<S: SceneSource> eframe::App for Gallery<S> {
             ui.ctx().show_viewport_deferred(
                 egui::ViewportId::from_hash_of("gallery-perf"),
                 builder,
-                move |ctx, _class| {
-                    let (window_title, maximized) = window::state(ctx, "gallery · perf");
-                    let mut title_action = None;
-                    egui::CentralPanel::default()
-                        .frame(egui::Frame::NONE.fill(PANEL_BG))
-                        .show(ctx, |ui| {
-                            title_action = egui::Panel::top("gallery-perf-window-titlebar")
-                                .exact_size(window::TITLE_BAR_H)
-                                .frame(egui::Frame::NONE)
-                                .show(ui, |ui| {
-                                    window::title_bar(
-                                        ui,
-                                        &window_title,
-                                        maximized,
-                                        window_icon.as_ref(),
-                                        &icons,
-                                    )
-                                })
-                                .inner;
+                move |ui, _class| {
+                    let (closed, ()) =
+                        window::shell_window(ui, PERF_TITLE, window_icon.as_ref(), &icons, |ui| {
                             render_performance(ui, &perf.lock().expect("perf stats"));
                         });
-                    if title_action == Some(window::Action::Close) {
+                    if closed {
                         close.store(true, Ordering::Relaxed);
-                        ctx.request_repaint_of(egui::ViewportId::ROOT);
-                    }
-                    // eframe exposes no native window handle in deferred viewport callbacks.
-                    window::apply(ctx, title_action, maximized, |_| {});
-                    window::resize(ctx);
-                    if ctx.input(|i| i.viewport().close_requested()) {
-                        close.store(true, Ordering::Relaxed);
-                        ctx.request_repaint_of(egui::ViewportId::ROOT);
+                        ui.ctx().request_repaint_of(egui::ViewportId::ROOT);
                     }
                     // Fast enough to read as live, far below the render loop it reports on.
-                    ctx.request_repaint_after(Duration::from_millis(100));
+                    ui.ctx().request_repaint_after(Duration::from_millis(100));
                 },
             );
         } else {
@@ -953,7 +958,7 @@ impl<S: SceneSource> eframe::App for Gallery<S> {
         }
 
         let icons = self.icons.as_ref();
-        // The canvas holds still under a play: the panels around it can't be collapsed or resized.
+        // The canvas holds still under a play: the panels around it can't be collapsed.
         let panels_shown = (self.state.show_scenes, self.state.show_controls);
         if self.state.show_scenes {
             let reveal_selected = self
@@ -962,8 +967,8 @@ impl<S: SceneSource> eframe::App for Gallery<S> {
                 .flatten();
             self.reveal_pending = false;
             egui::Panel::left("gallery-scenes")
-                .resizable(!playing)
-                .frame(egui::Frame::NONE.fill(PANEL_BG))
+                .resizable(sized)
+                .frame(egui::Frame::NONE.fill(theme::surface::PANEL))
                 .show(ui, |ui| {
                     if panel_toggle(ui, "Scenes", Caret::Left, true)
                         .on_hover_text("Collapse scenes (Cmd+Shift+L)")
@@ -971,11 +976,20 @@ impl<S: SceneSource> eframe::App for Gallery<S> {
                     {
                         self.state.show_scenes = false;
                     }
+                    let pad = theme::space::INSET as i8;
+                    // The first row's own room sits between the field and its text, so the field
+                    // keeps less under it than over it; nor any item spacing before the tree.
+                    ui.spacing_mut().item_spacing.y = 0.0;
                     egui::Frame::NONE
-                        .inner_margin(egui::Margin::same(8))
+                        .inner_margin(egui::Margin {
+                            left: pad,
+                            right: pad,
+                            top: theme::space::ITEM as i8,
+                            bottom: theme::space::INLINE as i8,
+                        })
                         .show(ui, |ui| {
                             ui.horizontal(|ui| {
-                                icons.search.show(ui, ICON_SIZE, egui::Color32::GRAY);
+                                icons.search.show(ui, theme::size::ICON, theme::text::FAINT);
                                 ui.add(
                                     egui::TextEdit::singleline(&mut self.state.filter)
                                         .id(filter_id())
@@ -983,16 +997,22 @@ impl<S: SceneSource> eframe::App for Gallery<S> {
                                         .desired_width(f32::INFINITY),
                                 );
                             });
-                            ui.separator();
-                            let filter = self.state.filter.clone();
-                            let sidebar = Sidebar {
-                                scenes: &manifest.scenes,
-                                icons,
-                                filter: &filter,
-                                collapsed: &self.settings.collapsed,
-                                reveal: reveal_selected.as_deref(),
-                            };
-                            egui::ScrollArea::vertical().show(ui, |ui| {
+                        });
+                    let filter = self.state.filter.clone();
+                    let sidebar = Sidebar {
+                        scenes: &manifest.scenes,
+                        icons,
+                        filter: &filter,
+                        collapsed: &self.settings.collapsed,
+                        reveal: reveal_selected.as_deref(),
+                    };
+                    // The tree's inset inside the scroll area,
+                    // whose width a row's fill spans edge to edge.
+                    egui::ScrollArea::vertical().show(ui, |ui| {
+                        egui::Frame::NONE
+                            .inner_margin(egui::Margin::symmetric(pad, 0))
+                            .show(ui, |ui| {
+                                ui.spacing_mut().item_spacing.y = 0.0;
                                 render_node(
                                     ui,
                                     &tree,
@@ -1002,7 +1022,7 @@ impl<S: SceneSource> eframe::App for Gallery<S> {
                                     true,
                                 );
                             });
-                        });
+                    });
                     // Painted after the tree, so a list long enough to reach it runs underneath.
                     if let Some(hot) = &self.hot {
                         render_hot_chip(ui, ui.max_rect(), hot);
@@ -1012,6 +1032,7 @@ impl<S: SceneSource> eframe::App for Gallery<S> {
             collapsed_panel(
                 ui,
                 "gallery-scenes-rail",
+                "Scenes",
                 true,
                 "Show scenes (Cmd+Shift+L)",
                 &mut self.state.show_scenes,
@@ -1036,8 +1057,8 @@ impl<S: SceneSource> eframe::App for Gallery<S> {
 
         if self.state.show_controls {
             let mut controls = egui::Panel::right("gallery-controls")
-                .resizable(!playing)
-                .frame(egui::Frame::NONE.fill(PANEL_BG));
+                .resizable(sized)
+                .frame(egui::Frame::NONE.fill(theme::surface::PANEL));
             if let Some(width) = self.settings.controls_default_width {
                 controls = controls.default_size(width);
             }
@@ -1049,7 +1070,7 @@ impl<S: SceneSource> eframe::App for Gallery<S> {
                     self.state.show_controls = false;
                 }
                 egui::Frame::NONE
-                    .inner_margin(egui::Margin::same(8))
+                    .inner_margin(theme::space::PANEL)
                     .show(ui, |ui| {
                         egui::ScrollArea::vertical().show(ui, |ui| {
                             let has_globals = self
@@ -1058,15 +1079,15 @@ impl<S: SceneSource> eframe::App for Gallery<S> {
                                 .is_some_and(|globals| has_panel_globals(globals.knobs()));
                             if has_globals {
                                 ui.strong("Global");
-                                ui.add_space(4.0);
+                                ui.add_space(theme::space::INLINE);
                                 if let Some(globals) = &mut self.globals {
                                     render_panel_globals(ui, globals.knobs_mut());
                                 }
-                                ui.add_space(8.0);
+                                ui.add_space(theme::space::ITEM);
                                 ui.separator();
-                                ui.add_space(4.0);
+                                ui.add_space(theme::space::INLINE);
                                 ui.strong("Scene");
-                                ui.add_space(4.0);
+                                ui.add_space(theme::space::INLINE);
                             }
                             // A new scene declares its knobs during the preview below.
                             if let Some(knobs) =
@@ -1085,6 +1106,7 @@ impl<S: SceneSource> eframe::App for Gallery<S> {
             collapsed_panel(
                 ui,
                 "gallery-controls-rail",
+                "Controls",
                 false,
                 "Show controls (Cmd+Shift+R)",
                 &mut self.state.show_controls,
@@ -1100,27 +1122,15 @@ impl<S: SceneSource> eframe::App for Gallery<S> {
         // Before the central panel, which takes whatever is left over.
         if self.state.show_actions {
             egui::Panel::bottom("gallery-actions")
-                .frame(egui::Frame::NONE.fill(PANEL_BG))
+                .frame(egui::Frame::NONE.fill(theme::surface::PANEL))
                 .show(ui, |ui| {
-                    {
-                        let mut header = header_bar(ui);
-                        header.label(header_title("Actions"));
-                        header.with_layout(
-                            egui::Layout::right_to_left(egui::Align::Center),
-                            |ui| {
-                                ui.spacing_mut().button_padding = egui::vec2(4.0, 1.0);
-                                if ui
-                                    .button("Clear")
-                                    .on_hover_cursor(egui::CursorIcon::PointingHand)
-                                    .clicked()
-                                {
-                                    self.state.actions.clear();
-                                }
-                            },
-                        );
-                    }
+                    chrome::Bar::titled("Actions").flush_end().show(ui, |ui| {
+                        if chrome::TextCell::new("Clear").show(ui).clicked() {
+                            self.state.actions.clear();
+                        }
+                    });
                     egui::Frame::NONE
-                        .inner_margin(egui::Margin::symmetric(8, 4))
+                        .inner_margin(theme::space::PANEL)
                         .show(ui, |ui| render_actions(ui, &self.state.actions));
                 });
         }
@@ -1134,16 +1144,25 @@ impl<S: SceneSource> eframe::App for Gallery<S> {
             && let Some((key, title)) = &with_plays
         {
             let ctx = ui.ctx().clone();
+            let window_title = format!("Interactions · {title}");
+            let mut builder = egui::ViewportBuilder::default()
+                .with_title(&window_title)
+                .with_inner_size([640.0, 520.0])
+                .with_decorations(false);
+            if let Some(icon) = &self.window_icon {
+                builder = builder.with_icon(icon.clone());
+            }
             ctx.show_viewport_immediate(
                 egui::ViewportId::from_hash_of("gallery-interactions"),
-                egui::ViewportBuilder::default()
-                    .with_title(format!("Interactions · {title}"))
-                    .with_inner_size([640.0, 520.0]),
+                builder,
                 |ui, _| {
-                    let closed = ui.input(|input| input.viewport().close_requested());
-                    let moved = egui::CentralPanel::default()
-                        .frame(egui::Frame::NONE.fill(PANEL_BG))
-                        .show(ui, |ui| {
+                    let window_icon = self.window_icon_texture.clone();
+                    let (closed, moved) = window::shell_window(
+                        ui,
+                        &window_title,
+                        window_icon.as_ref(),
+                        &self.icons,
+                        |ui| {
                             interactions::render_interactions(
                                 ui,
                                 &mut self.state.plays,
@@ -1152,8 +1171,8 @@ impl<S: SceneSource> eframe::App for Gallery<S> {
                                 interactions::Placement::Apart,
                                 &self.icons,
                             )
-                        })
-                        .inner;
+                        },
+                    );
                     // Docking the section mid-play would move the canvas under it,
                     // so a closed window opens again until the play is over.
                     if (closed && !self.state.plays.running())
@@ -1166,7 +1185,7 @@ impl<S: SceneSource> eframe::App for Gallery<S> {
         }
 
         egui::CentralPanel::default()
-            .frame(egui::Frame::NONE.fill(PANEL_BG))
+            .frame(egui::Frame::NONE.fill(theme::surface::CANVAS))
             .show(ui, |ui| {
                 let playing = self.state.plays.playing();
                 if let Some(playing) = &playing {
@@ -1174,31 +1193,42 @@ impl<S: SceneSource> eframe::App for Gallery<S> {
                 } else {
                     // The same header bar as the side panels, so all three line up.
                     // Drawn with no scene too, or a failure would have nothing to sit under.
-                    let mut header = header_bar(ui);
-                    if let Some(scene) = scene {
-                        header.label(header_title(&breadcrumb(scene, &manifest.groups)));
-                    }
-                    // Tight padding keeps the cluster within the slim header bar.
-                    header.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        ui.spacing_mut().button_padding = egui::vec2(4.0, 1.0);
+                    let crumbs = scene.map(|scene| breadcrumb(scene, &manifest.groups));
+                    let bar = crumbs
+                        .as_deref()
+                        .map_or(chrome::Bar::new(), chrome::Bar::titled);
+                    bar.flush_end().show(ui, |ui| {
                         if scene.is_none() {
                             return;
                         }
-                        ui.selectable_value(&mut self.state.show_source, true, "Source")
-                            .on_hover_cursor(egui::CursorIcon::PointingHand);
-                        ui.selectable_value(&mut self.state.show_source, false, "Preview")
-                            .on_hover_cursor(egui::CursorIcon::PointingHand);
+                        let showing = &mut self.state.show_source;
+                        if chrome::TextCell::new("Source")
+                            .selected(*showing)
+                            .show(ui)
+                            .clicked()
+                        {
+                            *showing = true;
+                        }
+                        if chrome::TextCell::new("Preview")
+                            .selected(!*showing)
+                            .show(ui)
+                            .clicked()
+                        {
+                            *showing = false;
+                        }
+                        chrome::separator(ui, theme::line::SEPARATOR);
+                        let debug = chrome::TextCell::new("Debug");
                         #[cfg(debug_assertions)]
-                        ui.checkbox(&mut self.state.debug, "Debug")
-                            .on_hover_cursor(egui::CursorIcon::PointingHand);
+                        debug.toggle(ui, &mut self.state.debug);
                         #[cfg(not(debug_assertions))]
-                        ui.add_enabled(false, egui::Checkbox::new(&mut self.state.debug, "Debug"))
+                        ui.add_enabled_ui(false, |ui| debug.toggle(ui, &mut self.state.debug))
+                            .inner
                             .on_disabled_hover_text("egui's debug overlay is a dev-build feature");
-                        ui.checkbox(&mut self.state.show_perf, "Perf")
-                            .on_hover_cursor(egui::CursorIcon::PointingHand)
+                        chrome::TextCell::new("Perf")
+                            .toggle(ui, &mut self.state.show_perf)
                             .on_hover_text("Performance window (⌘B)");
-                        ui.checkbox(&mut self.state.show_actions, "Actions")
-                            .on_hover_cursor(egui::CursorIcon::PointingHand)
+                        chrome::TextCell::new("Actions")
+                            .toggle(ui, &mut self.state.show_actions)
                             .on_hover_text("What the scene reports happening");
                     });
                 }
@@ -1224,29 +1254,27 @@ impl<S: SceneSource> eframe::App for Gallery<S> {
 
                 if let Some((key, title)) = &with_plays {
                     egui::Panel::bottom("gallery-interactions")
-                        .frame(egui::Frame::NONE.fill(PANEL_BG))
-                        .resizable(!self.state.plays_apart && !self.state.plays.running())
-                        .default_size(240.0)
+                        .frame(egui::Frame::NONE.fill(theme::surface::PANEL))
+                        .resizable(!self.state.plays_apart && sized)
+                        .default_size(250.0)
                         .show(ui, |ui| {
                             if self.state.plays_apart {
-                                let mut header = header_bar(ui);
-                                header.label(header_title("Interactions"));
-                                header.weak("in a window of its own");
-                                header.with_layout(
-                                    egui::Layout::right_to_left(egui::Align::Center),
-                                    |ui| {
-                                        ui.spacing_mut().button_padding = egui::vec2(4.0, 1.0);
-                                        if ui
-                                            .add_enabled(
-                                                !self.state.plays.running(),
-                                                egui::Button::new("Bring back"),
+                                let running = self.state.plays.running();
+                                chrome::Bar::titled("Interactions")
+                                    .note("in a window of its own")
+                                    .flush_end()
+                                    .show(ui, |ui| {
+                                        let placed = ui.add_enabled_ui(!running, |ui| {
+                                            interactions::placing(
+                                                ui,
+                                                interactions::Placement::Apart,
+                                                &self.icons,
                                             )
-                                            .clicked()
-                                        {
+                                        });
+                                        if placed.inner {
                                             self.state.plays_apart = false;
                                         }
-                                    },
-                                );
+                                    });
                                 return;
                             }
                             let moved = interactions::render_interactions(
@@ -1346,7 +1374,7 @@ impl<S: SceneSource> eframe::App for Gallery<S> {
                             .rect_stroke(
                                 canvas,
                                 0.0,
-                                egui::Stroke::new(2.0, interactions::PLAYING),
+                                egui::Stroke::new(2.0, theme::accent::PLAYING),
                                 egui::StrokeKind::Inside,
                             );
                         // The scene's widgets are those it made while it drew, wherever
@@ -1417,7 +1445,7 @@ impl<S: SceneSource> eframe::App for Gallery<S> {
             );
         }
         self.reveal_pending |= self.state.selected != previous_selection;
-        if !playing {
+        if sized {
             window::resize(ui.ctx());
         }
 
@@ -1675,6 +1703,11 @@ fn render_canvas_with(
     globals: Option<&GlobalState>,
 ) -> Rendered {
     ui.push_id(scene_key(scene), |ui| {
+        // A scene draws in the catalog's own colours and type, never the shell's around it,
+        // as its captures do; the spacing the shell sets the canvas up with stays.
+        let catalogs = ui.ctx().global_style();
+        *ui.visuals_mut() = catalogs.visuals.clone();
+        ui.style_mut().text_styles = catalogs.text_styles.clone();
         let prepared = PaintScope::begin(ui);
         let _preview_style = globals
             .is_some()
@@ -1776,11 +1809,6 @@ impl Drop for PreviewContextStyleGuard {
     }
 }
 
-/// Gold folders, blue scene markers.
-const FOLDER_TINT: egui::Color32 = egui::Color32::from_rgb(0xC8, 0x9B, 0x3C);
-const SCENE_TINT: egui::Color32 = egui::Color32::from_rgb(0x6C, 0x9C, 0xD8);
-const ICON_SIZE: f32 = 12.0;
-
 /// What every level of the sidebar draws against,
 /// gathered because none of it changes on the way down.
 #[derive(Clone, Copy)]
@@ -1850,31 +1878,51 @@ fn render_node(
                 widget.weak_bg_fill = egui::Color32::TRANSPARENT;
                 widget.bg_stroke = egui::Stroke::NONE;
             }
+            // Under the header, its hover fill as a scene row paints its own: across the whole
+            // scroll area, square. The frame's paint is off, so egui paints none.
+            let fill = chrome::RowFill::reserve(ui);
             let resp = header.show(ui, |ui| {
                 ui.set_style(style.clone());
                 render_node(ui, child, sidebar, selected, descend, false);
             });
             ui.set_style(style);
+            let row = egui::Rect::from_x_y_ranges(
+                ui.clip_rect().x_range(),
+                resp.header_response.rect.y_range(),
+            );
+            // Lit where the reader is, by the pointer or by Tab.
+            let here = resp.header_response.hovered() || resp.header_response.has_focus();
+            fill.paint(
+                ui,
+                row,
+                chrome::RowState::of(false, here, chrome::RowState::Rest),
+            );
             let hr = resp
                 .header_response
                 .on_hover_cursor(egui::CursorIcon::PointingHand)
                 .rect;
             let rect = egui::Rect::from_center_size(
-                egui::pos2(hr.left() + ICON_SIZE / 2.0, hr.center().y),
-                egui::Vec2::splat(ICON_SIZE),
+                egui::pos2(hr.left() + theme::size::ICON / 2.0, hr.center().y),
+                egui::Vec2::splat(theme::size::ICON),
             );
-            icons.folder.paint(ui.painter(), rect, FOLDER_TINT);
+            icons
+                .folder
+                .paint(ui.painter(), rect, theme::accent::FOLDER);
         }
     }
     for &i in &node.scenes {
         if filtering && !ancestor_matched && !fuzzy(scenes[i].name, filter) {
             continue;
         }
-        // Start-cased for the menu; `from_case(Lower)` splits on spaces only,
-        // so a name like "pad2d" stays one word (default boundaries would render "Pad 2 D").
-        let label = scenes[i].name.from_case(Case::Lower).to_case(Case::Title);
+        let label = scene_title(scenes[i].name);
         leaf(ui, &label, &scenes[i], selected, icons);
     }
+}
+
+/// A play's name as the shell shows it, read as a sentence: its function's words.
+/// Reports, recipes and the command line keep the function's name, which is what names the play.
+pub(crate) fn play_title(name: &str) -> String {
+    tree::sentence(&name.replace('_', " "))
 }
 
 fn tree_contains(node: &TreeNode, scenes: &[SceneEntry], key: &str) -> bool {
@@ -1984,28 +2032,30 @@ fn leaf(
 ) {
     let key = scene_key(scene);
     let is_selected = selected.as_deref() == Some(key.as_str());
-    let icon_id = ui.make_persistent_id(("scene-icon", &key));
-    let button = egui::Button::selectable(
-        is_selected,
-        (
-            egui::Atom::custom(icon_id, egui::Vec2::splat(ICON_SIZE)),
-            label,
-        ),
-    )
-    .gap(4.0);
-    let rendered = ui
+    // Its fill is painted by hand under it, across the whole scroll area, square:
+    // the button's own would stop at the tree's inset, rounded.
+    let fill = chrome::RowFill::reserve(ui);
+    let response = ui
         .push_id(&key, |ui| {
-            ui.spacing_mut().button_padding.x = 2.0;
-            button
-                .min_size(egui::vec2(ui.available_width(), 0.0))
-                .atom_ui(ui)
+            ui.spacing_mut().button_padding.x = 0.0;
+            let row = egui::vec2(ui.available_width(), theme::size::ROW);
+            chrome::tinted_icon_button(ui, &icons.app, theme::accent::SCENE, label, |button| {
+                button.frame(false).min_size(row)
+            })
         })
         .inner;
-    if let Some(rect) = rendered.rect(icon_id) {
-        icons.app.paint(ui.painter(), rect, SCENE_TINT);
-    }
-    let clicked = rendered
-        .response
+    let row = egui::Rect::from_x_y_ranges(ui.clip_rect().x_range(), response.rect.y_range());
+    // Lit where the reader is, by the pointer or by Tab.
+    let here = response.hovered() || response.has_focus();
+    fill.paint(
+        ui,
+        row,
+        chrome::RowState::of(is_selected, here, chrome::RowState::Rest),
+    );
+    response.widget_info(|| {
+        egui::WidgetInfo::selected(egui::WidgetType::SelectableLabel, true, is_selected, label)
+    });
+    let clicked = response
         .on_hover_cursor(egui::CursorIcon::PointingHand)
         .clicked();
     if clicked {
@@ -2079,52 +2129,15 @@ fn checkerboard_colors(checkerboard: Checkerboard) -> [egui::Color32; 2] {
 
 // --- Panel chrome ---
 
-/// Shared panel chrome: header-bar height, near-black panel fill,
-/// a lighter header bar, and a hairline border.
-const HEADER_H: f32 = 20.0;
 /// A collapsed side panel shrinks to this width
 /// — a rail just wide enough for the expand caret.
 const RAIL_W: f32 = 30.0;
-pub(crate) const PANEL_BG: egui::Color32 = egui::Color32::from_rgb(0x1A, 0x1A, 0x1A);
-const HEADER_BG: egui::Color32 = egui::Color32::from_rgb(0x26, 0x26, 0x26);
-pub(crate) const HAIRLINE: egui::Color32 = egui::Color32::from_rgb(0x39, 0x39, 0x39);
-/// Dimmed foreground, for what should recede until looked at.
-pub(crate) const MUTED: egui::Color32 = egui::Color32::from_rgb(0x6F, 0x6F, 0x6F);
 
-/// Paint a panel's grey title bar across the top of `ui`
-/// (full width, hairline underline), advance the cursor past it,
-/// and return a child `Ui` centred in the bar for the title and controls.
-pub(crate) fn header_bar(ui: &mut egui::Ui) -> egui::Ui {
-    header_bar_filled(ui, HEADER_BG)
-}
-
-/// [`header_bar`] in `fill`.
-pub(crate) fn header_bar_filled(ui: &mut egui::Ui, fill: egui::Color32) -> egui::Ui {
-    let area = ui.max_rect();
-    let bar = egui::Rect::from_min_size(area.min, egui::vec2(area.width(), HEADER_H));
-    ui.painter().rect_filled(bar, 0.0, fill);
-    ui.painter().hline(
-        area.x_range(),
-        bar.bottom(),
-        egui::Stroke::new(1.0, HAIRLINE),
-    );
-    ui.advance_cursor_after_rect(bar);
-    ui.new_child(
-        egui::UiBuilder::new()
-            .max_rect(bar.shrink2(egui::vec2(8.0, 0.0)))
-            .layout(egui::Layout::left_to_right(egui::Align::Center)),
-    )
-}
-
-/// A panel title styled for [`header_bar`].
-pub(crate) fn header_title(text: &str) -> egui::RichText {
-    egui::RichText::new(text)
-        .color(egui::Color32::WHITE)
-        .size(11.0)
-}
+const PERF_TITLE: &str = "Performance";
 
 /// A collapsed side panel: a thin full-height rail whose header cap holds
-/// only the expand caret, pointing back toward the canvas.
+/// only the expand caret, pointing back toward the canvas,
+/// and the panel's `name` down the rail under it.
 ///
 /// Clicking it flips `open` on. `on_left` picks the side
 /// (and thus which edge the caret hugs); the caller keeps
@@ -2136,6 +2149,7 @@ pub(crate) fn header_title(text: &str) -> egui::RichText {
 fn collapsed_panel(
     ui: &mut egui::Ui,
     id: &'static str,
+    name: &str,
     on_left: bool,
     tooltip: &str,
     open: &mut bool,
@@ -2149,7 +2163,7 @@ fn collapsed_panel(
     panel
         .resizable(false)
         .exact_size(RAIL_W)
-        .frame(egui::Frame::NONE.fill(PANEL_BG))
+        .frame(egui::Frame::NONE.fill(theme::surface::PANEL))
         .show(ui, |ui| {
             if panel_toggle(ui, tooltip, dir, on_left)
                 .on_hover_text(tooltip)
@@ -2157,48 +2171,83 @@ fn collapsed_panel(
             {
                 *open = true;
             }
+            // The rest of the rail opens the panel too, named for it.
+            let rail = ui.available_rect_before_wrap();
+            let body = ui
+                .interact(rail, ui.id().with("rail-body"), egui::Sense::click())
+                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                .on_hover_text(tooltip);
+            body.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, name));
+            if body.clicked() {
+                *open = true;
+            }
+            let ink = if body.hovered() {
+                theme::text::NORMAL
+            } else {
+                theme::text::FAINT
+            };
+            let font = chrome::title_font(ui);
+            let galley = ui.painter().layout_no_wrap(name.to_owned(), font, ink);
+            // A quarter turn back reads bottom to top, the letters' feet toward the right:
+            // the line runs up from where it starts, its height laid to the right of that.
+            let start = egui::pos2(
+                rail.center().x - galley.size().y / 2.0,
+                rail.top() + theme::space::INSET + galley.size().x,
+            );
+            ui.painter().add(
+                egui::epaint::TextShape::new(start, galley, ink)
+                    .with_angle(-std::f32::consts::FRAC_PI_2),
+            );
         });
 }
 
 /// One hit target for a panel header's caret, title, and remaining width.
 fn panel_toggle(ui: &mut egui::Ui, label: &str, dir: Caret, caret_right: bool) -> egui::Response {
-    let bounds = egui::Rect::from_min_size(
-        ui.max_rect().min,
-        egui::vec2(ui.max_rect().width(), HEADER_H),
-    );
-    let header = header_bar(ui);
-    let response = header
-        .interact(
-            bounds,
-            header.id().with("panel-toggle"),
-            egui::Sense::click(),
-        )
-        .on_hover_cursor(egui::CursorIcon::PointingHand);
-    response.widget_info(|| {
-        egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), label)
-    });
-    let x = if caret_right {
-        bounds.right() - 14.0
-    } else {
-        bounds.left() + 14.0
-    };
-    paint_caret(
-        header.painter(),
-        egui::pos2(x, bounds.center().y),
-        dir,
-        response.hovered(),
-    );
-    if bounds.width() > RAIL_W {
-        let x = bounds.left() + if caret_right { 8.0 } else { 28.0 };
-        header.painter().text(
+    let area = ui.available_rect_before_wrap();
+    let bounds = egui::Rect::from_min_size(area.min, egui::vec2(area.width(), theme::size::HEADER));
+    chrome::Bar::new().show_leading(ui, |header| {
+        let response = header
+            .interact(
+                bounds,
+                header.id().with("panel-toggle"),
+                egui::Sense::click(),
+            )
+            .on_hover_cursor(egui::CursorIcon::PointingHand);
+        response.widget_info(|| {
+            egui::WidgetInfo::labeled(egui::WidgetType::Button, header.is_enabled(), label)
+        });
+        // The caret's middle a caret's half in from the bar's padding,
+        // the title at the padding: as far in as every other header's title.
+        const CARET_HALF: f32 = 3.0;
+        let inset = theme::space::INSET;
+        let x = if caret_right {
+            bounds.right() - inset - CARET_HALF
+        } else {
+            bounds.left() + inset + CARET_HALF
+        };
+        paint_caret(
+            header.painter(),
             egui::pos2(x, bounds.center().y),
-            egui::Align2::LEFT_CENTER,
-            label,
-            egui::FontId::proportional(11.0),
-            egui::Color32::WHITE,
+            dir,
+            if response.hovered() {
+                theme::text::NORMAL
+            } else {
+                theme::text::FAINT
+            },
         );
-    }
-    response
+        if bounds.width() > RAIL_W {
+            let after_caret = 2.0 * CARET_HALF + theme::space::INLINE * 1.5;
+            let x = bounds.left() + inset + if caret_right { 0.0 } else { after_caret };
+            header.painter().text(
+                egui::pos2(x, bounds.center().y),
+                egui::Align2::LEFT_CENTER,
+                label,
+                chrome::title_font(header),
+                theme::text::NORMAL,
+            );
+        }
+        response
+    })
 }
 
 /// Which way a collapse [`caret`] points.
@@ -2209,15 +2258,24 @@ pub(crate) enum Caret {
     Down,
 }
 
+/// A [`caret`] at rest. A stage's caption draws one on the canvas,
+/// which is the catalog's, so it keeps its own colours and not the shell's theme.
+const CARET_AT_REST: egui::Color32 = egui::Color32::from_gray(0x6f);
+
 /// A small collapse/expand caret pointing in `dir`, muted until hovered.
 /// Returns its click response so the caller owns the toggle.
 pub(crate) fn caret(ui: &mut egui::Ui, dir: Caret) -> egui::Response {
     let (rect, resp) = ui.allocate_exact_size(egui::vec2(12.0, 12.0), egui::Sense::click());
-    paint_caret(ui.painter(), rect.center(), dir, resp.hovered());
+    let color = if resp.hovered() {
+        egui::Color32::WHITE
+    } else {
+        CARET_AT_REST
+    };
+    paint_caret(ui.painter(), rect.center(), dir, color);
     resp.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
-fn paint_caret(painter: &egui::Painter, c: egui::Pos2, dir: Caret, hovered: bool) {
+fn paint_caret(painter: &egui::Painter, c: egui::Pos2, dir: Caret, color: egui::Color32) {
     let pts = match dir {
         Caret::Right => vec![
             egui::pos2(c.x - 2.0, c.y - 3.0),
@@ -2235,7 +2293,6 @@ fn paint_caret(painter: &egui::Painter, c: egui::Pos2, dir: Caret, hovered: bool
             egui::pos2(c.x, c.y + 3.0),
         ],
     };
-    let color = if hovered { egui::Color32::WHITE } else { MUTED };
     painter.add(egui::Shape::convex_polygon(pts, color, egui::Stroke::NONE));
 }
 
@@ -2600,9 +2657,17 @@ mod tests {
             _ = repaints.send(info.viewport_id);
         });
         let signal = shutdown.clone();
-        std::thread::spawn(move || signal.request())
-            .join()
-            .expect("signal handler thread");
+        let gave_up = Arc::new(AtomicBool::new(false));
+        let given_up = gave_up.clone();
+        std::thread::spawn(move || {
+            signal.request_within(Duration::ZERO, || given_up.store(true, Ordering::Release));
+        })
+        .join()
+        .expect("signal handler thread");
+        assert!(
+            gave_up.load(Ordering::Acquire),
+            "no frame drew in the time it was given, as for a window nothing asks a frame of"
+        );
         assert_eq!(
             wakeup.recv_timeout(Duration::from_secs(1)),
             Ok(egui::ViewportId::ROOT)
@@ -2623,6 +2688,9 @@ mod tests {
                 .any(|command| matches!(command, egui::ViewportCommand::Close))
         );
         output.textures_delta.clear();
+        shutdown.request_within(Duration::ZERO, || {
+            panic!("a frame saw the request: the window is closing, however long it takes")
+        });
         shutdown.detach();
         assert!(shutdown.context.lock().expect("shutdown context").is_none());
     }
@@ -3469,7 +3537,7 @@ mod tests {
             .shapes
             .iter()
             .find_map(|shape| match &shape.shape {
-                egui::Shape::Path(path) if path.fill == MUTED => Some(path),
+                egui::Shape::Path(path) if path.fill == CARET_AT_REST => Some(path),
                 _ => None,
             })
             .expect("the fold control is painted with the gallery icon color");
@@ -3647,6 +3715,75 @@ mod tests {
     }
 
     #[test]
+    fn a_folder_row_lights_under_the_pointer_across_the_sidebar_as_a_scene_row_does() {
+        let scenes = vec![scene("first", "m", false), scene("second", "m", false)];
+        let tree = build_tree(&Manifest {
+            scenes: scenes.clone(),
+            groups: vec![group("m", "Components / Nested")],
+        });
+        let icons = Icons::load();
+        let mut harness = egui_kittest::Harness::new_ui(move |ui| {
+            ui.set_width(240.0);
+            render_node(ui, &tree, &sidebar(&scenes, &icons), &mut None, false, true);
+        });
+        harness.run();
+        let lit = theme::state::HOVER;
+        // The fill painted under the row at `label` with the pointer on it.
+        let mut lights = |label: &str| {
+            let row = harness.get_by_label(label).rect();
+            harness.hover_at(row.center());
+            harness.run();
+            harness
+                .output()
+                .shapes
+                .iter()
+                .find_map(|clipped| match &clipped.shape {
+                    egui::Shape::Rect(fill)
+                        if fill.fill == lit && fill.rect.y_range().contains(row.center().y) =>
+                    {
+                        Some(fill.rect)
+                    }
+                    _ => None,
+                })
+        };
+        let scene_row = lights("Second").expect("a scene row lights");
+        let folder_row = lights("Nested").expect("and a folder's");
+        assert_eq!(
+            folder_row.x_range(),
+            scene_row.x_range(),
+            "the one as wide as the other"
+        );
+    }
+
+    #[test]
+    fn a_sidebar_row_tabbed_to_lights_as_one_under_the_pointer_does() {
+        let scenes = vec![scene("first", "m", false), scene("second", "m", false)];
+        let tree = build_tree(&Manifest {
+            scenes: scenes.clone(),
+            groups: vec![group("m", "Components / Nested")],
+        });
+        let icons = Icons::load();
+        let mut harness = egui_kittest::Harness::new_ui(move |ui| {
+            ui.set_width(240.0);
+            render_node(ui, &tree, &sidebar(&scenes, &icons), &mut None, false, true);
+        });
+        harness.run();
+        harness.hover_at(egui::pos2(-10.0, -10.0));
+        let mut lit = |label: &str| {
+            let row = harness.get_by_label(label).rect();
+            harness.get_by_label(label).focus();
+            harness.run();
+            harness.output().shapes.iter().any(|clipped| {
+                matches!(&clipped.shape, egui::Shape::Rect(fill)
+                    if fill.fill == theme::state::HOVER
+                        && fill.rect.y_range().contains(row.center().y))
+            })
+        };
+        assert!(lit("Second"), "a scene row with the focus");
+        assert!(lit("Nested"), "and a folder's");
+    }
+
+    #[test]
     fn sidebar_rows_include_icons_labels_and_trailing_space() {
         let scenes = vec![scene("first", "m", false), scene("second", "m", false)];
         let expected = scene_key(&scenes[1]);
@@ -3763,7 +3900,7 @@ mod tests {
         }
         let mut harness = egui_kittest::Harness::new_ui_state(
             |ui, open| {
-                collapsed_panel(ui, "test-cap", false, "Expand controls", open);
+                collapsed_panel(ui, "test-cap", "Controls", false, "Expand controls", open);
             },
             false,
         );
@@ -3771,6 +3908,20 @@ mod tests {
         harness.get_by_label("Expand controls").click();
         harness.run();
         assert!(*harness.state());
+    }
+
+    #[test]
+    fn a_folded_rail_opens_from_its_name_as_from_its_caret() {
+        let mut harness = egui_kittest::Harness::new_ui_state(
+            |ui, open| {
+                collapsed_panel(ui, "test-rail", "Controls", false, "Expand controls", open);
+            },
+            false,
+        );
+        harness.run();
+        harness.get_by_label("Controls").click();
+        harness.run();
+        assert!(*harness.state(), "the name opens it");
     }
 
     #[test]
@@ -3983,6 +4134,10 @@ mod scaffold_scenes {
     mod notices;
     #[path = "padding.scene.rs"]
     mod padding;
+    #[path = "studio.scene.rs"]
+    mod studio;
+    #[path = "tasks.scene.rs"]
+    mod tasks;
     // `pub(crate)` unlike its siblings, so its colour constants can be asserted on.
     #[path = "wgpu.scene.rs"]
     pub(crate) mod wgpu;

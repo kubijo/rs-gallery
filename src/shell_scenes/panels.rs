@@ -2,6 +2,8 @@
 
 use gallery::prelude::*;
 
+use super::shell_stage;
+
 use crate::{
     PlayEntry,
     actions::{Log, render_actions},
@@ -26,7 +28,7 @@ fn knobs(ctx: &mut SceneCtx, ui: &mut Ui) {
     let posed = ui.id().with("shell-scenes-knobs");
     let mut knobs = ui.data_mut(|d| d.get_temp_mut_or_insert_with(posed, every_kind).clone());
 
-    ctx.stage(ui, egui::vec2(330.0, 260.0), |ui| {
+    shell_stage(ctx, ui, egui::vec2(330.0, 260.0), |ui| {
         render_knobs(ui, &mut knobs);
     });
 
@@ -36,7 +38,7 @@ fn knobs(ctx: &mut SceneCtx, ui: &mut Ui) {
 /// What a scene with nothing to control gets: a sentence rather than an empty grid.
 #[scene("no knobs", order = 1)]
 fn no_knobs(ctx: &mut SceneCtx, ui: &mut Ui) {
-    ctx.stage(ui, egui::vec2(330.0, 40.0), |ui| {
+    shell_stage(ctx, ui, egui::vec2(330.0, 40.0), |ui| {
         ui.weak("This scene has no controls.");
     });
 }
@@ -44,7 +46,7 @@ fn no_knobs(ctx: &mut SceneCtx, ui: &mut Ui) {
 /// The log a scene writes with `action`, and what it says before one has.
 #[scene("actions", order = 2)]
 fn actions(ctx: &mut SceneCtx, ui: &mut Ui) {
-    ctx.stage(ui, egui::vec2(360.0, 40.0), |ui| {
+    shell_stage(ctx, ui, egui::vec2(360.0, 40.0), |ui| {
         render_actions(ui, &Log::default());
     });
     let reported = Log::posed(
@@ -56,7 +58,7 @@ fn actions(ctx: &mut SceneCtx, ui: &mut Ui) {
             "dismissed",
         ],
     );
-    ctx.stage(ui, egui::vec2(360.0, 96.0), |ui| {
+    shell_stage(ctx, ui, egui::vec2(360.0, 96.0), |ui| {
         render_actions(ui, &reported);
     });
 }
@@ -83,7 +85,7 @@ fn performance(ctx: &mut SceneCtx, ui: &mut Ui) {
             stats.record(*cost / 1_000.0);
         }
         ui.label(name);
-        ctx.stage(ui, egui::Vec2::from(PERF_WINDOW_SIZE), |ui| {
+        shell_stage(ctx, ui, egui::Vec2::from(PERF_WINDOW_SIZE), |ui| {
             render_performance(ui, &stats);
         });
     }
@@ -99,7 +101,7 @@ fn source_view(ctx: &mut SceneCtx, ui: &mut Ui) {
             });
         }
     "#};
-    ctx.stage(ui, egui::vec2(460.0, 120.0), |ui| {
+    shell_stage(ctx, ui, egui::vec2(460.0, 120.0), |ui| {
         render_source_view(ui, SOURCE);
     });
 }
@@ -147,7 +149,7 @@ fn interactions(ctx: &mut SceneCtx, ui: &mut Ui) {
         if let Some(picked) = picked {
             panel.select(KEY, picked);
         }
-        ctx.stage(ui, egui::vec2(760.0, 240.0), |ui| {
+        shell_stage(ctx, ui, egui::vec2(760.0, 240.0), |ui| {
             // Each panel's log scrolls on its own, as only one would in the window.
             ui.push_id(at, |ui| {
                 render_interactions(
@@ -227,7 +229,7 @@ fn every_kind() -> Vec<KnobState> {
         },
         KnobState::Color {
             label: "accent".to_owned(),
-            value: crate::SCENE_TINT,
+            value: crate::theme::accent::SCENE,
         },
         KnobState::Select {
             label: "weight".to_owned(),

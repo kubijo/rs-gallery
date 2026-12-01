@@ -56,9 +56,30 @@ fn capture(
     shot: Shot,
     report: Option<Utf8PathBuf>,
 ) -> Result<(), Diagnostic> {
+    capture_with(manifest, None, plays, shot, report)
+}
+
+/// A shot of the scaffold's scenes, with its plays and globals.
+fn capture_linked(shot: Shot, report: Option<Utf8PathBuf>) -> Result<(), Diagnostic> {
+    capture_with(
+        &Linked.manifest(),
+        Some(crate::GlobalEntry::of::<crate::__GalleryGlobals>()),
+        &Linked.plays(),
+        shot,
+        report,
+    )
+}
+
+fn capture_with(
+    manifest: &Manifest,
+    globals: Option<crate::GlobalEntry>,
+    plays: &[PlayEntry],
+    shot: Shot,
+    report: Option<Utf8PathBuf>,
+) -> Result<(), Diagnostic> {
     render_with_globals(
         manifest,
-        None,
+        globals,
         plays,
         Renderer::Glow,
         &|_: &egui::Context| {},
@@ -132,9 +153,7 @@ fn the_form_play_saves_and_the_report_lists_its_steps() {
     let dir = scratch("form");
     let out = dir.join("form.png");
     let report = dir.join("capture.json");
-    capture(
-        &Linked.manifest(),
-        &Linked.plays(),
+    capture_linked(
         shot(FORM, &out, "saves_after_a_moment", Trace::Always),
         Some(report.clone()),
     )
@@ -175,13 +194,8 @@ fn the_keyboard_plays_pass_and_keep_no_trace() {
     for play in ["tab_counts_while_focused", "typing_fills_a_field"] {
         let dir = scratch(&format!("keyboard-{play}"));
         let out = dir.join("keyboard.png");
-        capture(
-            &Linked.manifest(),
-            &Linked.plays(),
-            shot(KEYBOARD, &out, play, Trace::Failing),
-            None,
-        )
-        .unwrap_or_else(|failure| panic!("`{play}`: {}", failure.plain()));
+        capture_linked(shot(KEYBOARD, &out, play, Trace::Failing), None)
+            .unwrap_or_else(|failure| panic!("`{play}`: {}", failure.plain()));
         assert!(
             trace_files(&dir.join("keyboard.steps")).is_empty(),
             "a passing play keeps no trace unless asked"
@@ -1073,9 +1087,7 @@ fn a_play_writes_the_same_bytes_twice() {
     let run = |name: &str| {
         let dir = scratch(name);
         let out = dir.join("form.png");
-        capture(
-            &Linked.manifest(),
-            &Linked.plays(),
+        capture_linked(
             shot(FORM, &out, "saves_after_a_moment", Trace::Failing),
             None,
         )
@@ -1188,9 +1200,7 @@ fn a_passing_run_clears_an_old_trace_and_nothing_else() {
     std::fs::create_dir_all(&trace).expect("the trace dir");
     std::fs::write(trace.join("07-an-old-failure.png"), b"stale").expect("a stale trace");
     std::fs::write(trace.join("notes.txt"), b"mine").expect("an unrelated file");
-    capture(
-        &Linked.manifest(),
-        &Linked.plays(),
+    capture_linked(
         shot(
             FORM,
             &dir.join("form.png"),

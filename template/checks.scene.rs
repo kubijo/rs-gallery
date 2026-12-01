@@ -10,6 +10,8 @@ use gallery::{
     prelude::*,
 };
 
+use super::globals::Globals;
+
 scene_meta! { title: "Plays / Checks" }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -56,8 +58,19 @@ impl Default for Signup {
     }
 }
 
+/// How wide the form is: its separators take whatever width they are given.
+const FORM_WIDTH: f32 = 320.0;
+
 #[scene(default)]
-fn checks(_ctx: &mut SceneCtx, ui: &mut Ui) {
+fn checks(ctx: &mut SceneCtx, ui: &mut Ui, globals: &Globals) {
+    ctx.stage(ui, globals.stage(Stage::Fit), |ui| {
+        ui.set_width(FORM_WIDTH);
+        signup(ui);
+    });
+}
+
+/// The form itself, on its stage.
+fn signup(ui: &mut Ui) {
     let id = ui.make_persistent_id("checks-demo-state");
     let mut form = ui.data_mut(|data| data.get_temp_mut_or_default::<Signup>(id).clone());
 

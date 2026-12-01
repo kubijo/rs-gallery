@@ -636,48 +636,36 @@ impl Apng {
 
 /// An H.264 stream in an MP4, every frame encoded and stamped at `n / fps`.
 struct Mp4 {
-    encoder: openh264::encoder::Encoder,
+    encoder: rusty_h264::Encoder,
     muxer: muxide::api::Muxer<BufWriter<File>>,
     fps: u16,
     size: (u32, u32),
     /// `size` rounded up to even: 4:2:0 chroma covers pixels in pairs.
     coded: (u32, u32),
     /// The last frame pushed, encoded again for as long as it is held.
-    last: openh264::formats::YUVBuffer,
+    last: rusty_h264::YuvFrame,
     written: u32,
 }
 
 impl Mp4 {
     fn start(file: File, first: RgbaImage, fps: u16) -> Result<Self, String> {
-        use openh264::encoder::{
-            Encoder, EncoderConfig, FrameRate, IntraFramePeriod, QpRange, RateControlMode,
-            UsageType, VuiConfig,
-        };
         let size = first.dimensions();
+        if let Some(why) = too_large(size) {
+            return Err(why);
+        }
         let coded = (size.0 + size.0 % 2, size.1 + size.1 % 2);
-        let config = EncoderConfig::new()
-            .usage_type(UsageType::ScreenContentRealTime)
-            // Screen content turns these off anyway,
-            // warning on stderr unless asked to.
-            .adaptive_quantization(false)
-            .background_detection(false)
-            // A skipped frame would leave a gap in the timeline.
-            .skip_frames(false)
-            // Holds every frame to the QP range below.
-            // With no bitrate to aim for whe quality mode would warn
-            // that it cannot meet one without skipping frames.
-            .rate_control_mode(RateControlMode::Bufferbased)
-            .max_frame_rate(FrameRate::from_hz(f32::from(fps)))
-            // A keyframe every second, for seeking.
-            .intra_frame_period(IntraFramePeriod::from_num_frames(u32::from(fps)))
-            // One quality for every frame, fine enough for text and the stage's checkerboard.
-            // A bound of 0 is not "no limit": OpenH264 reads it as unset and puts in 26–35
-            // for screen content (`encoder_ext.cpp`, `MIN_SCREEN_QP`), visibly blurry.
-            .qp(QpRange::new(18, 18))
-            // The crate converts RGB to YUV by BT.601 at limited range; players are told so.
-            .vui(VuiConfig::bt601());
-        let encoder = Encoder::with_api_config(openh264::OpenH264API::from_source(), config)
-            .map_err(|e| e.to_string())?;
+        // Constrained Baseline, the profile every decoder takes: a frame in is an access unit
+        // out, with none held back to look ahead by, so each is stamped as it is pushed.
+        let mut config = rusty_h264::EncoderConfig::baseline(coded.0 as usize, coded.1 as usize);
+        // One quality for every frame, fine enough for text and the stage's checkerboard,
+        // with no bitrate to aim for.
+        config.qp = 18;
+        config.bitrate = 0;
+        config.framerate = f32::from(fps);
+        // A keyframe every second, for seeking: asked for by `write_last`, frame by frame.
+        config.gop_size = u32::from(fps);
+        config.min_keyint = u32::from(fps);
+        let encoder = rusty_h264::Encoder::new(config).map_err(|e| e.to_string())?;
         let muxer = muxide::api::MuxerBuilder::new(BufWriter::new(file))
             .video(
                 muxide::api::VideoCodec::H264,
@@ -693,31 +681,62 @@ impl Mp4 {
             fps,
             size,
             coded,
-            last: Self::yuv(first, coded),
+            last: Self::yuv(first, coded)?,
             written: 0,
         };
         mp4.write_last()?;
         Ok(mp4)
     }
 
-    fn yuv(image: RgbaImage, coded: (u32, u32)) -> openh264::formats::YUVBuffer {
-        use openh264::formats::{RgbaSliceU8, YUVBuffer};
+    /// `image` as the planes the encoder takes: BT.709 at limited range, as [`described`] says.
+    fn yuv(image: RgbaImage, coded: (u32, u32)) -> Result<rusty_h264::YuvFrame, String> {
         let image = padded(image, coded);
-        YUVBuffer::from_rgba8_source(RgbaSliceU8::new(
+        let (width, height) = (coded.0 as usize, coded.1 as usize);
+        let chroma = (width / 2) * (height / 2);
+        let mut frame = rusty_h264::YuvFrame {
+            width,
+            height,
+            y: vec![0; width * height],
+            u: vec![0; chroma],
+            v: vec![0; chroma],
+        };
+        let mut planes = yuv::YuvPlanarImageMut {
+            y_plane: yuv::BufferStoreMut::Borrowed(&mut frame.y),
+            y_stride: coded.0,
+            u_plane: yuv::BufferStoreMut::Borrowed(&mut frame.u),
+            u_stride: coded.0 / 2,
+            v_plane: yuv::BufferStoreMut::Borrowed(&mut frame.v),
+            v_stride: coded.0 / 2,
+            width: coded.0,
+            height: coded.1,
+        };
+        yuv::rgba_to_yuv420(
+            &mut planes,
             image.as_raw(),
-            (coded.0 as usize, coded.1 as usize),
-        ))
+            coded.0 * 4,
+            yuv::YuvRange::Limited,
+            yuv::YuvStandardMatrix::Bt709,
+            yuv::YuvConversionMode::Balanced,
+        )
+        .map_err(|e| e.to_string())?;
+        Ok(frame)
     }
 
     /// Encode [`Self::last`] as the next frame, stamped at its time.
     fn write_last(&mut self) -> Result<(), String> {
-        use openh264::encoder::FrameType;
-        let encoded = self.encoder.encode(&self.last).map_err(|e| e.to_string())?;
-        let keyframe = matches!(encoded.frame_type(), FrameType::IDR | FrameType::I);
-        let data = encoded.to_vec();
+        let keyframe = self.written.is_multiple_of(u32::from(self.fps));
+        if keyframe {
+            self.encoder.request_keyframe();
+        }
+        let data = self
+            .encoder
+            .try_encode(&self.last)
+            .map_err(|e| e.to_string())?;
         if data.is_empty() {
             return Err(format!("the encoder dropped frame {}", self.written));
         }
+        // The parameter sets come with each keyframe, and the muxer keeps the first's for the file.
+        let data = if keyframe { described(&data)? } else { data };
         self.muxer
             .write_video(
                 f64::from(self.written) / f64::from(self.fps),
@@ -730,12 +749,113 @@ impl Mp4 {
     }
 }
 
+/// An access unit with its sequence parameter set saying what its colours are.
+///
+/// `rusty_h264` 0.17 writes the set with `vui_parameters_present_flag` off
+/// (`rusty_h264-encoder/src/params.rs`) and has no setting for it; a player left to guess
+/// takes BT.601 or BT.709 by the frame's height, and reds and greens shift when it guesses wrong.
+fn described(unit: &[u8]) -> Result<Vec<u8>, String> {
+    use rusty_h264_common::nal;
+    const START: [u8; 4] = [0, 0, 0, 1];
+    /// The low five bits of a NAL unit's first byte are its type.
+    const TYPE: u8 = 0b1_1111;
+    let mut told = Vec::with_capacity(unit.len() + 8);
+    for unit in nal::split_annex_b(unit) {
+        told.extend_from_slice(&START);
+        let set = unit
+            .split_first()
+            .filter(|(header, _)| *header & TYPE == rusty_h264::NalUnitType::Sps.id());
+        let Some((header, payload)) = set else {
+            told.extend_from_slice(unit);
+            continue;
+        };
+        told.push(*header);
+        let coloured = with_colours(&nal::emulation_unprevent(payload))?;
+        nal::emulation_prevent_into(&coloured, &mut told);
+    }
+    Ok(told)
+}
+
+/// A sequence parameter set's payload with a VUI in place of none, which says only what
+/// its colours are: BT.709 primaries, transfer and matrix at limited range, as [`Mp4::yuv`]
+/// makes them. The fields are ITU-T H.264 E.1.1's, in its order.
+///
+/// A set that has a VUI already is refused: the encoder has learnt to write one,
+/// and its own setting is then the place to say this.
+fn with_colours(set: &[u8]) -> Result<Vec<u8>, String> {
+    use rusty_h264_common::{BitReader, BitWriter};
+    /// H.273's code for BT.709, in each of its three tables.
+    const BT709: u32 = 1;
+    /// Table E-2's "unspecified": the picture was never analogue video.
+    const NO_FORMAT: u32 = 5;
+    /// Constrained Baseline's `profile_idc`, the one profile [`Mp4::start`] asks for:
+    /// the profiles from High up put more fields in the set.
+    const BASELINE: u32 = 66;
+    let short = |_| "the encoder's parameter set is cut short".to_owned();
+    let other = |what: &str| Err(format!("the encoder's parameter set {what}"));
+
+    // 7.3.2.1.1's fields, to where `vui_parameters_present_flag` stands.
+    let mut fields = BitReader::new(set);
+    if fields.read_bits(8).map_err(short)? != BASELINE {
+        return other("is of another profile than Constrained Baseline");
+    }
+    fields.skip_bits(16).map_err(short)?; // the constraint flags and level_idc
+    fields.read_ue().map_err(short)?; // seq_parameter_set_id
+    fields.read_ue().map_err(short)?; // log2_max_frame_num_minus4
+    match fields.read_ue().map_err(short)? {
+        0 => drop(fields.read_ue().map_err(short)?), // log2_max_pic_order_cnt_lsb_minus4
+        2 => {}
+        _ => return other("counts its pictures by a cycle of offsets"),
+    }
+    fields.read_ue().map_err(short)?; // max_num_ref_frames
+    fields.read_bit().map_err(short)?; // gaps_in_frame_num_value_allowed_flag
+    fields.read_ue().map_err(short)?; // pic_width_in_mbs_minus1
+    fields.read_ue().map_err(short)?; // pic_height_in_map_units_minus1
+    if !fields.read_bit().map_err(short)? {
+        fields.read_bit().map_err(short)?; // mb_adaptive_frame_field_flag
+    }
+    fields.read_bit().map_err(short)?; // direct_8x8_inference_flag
+    if fields.read_bit().map_err(short)? {
+        for _ in 0..4 {
+            fields.read_ue().map_err(short)?; // the frame's crop, a side each
+        }
+    }
+    let kept = fields.bit_pos();
+    if fields.read_bit().map_err(short)? {
+        return other("describes itself already");
+    }
+
+    let mut reader = BitReader::new(set);
+    let mut writer = BitWriter::with_capacity(set.len() + 6);
+    for _ in 0..kept {
+        writer.write_bit(reader.read_bit().map_err(short)?);
+    }
+    writer.write_bit(true); // vui_parameters_present_flag
+    writer.write_bit(false); // aspect_ratio_info_present_flag
+    writer.write_bit(false); // overscan_info_present_flag
+    writer.write_bit(true); // video_signal_type_present_flag
+    writer.write_bits(NO_FORMAT, 3); // video_format
+    writer.write_bit(false); // video_full_range_flag
+    writer.write_bit(true); // colour_description_present_flag
+    writer.write_bits(BT709, 8); // colour_primaries
+    writer.write_bits(BT709, 8); // transfer_characteristics
+    writer.write_bits(BT709, 8); // matrix_coefficients
+    writer.write_bit(false); // chroma_loc_info_present_flag
+    writer.write_bit(false); // timing_info_present_flag
+    writer.write_bit(false); // nal_hrd_parameters_present_flag
+    writer.write_bit(false); // vcl_hrd_parameters_present_flag
+    writer.write_bit(false); // pic_struct_present_flag
+    writer.write_bit(false); // bitstream_restriction_flag
+    writer.rbsp_trailing_bits();
+    Ok(writer.into_bytes())
+}
+
 impl Stream for Mp4 {
     fn push(&mut self, image: RgbaImage) -> Result<(), String> {
         if image.dimensions() != self.size {
             return Err(resized(self.size, image.dimensions()));
         }
-        self.last = Self::yuv(image, self.coded);
+        self.last = Self::yuv(image, self.coded)?;
         self.write_last()
     }
 
@@ -1273,7 +1393,8 @@ fn each_shown(
 }
 
 /// Why an MP4 can't hold frames of `size`, if it can't:
-/// OpenH264 encodes up to 3840×2160, either way up (`encoder.rs` in openh264 0.9).
+/// a recording is at most 3840×2160, either way up,
+/// which H.264's level 5.1 holds and the encoder declares for it.
 pub(crate) fn too_large((width, height): (u32, u32)) -> Option<String> {
     let (long, short) = (width.max(height), width.min(height));
     (long > 3_840 || short > 2_160)
@@ -1349,8 +1470,6 @@ pub(crate) fn mp4_frames(path: &Utf8Path) -> ((u16, u16), u32) {
 /// Every frame of an MP4.
 #[cfg(test)]
 pub(crate) fn decode_mp4(path: &Utf8Path) -> Vec<image::RgbImage> {
-    use openh264::formats::YUVSource as _;
-
     let bytes = std::fs::read(path).expect("the recording");
     let size = bytes.len() as u64;
     let mut mp4 = mp4::Mp4Reader::read_header(std::io::Cursor::new(bytes), size).expect("an MP4");
@@ -1363,7 +1482,7 @@ pub(crate) fn decode_mp4(path: &Utf8Path) -> Vec<image::RgbImage> {
         track.picture_parameter_set().expect("a PPS"),
     ]
     .concat();
-    let mut decoder = openh264::decoder::Decoder::new().expect("a decoder");
+    let mut decoder = rusty_h264::Decoder::new();
     (1..=mp4.sample_count(id).expect("samples"))
         .map(|n| {
             let sample = mp4.read_sample(id, n).expect("a sample").expect("present");
@@ -1379,11 +1498,29 @@ pub(crate) fn decode_mp4(path: &Utf8Path) -> Vec<image::RgbImage> {
                 .expect("the frame decodes")
                 .expect("a picture");
             annex_b.clear();
-            let (width, height) = decoded.dimensions();
-            let mut rgb = vec![0; width * height * 3];
-            decoded.write_rgb8(&mut rgb);
             let size = |side: usize| u32::try_from(side).expect("a canvas's side");
-            image::RgbImage::from_raw(size(width), size(height), rgb).expect("every pixel")
+            let (width, height) = (size(decoded.width), size(decoded.height));
+            let planes = yuv::YuvPlanarImage {
+                y_plane: &decoded.y,
+                y_stride: width,
+                u_plane: &decoded.u,
+                u_stride: width / 2,
+                v_plane: &decoded.v,
+                v_stride: width / 2,
+                width,
+                height,
+            };
+            let mut rgb = vec![0; decoded.width * decoded.height * 3];
+            // As `Mp4::yuv` made them.
+            yuv::yuv420_to_rgb(
+                &planes,
+                &mut rgb,
+                width * 3,
+                yuv::YuvRange::Limited,
+                yuv::YuvStandardMatrix::Bt709,
+            )
+            .expect("the planes are a picture's");
+            image::RgbImage::from_raw(width, height, rgb).expect("every pixel")
         })
         .collect()
 }
@@ -1554,6 +1691,76 @@ mod tests {
             std::time::Duration::from_millis(500),
             "one frame and four held, at 10 fps"
         );
+    }
+
+    #[test]
+    fn a_parameter_set_is_told_its_colours_bit_for_bit_and_only_once() {
+        use rusty_h264_common::BitWriter;
+        // A Constrained Baseline set of 160 by 128, cropped, as far as its VUI flag.
+        let fields = || {
+            let mut set = BitWriter::new();
+            set.write_bits(66, 8);
+            set.write_bits(0b1100_0000, 8);
+            set.write_bits(30, 8);
+            for field in [0, 0, 2, 1] {
+                set.write_ue(field);
+            }
+            set.write_bit(false);
+            set.write_ue(9);
+            set.write_ue(7);
+            set.write_bit(true);
+            set.write_bit(true);
+            set.write_bit(true);
+            for side in [0, 1, 0, 3] {
+                set.write_ue(side);
+            }
+            set
+        };
+        let mut bare = fields();
+        bare.write_bit(false);
+        bare.rbsp_trailing_bits();
+        let told = with_colours(&bare.into_bytes()).expect("a set with no VUI");
+
+        // E.1.1, a field a group: the flag, no aspect ratio, no overscan, a signal type of
+        // format 5 at limited range with a colour description of 1, 1 and 1, then no chroma
+        // location, timing, either HRD, picture structure or restriction.
+        let vui = "1 0 0 1 101 0 1 00000001 00000001 00000001 0 0 0 0 0 0";
+        let mut expected = fields();
+        for bit in vui.chars().filter(|bit| !bit.is_whitespace()) {
+            expected.write_bit(bit == '1');
+        }
+        expected.rbsp_trailing_bits();
+        assert_eq!(
+            told,
+            expected.into_bytes(),
+            "the set as it was, then its VUI"
+        );
+        assert!(
+            with_colours(&told).is_err(),
+            "a set that describes itself is the encoder's to set"
+        );
+    }
+
+    #[test]
+    fn an_mp4s_colours_come_back_as_recorded_read_as_its_stream_says() {
+        let path = scratch("mp4-colours").with_extension("mp4");
+        let mut sink = Recorder::create(&path, 10, VideoFormat::Mp4).expect("a recording");
+        let recorded = [[200, 30, 30], [30, 160, 60], [40, 60, 220]];
+        for [red, green, blue] in recorded {
+            let colour = image::Rgba([red, green, blue, 255]);
+            sink.frame(RgbaImage::from_pixel(32, 32, colour))
+                .expect("a frame");
+        }
+        sink.finish().expect("the recording closes");
+        // By BT.709, which `decode_mp4` reads by: by BT.601 this red is some 20 off.
+        for (shown, recorded) in decode_mp4(&path).iter().zip(recorded) {
+            let off = |at: usize| shown.get_pixel(16, 16).0[at].abs_diff(recorded[at]);
+            assert!(
+                (0..3).all(|at| off(at) <= 3),
+                "{:?} for {recorded:?}",
+                shown.get_pixel(16, 16)
+            );
+        }
     }
 
     #[test]

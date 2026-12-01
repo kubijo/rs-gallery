@@ -9,6 +9,7 @@ use camino::{Utf8Path, Utf8PathBuf};
 
 use crate::{
     KnobState, PlayEntry,
+    chrome::{Bar, IconCell, RowFill, RowState, TextCell, hairline_across, row_text},
     context::Pin,
     live::{Bridge, Control},
     play::{
@@ -16,7 +17,12 @@ use crate::{
         log::{AttachmentKind, Entry, Outcome, What},
     },
     render::{Ledger, Overrides},
-    svg::{Icon, Icons},
+    svg::Icons,
+    theme::{
+        accent, line, size,
+        size::{GLYPH, ICON},
+        space, status, surface, text,
+    },
 };
 
 #[derive(Default)]
@@ -33,9 +39,15 @@ pub(crate) struct Interactions {
     selected: Option<(String, &'static str)>,
     /// Run [`Self::last`] once the play running now has stopped.
     pending: bool,
+    /// The step the pending run goes to and pauses
+    /// at the end of, by its place in the log.
+    seek: Option<usize>,
+    /// The longest log a run of [`Self::last`] has left:
+    /// what lies ahead of a run not that far yet.
+    outline: Vec<Entry>,
     finished: Option<PlayRun>,
-    /// Counted up by each run or reset on a scene, by its key,
-    /// so the widgets that scene draws in its own `Ui` start each one with fresh memory;
+    /// Counted up by each run or reset on a scene, by its key, so the widgets
+    /// that scene draws in its own `Ui` start each one with fresh memory;
     /// state kept under a global id carries over.
     generations: HashMap<String, u64>,
     /// The scene code the plays were read from.
@@ -67,12 +79,11 @@ impl Interactions {
         }
         if !known(&self.last, &self.plays) {
             self.stop();
-            self.last = None;
-            self.pending = false;
-            self.finished = None;
-            self.bridge.clear_log();
+            self.forget();
             return;
         }
+        // New code may log other steps.
+        self.outline.clear();
         if replay && self.last.is_some() {
             self.restart();
         }
@@ -116,9 +127,61 @@ impl Interactions {
 
     /// Run `name` of the scene `key`, stopping any play running first.
     pub(crate) fn run(&mut self, key: &str, name: &'static str) {
-        self.last = Some((key.to_owned(), name));
+        let play = Some((key.to_owned(), name));
+        if self.last != play {
+            self.outline.clear();
+        }
+        self.last = play;
         self.selected = None;
+        self.seek = None;
         self.restart();
+    }
+
+    /// Have the play last run stand paused at the end of the step
+    /// at `entry` in its log: onward from where it is for a step
+    /// still ahead of it, at the reader's pace, and for any other
+    /// from the start again, at full speed.
+    pub(crate) fn run_to(&mut self, entry: usize) {
+        let ahead = self
+            .log()
+            .get(entry)
+            .is_none_or(|step| step.outcome.is_none());
+        if self.running() && ahead {
+            self.bridge.run_until(entry);
+            return;
+        }
+        if self.last.is_some() {
+            self.seek = Some(entry);
+            self.restart();
+        }
+    }
+
+    /// The run is over and gone, and nothing is left to run again.
+    fn forget(&mut self) {
+        self.last = None;
+        self.pending = false;
+        self.seek = None;
+        self.outline.clear();
+        self.finished = None;
+        self.bridge.clear_log();
+    }
+
+    /// The log as the panel lists it, and how many of its entries
+    /// the run has got to: past those, what the longest run before
+    /// it logged, still ahead of this one.
+    ///
+    /// Nothing is ahead of a run that failed.
+    fn listed(&self) -> (Vec<Entry>, usize) {
+        let mut log = self.log();
+        let reached = log.len();
+        let failed = self
+            .finished
+            .as_ref()
+            .is_some_and(|run| run.failure.is_some());
+        if !failed {
+            log.extend(self.outline.iter().skip(reached).cloned());
+        }
+        (log, reached)
     }
 
     /// Show `name` of the scene `key` in the panel, without running it.
@@ -181,10 +244,7 @@ impl Interactions {
     /// Clear the run on the scene `key`, and give the scene fresh knobs and memory on the next frame.
     pub(crate) fn reset(&mut self, key: &str) {
         self.stop();
-        self.last = None;
-        self.pending = false;
-        self.finished = None;
-        self.bridge.clear_log();
+        self.forget();
         self.reset = Some(key.to_owned());
     }
 
@@ -202,6 +262,19 @@ impl Interactions {
 
     pub(crate) fn running(&self) -> bool {
         self.bridge.running()
+    }
+
+    /// How many of the window's frames each of
+    /// a play's takes, 1 as fast as it goes.
+    ///
+    /// The reader's for as long as the window is open:
+    /// a test or a capture knows nothing of it.
+    pub(crate) fn slowed(&self) -> u32 {
+        self.bridge.slowed()
+    }
+
+    pub(crate) fn slow(&self, by: u32) {
+        self.bridge.slow(by);
     }
 
     /// How the last run went, once it is over.
@@ -244,6 +317,9 @@ impl Interactions {
         if let Some(run) = self.bridge.take_run()
             && self.last.is_some()
         {
+            if run.log.len() >= self.outline.len() {
+                self.outline.clone_from(&run.log);
+            }
             self.finished = Some(run);
         }
         if let Some(reset) = self.reset.take() {
@@ -256,6 +332,7 @@ impl Interactions {
         if shown != Some(last.0.as_str()) {
             self.bridge.control(Control::Stop);
             self.pending = false;
+            self.seek = None;
             return None;
         }
         if !self.pending || self.bridge.running() {
@@ -266,7 +343,7 @@ impl Interactions {
         self.finished = None;
         *self.generations.entry(last.0.clone()).or_default() += 1;
         self.ledger = Some(Ledger::new(Overrides::default()));
-        self.bridge.start(ctx, entry, renderer);
+        self.bridge.start(ctx, entry, renderer, self.seek.take());
         Some(last.0)
     }
 
@@ -347,25 +424,43 @@ pub(crate) fn render_playing(
     playing: &Playing,
     icons: &Icons,
 ) {
-    let mut bar = crate::header_bar_filled(ui, PLAYING);
-    let ui = &mut bar;
-    ui.spacing_mut().button_padding = egui::vec2(4.0, 1.0);
-    let ink = |text: String| egui::RichText::new(text).color(egui::Color32::WHITE);
+    crate::chrome::Bar::new()
+        .fill(accent::PLAYING)
+        .show_leading(ui, |ui| playing_bar(ui, plays, playing, icons));
+}
+
+fn playing_bar(ui: &mut egui::Ui, plays: &mut Interactions, playing: &Playing, icons: &Icons) {
+    let ink = |words: String| egui::RichText::new(words).color(text::ON_FILL);
     let (icon, verb) = match (playing.paused, playing.pausing) {
         (true, _) => (&icons.pause, "Paused"),
         (false, true) => (&icons.pause, "Pausing"),
         (false, false) => (&icons.play, "Playing"),
     };
-    icon.show(ui, ICON, egui::Color32::WHITE);
-    ui.label(ink(format!("{verb} {}", playing.name)));
+    icon.show(ui, ICON, text::ON_FILL);
+    ui.label(ink(format!("{verb} {}", crate::play_title(playing.name))));
+    crate::chrome::separator(ui, line::SEPARATOR_ON_FILL);
     if playing.paused {
-        control(ui, plays, true, icons);
-        if icon_button(ui, &icons.stop, "Stop", |button| button).clicked() {
-            plays.stop();
-        }
+        ui.scope(|ui| {
+            ui.spacing_mut().item_spacing.x = 0.0;
+            let cell = |text, icon| TextCell::new(text).icon(icon).on_fill().inset(space::ITEM);
+            if cell("Resume", &icons.play).show(ui).clicked() {
+                plays.resume();
+            }
+            if cell("Step", &icons.step)
+                .show(ui)
+                .on_hover_text("Run to the next step's end")
+                .clicked()
+            {
+                plays.step();
+            }
+            if cell("Stop", &icons.stop).show(ui).clicked() {
+                plays.stop();
+            }
+        });
     } else {
         ui.label(ink(KEYS.to_owned()).strong());
     }
+    crate::chrome::separator(ui, line::SEPARATOR_ON_FILL);
     let steps = if playing.done == 1 { "step" } else { "steps" };
     let done = format!("{} {steps} done · {} frames", playing.done, playing.frames);
     let progress = match &playing.step {
@@ -374,50 +469,6 @@ pub(crate) fn render_playing(
     };
     ui.add(egui::Label::new(ink(progress)).truncate());
 }
-
-/// Icons' side in points, as the shell's sidebar draws them.
-const ICON: f32 = 12.0;
-
-/// A button reading `text` beside `icon`, `style` setting it up.
-fn icon_button<'a>(
-    ui: &mut egui::Ui,
-    icon: &Icon,
-    text: &'a str,
-    style: impl FnOnce(egui::Button<'a>) -> egui::Button<'a>,
-) -> egui::Response {
-    let id = ui.make_persistent_id(("icon", text));
-    let button =
-        style(egui::Button::new((egui::Atom::custom(id, egui::Vec2::splat(ICON)), text)).gap(5.0));
-    let shown = button.atom_ui(ui);
-    if let Some(rect) = shown.rect(id) {
-        let colour = ui.visuals().widgets.style(&shown.response).fg_stroke.color;
-        icon.paint(ui.painter(), rect, colour);
-    }
-    shown.response
-}
-
-/// Pause, or Resume and Step once paused.
-fn control(ui: &mut egui::Ui, plays: &Interactions, paused: bool, icons: &Icons) {
-    if !paused {
-        if icon_button(ui, &icons.pause, "Pause", |button| button).clicked() {
-            plays.pause();
-        }
-        return;
-    }
-    if icon_button(ui, &icons.play, "Resume", |button| button).clicked() {
-        plays.resume();
-    }
-    if icon_button(ui, &icons.step, "Step", |button| button)
-        .on_hover_text("Run to the next step's end")
-        .clicked()
-    {
-        plays.step();
-    }
-}
-
-/// What marks a canvas a play is running on: deep enough for white text,
-/// as the dark theme's font atlas draws dark text on a light fill thin.
-pub(crate) const PLAYING: egui::Color32 = egui::Color32::from_rgb(0xB8, 0x5A, 0x00);
 
 /// Where the Interactions section is drawn, and so what its header offers.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -435,6 +486,67 @@ pub(crate) enum Move {
     BringBack,
 }
 
+/// The paces a reader picks from for a play on the canvas, slowest first:
+/// how many of the window's frames each of the play's takes, and what that is called.
+/// None slower: at 8 a double click's two presses are still under egui's 0.3 s apart.
+const PACES: [(u32, &str); 4] = [(8, "1/8"), (4, "1/4"), (2, "1/2"), (1, "1×")];
+
+/// A play's speed in the section's header: [`PACES`]' steps, faster to the right.
+fn pace(ui: &mut egui::Ui, plays: &Interactions, icons: &Icons) {
+    let slowed = plays.slowed();
+    let at = PACES
+        .iter()
+        .position(|(by, _)| *by == slowed)
+        .unwrap_or(PACES.len() - 1);
+    let (by, name) = PACES[at];
+    let hint = match by {
+        1 => "Play speed: full, as a play's test runs it".to_owned(),
+        by => format!(
+            "Play speed: {name}. Each of a play's frames takes {by}, with a rest before each gesture. \
+             Click the speed, or double-click the slider, for full speed."
+        ),
+    };
+    let shown = crate::stepped::Stepped {
+        icon: &icons.pace,
+        sets: "Play speed",
+        steps: &PACES.map(|(_, name)| name),
+        at,
+        reads: name,
+        hint: &hint,
+        held: &hint,
+        back: (by != 1).then_some("Full play speed"),
+    }
+    .show(ui);
+    match shown.asked {
+        Some(crate::stepped::Asked::Step(to)) => plays.slow(PACES[to].0),
+        Some(crate::stepped::Asked::Back) => plays.slow(1),
+        None => {}
+    }
+}
+
+/// The way out of `placement`, as an icon on a cell the header's whole height:
+/// into a window of the section's own, or back under the canvas. Whether it was clicked.
+pub(crate) fn placing(ui: &mut egui::Ui, placement: Placement, icons: &Icons) -> bool {
+    let (icon, label, hint) = match placement {
+        Placement::Docked => (
+            &icons.pop_out,
+            "Pop out",
+            "Pop out: show this in a window of its own",
+        ),
+        Placement::Apart => (
+            &icons.bring_back,
+            "Bring back",
+            "Bring back: show this under the canvas again",
+        ),
+    };
+    IconCell::new(icon, label)
+        .glyph(GLYPH)
+        .show(ui)
+        .on_hover_text(hint)
+        .on_disabled_hover_text("Not while a play runs: the canvas would move under it")
+        .clicked()
+}
+
 /// The Interactions section for the scene `key`, titled `title`: its plays on the left,
 /// the run and its log on the right.
 pub(crate) fn render_interactions(
@@ -446,119 +558,133 @@ pub(crate) fn render_interactions(
     icons: &Icons,
 ) -> Option<Move> {
     let mut moved = None;
-    {
-        let mut header = crate::header_bar(ui);
-        header.label(crate::header_title(&format!("Interactions · {title}")));
-        header.weak("runs the scene's plays on the canvas");
-        header.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            ui.spacing_mut().button_padding = egui::vec2(4.0, 1.0);
-            let (label, hint, wanted) = match placement {
-                Placement::Docked => ("Pop out", "Show this in a window of its own", Move::PopOut),
-                Placement::Apart => (
-                    "Bring back",
-                    "Show this under the canvas again",
-                    Move::BringBack,
-                ),
-            };
-            if ui
-                .add_enabled(!plays.running(), egui::Button::new(label))
-                .on_hover_text(hint)
-                .on_disabled_hover_text("Not while a play runs: the canvas would move under it")
-                .clicked()
-            {
-                moved = Some(wanted);
+    crate::chrome::Bar::titled(&format!("Interactions · {title}"))
+        .note("runs the scene's plays on the canvas")
+        .flush_end()
+        .show(ui, |ui| {
+            let placed = ui.add_enabled_ui(!plays.running(), |ui| placing(ui, placement, icons));
+            if placed.inner {
+                moved = Some(match placement {
+                    Placement::Docked => Move::PopOut,
+                    Placement::Apart => Move::BringBack,
+                });
             }
+            crate::chrome::separator(ui, line::SEPARATOR);
+            pace(ui, plays, icons);
         });
-    }
+    // A gutter parts the list from the run beside it, as between any two panels.
     egui::Panel::left(ui.id().with("gallery-plays"))
         .resizable(false)
-        .exact_size(210.0)
-        .frame(egui::Frame::NONE.inner_margin(egui::Margin::symmetric(8, 6)))
-        .show(ui, |ui| render_plays(ui, plays, key, icons));
+        .exact_size(PLAYS_LIST_W)
+        .frame(egui::Frame::NONE.fill(surface::PANEL))
+        .show(ui, |ui| {
+            // A bar of its own beside the rows: a floating one lies over each row's run cell
+            // and takes the clicks at the cell's edge.
+            ui.spacing_mut().scroll = egui::style::ScrollStyle::solid();
+            egui::ScrollArea::vertical()
+                .auto_shrink([false, false])
+                .show(ui, |ui| render_plays(ui, plays, key, icons));
+        });
     egui::CentralPanel::default()
-        .frame(egui::Frame::NONE.inner_margin(egui::Margin::symmetric(10, 6)))
+        .frame(egui::Frame::NONE)
         .show(ui, |ui| render_run(ui, plays, key, placement, icons));
     moved
 }
 
+/// How wide the list of a scene's plays is, beside its run.
+const PLAYS_LIST_W: f32 = 210.0;
+
 /// The scene's plays: a row picks one to look at, its green button runs it.
 fn render_plays(ui: &mut egui::Ui, plays: &mut Interactions, key: &str, icons: &Icons) {
-    ui.label(egui::RichText::new("Plays").strong());
-    ui.add_space(4.0);
+    const INSET: f32 = space::INSET;
+    /// How thick the rule under each row is:
+    /// a line within the list, not a gutter between panels.
+    const RULE: f32 = 1.0;
+    ui.spacing_mut().item_spacing.y = 0.0;
     let shown = plays.shown(key);
     let names: Vec<&'static str> = plays.of_scene(key).map(|play| play.name).collect();
-    for name in names {
+    for (at, name) in names.into_iter().enumerate() {
         let selected = Some(name) == shown;
-        let height = ui.spacing().interact_size.y + 4.0;
-        let (row, picked) = ui.allocate_exact_size(
-            egui::vec2(ui.available_width(), height),
+        let title = crate::play_title(name);
+        let height = size::ROOMY_ROW;
+        // A point more than the row, for the rule under it:
+        // the row's fill and its button end over the rule, not on it.
+        let (taken, picked) = ui.allocate_exact_size(
+            egui::vec2(ui.available_width(), height + RULE),
             egui::Sense::click(),
         );
+        // On whole pixels, and its end cell painted from these
+        // same edges: rounded apart, at a display scale such
+        // as 1.25 the two ended a pixel apart, top or bottom.
+        let row = {
+            use egui::emath::GuiRounding as _;
+            taken
+                .with_max_y(taken.bottom() - RULE)
+                .round_to_pixels(ui.pixels_per_point())
+        };
+        let picked = picked.on_hover_cursor(egui::CursorIcon::PointingHand);
         picked.widget_info(|| {
-            egui::WidgetInfo::selected(egui::WidgetType::SelectableLabel, true, selected, name)
+            egui::WidgetInfo::selected(egui::WidgetType::SelectableLabel, true, selected, &title)
         });
         let visuals = ui.style().interact_selectable(&picked, selected);
-        if selected || picked.hovered() {
-            ui.painter()
-                .rect_filled(row, visuals.corner_radius, visuals.bg_fill);
-        }
-        let side = height - 4.0;
-        let run_at = egui::Rect::from_center_size(
-            egui::pos2(row.right() - 2.0 - side / 2.0, row.center().y),
-            egui::Vec2::splat(side),
-        );
-        let label = egui::Rect::from_min_max(
-            row.min + egui::vec2(6.0, 0.0),
-            egui::pos2(run_at.left() - 4.0, row.bottom()),
-        );
-        let galley = egui::WidgetText::from(name).into_galley(
+        // Over its run button too, which takes the hover from the row under it.
+        let over = ui.rect_contains_pointer(row);
+        let striped = if at % 2 == 1 {
+            RowState::Stripe
+        } else {
+            RowState::Rest
+        };
+        RowFill::reserve(ui).paint(ui, row, RowState::of(selected, over, striped));
+        hairline_across(ui, taken.x_range(), row.bottom(), line::DIVIDER);
+        // The row's own end: as tall as the row, as wide
+        // as that, and square at its corners.
+        let side = height;
+        let run_at = {
+            use egui::emath::GuiRounding as _;
+            let left = (row.right() - side).round_to_pixels(ui.pixels_per_point());
+            egui::Rect::from_min_max(egui::pos2(left, row.top()), row.max)
+        };
+        let cut = row_text(
             ui,
-            Some(egui::TextWrapMode::Truncate),
-            label.width(),
+            title.as_str(),
+            egui::Rangef::new(row.left() + INSET, run_at.left() - INSET),
+            row.center().y,
             egui::TextStyle::Button,
-        );
-        let cut = galley.elided;
-        ui.painter().galley(
-            egui::pos2(label.left(), label.center().y - galley.size().y / 2.0),
-            galley,
             visuals.text_color(),
-        );
+        )
+        .elided;
         let picked = if cut {
-            picked.on_hover_text(name)
+            picked.on_hover_text(&title)
         } else {
             picked
         };
+        let wanted = over || picked.has_focus();
         if picked.clicked() {
             plays.select(key, name);
         }
+        // In a child of its own, after the row: the button is then
+        // the one a click on it reaches, and the next row still starts
+        // where this one ends. `Ui::put` would start it
+        // where the button ends, short of that.
+        let mut end = ui.new_child(
+            egui::UiBuilder::new()
+                .id_salt(("gallery-play-end", name))
+                .max_rect(run_at),
+        );
         if plays.running() && plays.current(key) == Some(name) {
-            ui.put(run_at, |ui: &mut egui::Ui| {
-                let (rect, response) =
-                    ui.allocate_exact_size(egui::Vec2::splat(side), egui::Sense::hover());
-                ui.painter().rect_filled(rect, 3.0, PLAYING);
-                icons.running.paint(
-                    ui.painter(),
-                    egui::Rect::from_center_size(rect.center(), egui::Vec2::splat(ICON)),
-                    egui::Color32::WHITE,
-                );
-                response.widget_info(|| {
-                    egui::WidgetInfo::labeled(
-                        egui::WidgetType::Label,
-                        true,
-                        format!("Running {name}"),
-                    )
-                });
-                response.on_hover_text("Running on the canvas now")
+            let (_, response) = end.allocate_exact_size(run_at.size(), egui::Sense::hover());
+            end.painter().rect_filled(run_at, 0.0, accent::PLAYING);
+            let going = !plays.paused();
+            bouncing_dots(&end, run_at.center(), text::ON_FILL, going);
+            response.widget_info(|| {
+                egui::WidgetInfo::labeled(egui::WidgetType::Label, true, format!("Running {title}"))
             });
+            response.on_hover_text("Running on the canvas now");
             continue;
         }
-        // Put after the row, so the button is the one a click on it reaches.
-        let run = ui.put(run_at, |ui: &mut egui::Ui| run_button(ui, icons, side));
-        run.widget_info(|| {
-            egui::WidgetInfo::labeled(egui::WidgetType::Button, true, format!("Run {name}"))
-        });
+        let run = run_button(&end, icons, run_at, &format!("Run {title}"), wanted);
         if run
-            .on_hover_text(format!("Run {name} on the canvas, from a fresh scene"))
+            .on_hover_text(format!("Run {title} on the canvas, from a fresh scene"))
             .clicked()
         {
             plays.run(key, name);
@@ -566,28 +692,55 @@ fn render_plays(ui: &mut egui::Ui, plays: &mut Interactions, key: &str, icons: &
     }
 }
 
-fn run_colour() -> egui::Color32 {
-    egui::Color32::from_rgb(46, 140, 64)
+/// Three dots about `centre` that hop in turn while `going`, and sit level while not.
+fn bouncing_dots(ui: &egui::Ui, centre: egui::Pos2, ink: egui::Color32, going: bool) {
+    const RADIUS: f32 = 1.75;
+    const APART: f32 = 5.0;
+    /// How high a dot hops, and how long a round of the three takes.
+    const HOP: f32 = 2.5;
+    const ROUND: f64 = 0.9;
+    /// How far behind the dot before it each starts, as a share of a round.
+    const LAG: f64 = 0.15;
+    // Often enough to read as motion, a good deal below the display's rate.
+    const FRAME: std::time::Duration = std::time::Duration::from_millis(33);
+    let now = ui.input(|input| input.time);
+    for at in 0..3_u8 {
+        let across = APART * (f32::from(at) - 1.0);
+        let up = if going {
+            let phase = (now / ROUND - LAG * f64::from(at)).rem_euclid(1.0);
+            // A hop in the first half of the round, at rest in the second.
+            #[expect(clippy::cast_possible_truncation, reason = "a share of a hop")]
+            let lift = (phase * 2.0 * std::f64::consts::PI).sin().max(0.0) as f32;
+            HOP * lift
+        } else {
+            0.0
+        };
+        let dot = centre + egui::vec2(across, -up);
+        ui.painter().circle_filled(dot, RADIUS, ink);
+    }
+    if going {
+        ui.ctx().request_repaint_after(FRAME);
+    }
 }
 
-/// A square green button, `side` points across, with the play icon on it.
-fn run_button(ui: &mut egui::Ui, icons: &Icons, side: f32) -> egui::Response {
-    let (rect, response) = ui.allocate_exact_size(egui::Vec2::splat(side), egui::Sense::click());
-    let fill = if response.hovered() {
-        run_colour().gamma_multiply(1.25)
-    } else {
-        run_colour()
-    };
-    ui.painter().rect_filled(rect, 3.0, fill);
-    icons.play.paint(
-        ui.painter(),
-        egui::Rect::from_center_size(rect.center(), egui::Vec2::splat(ICON - 2.0)),
-        egui::Color32::WHITE,
-    );
-    response
+/// A green button filling `cell`, with the play icon on it,
+/// shown only where `wanted`: its row under the pointer or focused.
+fn run_button(
+    ui: &egui::Ui,
+    icons: &Icons,
+    cell: egui::Rect,
+    label: &str,
+    wanted: bool,
+) -> egui::Response {
+    IconCell::new(&icons.play, label)
+        .fill(Some(accent::RUN), crate::theme::lit(accent::RUN))
+        .ink(text::ON_FILL, text::ON_FILL)
+        .shown(wanted)
+        .show_at(ui, cell)
 }
 
-/// The run of the scene's play: where it is, what can be done with it, and its log.
+/// The run of the scene's play: where it is,
+/// what can be done with it, and its log.
 fn render_run(
     ui: &mut egui::Ui,
     plays: &mut Interactions,
@@ -595,93 +748,165 @@ fn render_run(
     placement: Placement,
     icons: &Icons,
 ) {
+    let body = egui::Frame::NONE.inner_margin(space::PANEL);
     let Some(name) = plays.shown(key) else {
-        ui.weak("Pick a play to look at it, or press its green button to run it.");
-        ui.weak("It runs on the canvas above, from a fresh scene.");
+        body.show(ui, |ui| {
+            ui.weak("Pick a play to look at it, or press its green button to run it.");
+            ui.weak("It runs on the canvas above, from a fresh scene.");
+        });
         return;
     };
+    let cell = |text, icon| TextCell::new(text).icon(icon);
     if plays.current(key) != Some(name) {
-        ui.horizontal_wrapped(|ui| {
-            ui.label(egui::RichText::new(name).strong());
-            ui.weak("Not run yet");
-        });
-        if icon_button(ui, &icons.play, "Run", |button| button.fill(run_colour()))
-            .on_hover_text("Run it on the canvas, from a fresh scene")
-            .clicked()
-        {
-            plays.run(key, name);
-        }
-        ui.weak("Its steps, gestures and checks fill in here as it goes.");
-        return;
-    }
-    let running = plays.running();
-    let paused = plays.paused();
-    ui.horizontal_wrapped(|ui| {
-        ui.label(egui::RichText::new(name).strong());
-        ui.label(status(
-            running,
-            paused,
-            plays.bridge.pausing(),
-            plays.finished(),
-        ));
-    });
-    // The window's pointer is the play's while it goes on; another window's is its own.
-    let reachable = paused || placement == Placement::Apart;
-    ui.horizontal_wrapped(|ui| {
-        if running && !reachable {
-            ui.weak(LOCKED);
-        } else if running {
-            control(ui, plays, paused, icons);
-            if icon_button(ui, &icons.restart, "Restart", |button| button)
-                .on_hover_text("Run it again from the start")
+        Bar::titled("Not run yet").flush_end().show(ui, |ui| {
+            if cell("Run", &icons.play)
+                .accent(accent::RUN)
+                .show(ui)
+                .on_hover_text("Run it on the canvas, from a fresh scene")
                 .clicked()
             {
                 plays.run(key, name);
             }
-            if icon_button(ui, &icons.stop, "Stop", |button| button)
+        });
+        body.show(ui, |ui| {
+            ui.weak("Its steps, gestures and checks fill in here as it goes.");
+        });
+        return;
+    }
+    let running = plays.running();
+    let paused = plays.paused();
+    let title = status(running, paused, plays.bridge.pausing(), plays.finished());
+    // The window's pointer is the play's while it goes on; another window's is its own.
+    let reachable = paused || placement == Placement::Apart;
+    // From the bar's end: the last of each row first.
+    Bar::titled(&title).flush_end().show(ui, |ui| {
+        if running && reachable {
+            if cell("Stop", &icons.stop)
+                .show(ui)
                 .on_hover_text("End the run here")
                 .clicked()
             {
                 plays.stop();
             }
-        } else {
-            if icon_button(ui, &icons.restart, "Run again", |button| button).clicked() {
+            if cell("Restart", &icons.restart)
+                .show(ui)
+                .on_hover_text("Run it again from the start")
+                .clicked()
+            {
                 plays.run(key, name);
             }
-            if ui
-                .button("Reset")
+            if !paused {
+                if cell("Pause", &icons.pause).show(ui).clicked() {
+                    plays.pause();
+                }
+            } else {
+                if cell("Step", &icons.step)
+                    .show(ui)
+                    .on_hover_text("Run to the next step's end")
+                    .clicked()
+                {
+                    plays.step();
+                }
+                if cell("Resume", &icons.play).show(ui).clicked() {
+                    plays.resume();
+                }
+            }
+        } else if !running {
+            if cell("Reset", &icons.reset)
+                .show(ui)
                 .on_hover_text("Clear this run and give the scene fresh knobs and memory")
                 .clicked()
             {
                 plays.reset(key);
             }
+            if cell("Run again", &icons.restart).show(ui).clicked() {
+                plays.run(key, name);
+            }
         }
     });
-    if running && !paused && reachable {
-        ui.weak(LOCKED);
+    let locked = running && !paused;
+    if locked {
+        body.show(ui, |ui| ui.weak(LOCKED));
     }
-    ui.separator();
-    let log = plays.log();
+    // To the pane's edges but its left: its scroll bar runs top to bottom down the right,
+    // and its fade, not a margin, ends it at the bottom.
+    let log = egui::Margin {
+        left: space::PANEL.left,
+        ..egui::Margin::ZERO
+    };
+    let lead = if locked { 0.0 } else { space::ITEM };
+    egui::Frame::NONE
+        .inner_margin(log)
+        .show(ui, |ui| run_log(ui, plays, running, reachable, lead, icons));
+}
+
+/// The run's log, as a timeline of its steps: what each did, as far as the run has got,
+/// and what lies ahead of it as an earlier run logged it. `lead` is the room over its first row,
+/// inside what scrolls.
+fn run_log(
+    ui: &mut egui::Ui,
+    plays: &mut Interactions,
+    running: bool,
+    reachable: bool,
+    lead: f32,
+    icons: &Icons,
+) {
+    let (log, reached) = plays.listed();
+    // A step's row takes the run to that step's end, where the reader's pointer reaches it.
+    let seekable = !running || reachable;
+    let mut seek = None;
+    // A bar of its own, there whenever the log runs past the pane, with the fade it had.
+    let fade = ui.spacing().scroll.fade;
+    ui.spacing_mut().scroll = egui::style::ScrollStyle {
+        fade,
+        ..egui::style::ScrollStyle::solid()
+    };
     egui::ScrollArea::vertical()
         .auto_shrink([false, false])
         .show(ui, |ui| {
-            for entry in &log {
-                let indent = 16.0 * entry.depth as f32;
-                ui.horizontal(|ui| {
-                    ui.add_space(indent);
-                    mark(ui, entry, icons);
-                    ui.label(line(entry));
-                    ui.weak(format!("{} frames", entry.frames.len()));
-                });
+            // Clear of the bar by the pane's inset, as the log's left is of the pane's edge.
+            ui.set_max_width((ui.available_width() - space::INSET).max(0.0));
+            ui.add_space(lead);
+            // Rows touch, so the rail down their left runs unbroken.
+            ui.spacing_mut().item_spacing.y = 0.0;
+            // Where a run still going stands: in the step
+            // it has open, else at the end of its last.
+            let outer = |entry: &Entry| entry.depth == 0 && entry.step_path().is_some();
+            let got_to = &log[..reached];
+            let open = got_to
+                .iter()
+                .rposition(|entry| outer(entry) && entry.outcome.is_none());
+            let here = open.or_else(|| got_to.iter().rposition(outer));
+            let here = here.filter(|_| running);
+            let first = log.iter().position(outer);
+            // Under the rows' nodes, drawn once all of them are placed.
+            let rail = ui.painter().add(egui::Shape::Noop);
+            let mut nodes = Vec::new();
+            for (at, entry) in log.iter().enumerate() {
+                let place = match at {
+                    at if at >= reached => Place::Ahead,
+                    at if Some(at) == here => Place::Here,
+                    _ => Place::Behind,
+                };
+                let apart = outer(entry) && Some(at) != first;
+                let row = log_row(ui, entry, place, seekable, apart, icons);
+                if row.clicked {
+                    seek = Some(at);
+                }
+                nodes.extend(row.node);
+                if place == Place::Ahead {
+                    continue;
+                }
                 if let Some(path) = reference(entry) {
                     ui.horizontal(|ui| {
-                        ui.add_space(indent + 16.0);
+                        ui.add_space(entry_left(entry.depth) + ICON + space::INLINE);
                         show_reference(ui, &mut plays.references, path);
                     });
                 }
             }
+            ui.painter().set(rail, rail_between(&nodes));
             if let Some(failure) = plays.finished().and_then(|run| run.failure.as_ref()) {
-                ui.add_space(6.0);
+                ui.add_space(space::ITEM);
                 ui.colored_label(ui.visuals().error_fg_color, failure.reason());
                 if let Some(step) = failure.step() {
                     ui.weak(format!("in step {step}"));
@@ -694,6 +919,9 @@ fn render_run(
                 }
             }
         });
+    if let Some(entry) = seek {
+        plays.run_to(entry);
+    }
 }
 
 /// The committed reference a check skipped
@@ -798,23 +1026,241 @@ fn status(running: bool, paused: bool, pausing: bool, finished: Option<&PlayRun>
     }
 }
 
-/// An entry's outcome as an icon.
-fn mark(ui: &mut egui::Ui, entry: &Entry, icons: &Icons) {
-    let weak = ui.visuals().weak_text_color();
-    let (icon, colour) = match entry.outcome {
-        Some(Outcome::Passed) => (&icons.passed, egui::Color32::LIGHT_GREEN),
-        Some(Outcome::Tolerated) => (&icons.passed, egui::Color32::YELLOW),
-        Some(Outcome::Failed) => (&icons.failed, egui::Color32::LIGHT_RED),
-        Some(Outcome::Skipped) => (&icons.skipped, weak),
-        None => (&icons.running, weak),
+/// Where a log's entry lies to where the run has got.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Place {
+    Behind,
+    /// The step the run stands in, or at the end of.
+    Here,
+    /// Not reached by this run: listed as an earlier one logged it.
+    Ahead,
+}
+
+/// The rail's place from a row's left, and where an entry outside any step starts.
+const RAIL: f32 = 10.0;
+const LEAD: f32 = 26.0;
+/// What each step an entry lies in past the first sets it further in by.
+const INDENT: f32 = 16.0;
+
+/// Where an entry `depth` steps in starts, from its row's left: what lies right in an outer step
+/// starts under the step's name, so the rail stands as near the one as the other.
+#[expect(clippy::cast_precision_loss, reason = "a step's depth")]
+fn entry_left(depth: usize) -> f32 {
+    LEAD + INDENT * depth.saturating_sub(1) as f32
+}
+/// The rail as far as the run has got, and past that: a track, travelled and not.
+const RAIL_DONE: egui::Color32 = text::FAINT;
+const RAIL_AHEAD: egui::Color32 = line::CONTROL_EDGE;
+/// One width lit or not: an odd one would sit half a pixel off the even one,
+/// and off the nodes' centres with it.
+const RAIL_WIDTH: f32 = 2.0;
+/// The ring of a step not reached, and of the one the run stands at.
+const RING_WIDTH: f32 = 1.5;
+
+/// One entry of the run's log, as a row on its timeline:
+/// a rail down the left, brighter as far as the run has got,
+/// with a node on it for each outer step saying how the step went,
+/// ringed where the run stands and hollow for one ahead of it.
+/// A step's row is a button where `seekable`, and says on hover
+/// what a click does. Whether it was clicked.
+fn log_row(
+    ui: &mut egui::Ui,
+    entry: &Entry,
+    place: Place,
+    seekable: bool,
+    apart: bool,
+    icons: &Icons,
+) -> LogRow {
+    /// A node's disc, and the ring of one not reached.
+    const NODE: f32 = 7.0;
+    const RING: f32 = 4.5;
+    let step = entry.step_path().is_some();
+    let ahead = place == Place::Ahead;
+    // What a step holds stands close under it, and the next step stands apart from that:
+    // the gap is over the step, in its row, so the rail runs on through it.
+    let tall = ui.spacing().interact_size.y;
+    let (band, gap) = match entry.depth {
+        0 => (tall + space::INLINE, if apart { space::ITEM } else { 0.0 }),
+        _ => (tall, 0.0),
     };
-    icon.show(ui, ICON, colour);
+    let size = egui::vec2(ui.available_width(), band + gap);
+    let sense = if step && seekable {
+        egui::Sense::click()
+    } else {
+        egui::Sense::hover()
+    };
+    let (row, response) = ui.allocate_exact_size(size, sense);
+    // The row's text is painted, so this is all a screen reader has of it.
+    let said = line(entry).text().to_owned();
+    response.widget_info(|| {
+        if step {
+            egui::WidgetInfo::labeled(egui::WidgetType::Button, seekable, &said)
+        } else {
+            egui::WidgetInfo::labeled(egui::WidgetType::Label, true, &said)
+        }
+    });
+    let hovered = step && seekable && response.hovered();
+    let weak = ui.visuals().weak_text_color();
+    let content = row.with_min_y(row.top() + gap);
+    let middle = content.center().y;
+    let marked = if place == Place::Here {
+        RowState::Here
+    } else {
+        RowState::Rest
+    };
+    RowFill::reserve(ui).paint(ui, content, marked);
+    if hovered {
+        ui.painter()
+            .rect_filled(content, 0.0, crate::theme::state::HOVER_OVERLAY);
+    }
+    let painter = ui.painter();
+    let rail = row.left() + RAIL;
+
+    let (icon, colour) = match entry.outcome {
+        Some(Outcome::Passed) => (&icons.passed, status::OK),
+        Some(Outcome::Tolerated) => (&icons.passed, status::WARN),
+        Some(Outcome::Failed) => (&icons.failed, status::BAD),
+        Some(Outcome::Skipped) => (&icons.skipped, weak),
+        None => (&icons.running, accent::PLAYING),
+    };
+    let mark = |centre: egui::Pos2, side: f32, ink: egui::Color32| {
+        let drawn = egui::Rect::from_center_size(centre, egui::Vec2::splat(side));
+        icon.paint(painter, drawn, ink);
+    };
+    let left = row.left() + entry_left(entry.depth);
+    let mut on_rail = None;
+    let text_left = if step && entry.depth == 0 {
+        // A disc on the rail, in how the step went, its icon cut out of it;
+        // hollow for a step not reached.
+        let node = egui::pos2(rail, middle);
+        on_rail = Some(Node {
+            at: node,
+            reached: (!ahead).then_some(colour),
+        });
+        if ahead {
+            let ink = if hovered { text::NORMAL } else { RAIL_DONE };
+            painter.circle(
+                node,
+                RING,
+                surface::PANEL,
+                egui::Stroke::new(RING_WIDTH, ink),
+            );
+        } else {
+            painter.circle_filled(node, NODE, colour);
+            mark(node, ICON - 2.0, surface::PANEL);
+        }
+        if place == Place::Here {
+            let here = egui::Stroke::new(RING_WIDTH, accent::PLAYING);
+            painter.circle_stroke(node, NODE + 2.5, here);
+        }
+        left
+    } else {
+        if !ahead {
+            mark(egui::pos2(left + ICON / 2.0, middle), ICON, colour);
+        }
+        left + ICON + space::INLINE
+    };
+
+    // Ahead, a step's name still reads as one; what it holds recedes.
+    let text = match (ahead, step) {
+        (false, _) => line(entry),
+        (true, true) => line(entry).color(ui.visuals().text_color()),
+        (true, false) => line(entry).color(weak),
+    };
+    let ends = text_left
+        + row_text(
+            ui,
+            text,
+            egui::Rangef::new(text_left, row.right() - space::ITEM),
+            middle,
+            egui::TextStyle::Body,
+            ui.visuals().text_color(),
+        )
+        .size()
+        .x;
+    // After the name: what a click does while hovered, else how long it took.
+    let small = egui::TextStyle::Small.resolve(ui.style());
+    let after = egui::pos2(ends + space::ITEM, middle);
+    if hovered {
+        let does = if ahead {
+            "play to here"
+        } else {
+            "replay to here"
+        };
+        let ink = ui.visuals().strong_text_color();
+        painter.text(after, egui::Align2::LEFT_CENTER, does, small, ink);
+    } else if !ahead {
+        let frames = format!("{} frames", entry.frames.len());
+        painter.text(after, egui::Align2::LEFT_CENTER, frames, small, weak);
+    }
+
+    let clicked = step
+        && seekable
+        && response
+            .on_hover_cursor(egui::CursorIcon::PointingHand)
+            .on_hover_text(if ahead {
+                "Play on to this step's end and pause there"
+            } else {
+                "Run again from the start to this step's end and pause there"
+            })
+            .clicked();
+    LogRow {
+        clicked,
+        node: on_rail,
+    }
+}
+
+/// What a row of the log tells the timeline around it.
+struct LogRow {
+    clicked: bool,
+    /// Its node on the rail, if it is an outer step's.
+    node: Option<Node>,
+}
+
+/// An outer step's node on the rail.
+#[derive(Clone, Copy)]
+struct Node {
+    at: egui::Pos2,
+    /// How the step went, in its colour, once the run has reached it.
+    reached: Option<egui::Color32>,
+}
+
+/// The rail down the nodes, from the first to the last: a stretch the run has come down
+/// fades from the colour of the step above to that of the step below it,
+/// and one still ahead of the run is the bare track.
+fn rail_between(nodes: &[Node]) -> egui::Shape {
+    /// Stops along a stretch, each mixed in OKLab: between two the GPU mixes channel by channel,
+    /// which over a whole stretch from green to red passes through brown.
+    const STOPS: u16 = 8;
+    let mut mesh = egui::Mesh::default();
+    let half = RAIL_WIDTH / 2.0;
+    for pair in nodes.windows(2) {
+        let [above, below] = [pair[0], pair[1]];
+        let (top, bottom) = match (above.reached, below.reached) {
+            (Some(top), Some(bottom)) => (top, bottom),
+            _ => (RAIL_AHEAD, RAIL_AHEAD),
+        };
+        let x = egui::Rangef::new(above.at.x - half, above.at.x + half);
+        for stop in 0..=STOPS {
+            let at = f32::from(stop) / f32::from(STOPS);
+            let y = egui::lerp(above.at.y..=below.at.y, at);
+            let colour = crate::theme::mix(top, bottom, at);
+            mesh.colored_vertex(egui::pos2(x.min, y), colour);
+            mesh.colored_vertex(egui::pos2(x.max, y), colour);
+            if stop > 0 {
+                let last = mesh.vertices.len() as u32 - 4;
+                mesh.add_triangle(last, last + 1, last + 2);
+                mesh.add_triangle(last + 1, last + 3, last + 2);
+            }
+        }
+    }
+    egui::Shape::mesh(mesh)
 }
 
 fn line(entry: &Entry) -> egui::RichText {
     match &entry.what {
         What::Step { label, .. } => egui::RichText::new(label).strong(),
-        What::Gesture { label } => egui::RichText::new(label).weak(),
+        What::Gesture { label } => egui::RichText::new(label),
         What::Check(check) => {
             let mut text = format!("{} {}", check.subject, check.expected);
             match entry.outcome {
@@ -833,6 +1279,57 @@ fn line(entry: &Entry) -> egui::RichText {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The colours down a rail's mesh, top to bottom, one per stop.
+    fn stops(rail: &egui::Shape) -> Vec<egui::Color32> {
+        let egui::Shape::Mesh(mesh) = rail else {
+            panic!("the rail is a mesh");
+        };
+        mesh.vertices
+            .iter()
+            .step_by(2)
+            .map(|vertex| vertex.color)
+            .collect()
+    }
+
+    #[test]
+    fn a_stretch_of_rail_the_run_came_down_fades_through_its_steps_colours() {
+        let node = |y: f32, reached| Node {
+            at: egui::pos2(10.0, y),
+            reached,
+        };
+        let rail = rail_between(&[node(0.0, Some(status::OK)), node(80.0, Some(status::BAD))]);
+        let down = stops(&rail);
+        assert_eq!(
+            down.first(),
+            Some(&crate::theme::mix(status::OK, status::BAD, 0.0))
+        );
+        assert_eq!(
+            down.last(),
+            Some(&crate::theme::mix(status::OK, status::BAD, 1.0))
+        );
+        let middle = down[down.len() / 2];
+        assert_eq!(
+            middle,
+            crate::theme::mix(status::OK, status::BAD, 0.5),
+            "each stop mixed in OKLCh, not left to the GPU's channels"
+        );
+    }
+
+    #[test]
+    fn a_stretch_of_rail_still_ahead_of_the_run_is_the_bare_track() {
+        let rail = rail_between(&[
+            Node {
+                at: egui::pos2(10.0, 0.0),
+                reached: Some(status::OK),
+            },
+            Node {
+                at: egui::pos2(10.0, 80.0),
+                reached: None,
+            },
+        ]);
+        assert!(stops(&rail).iter().all(|&stop| stop == RAIL_AHEAD));
+    }
 
     #[test]
     fn a_reference_rewritten_since_it_was_shown_is_read_again() {

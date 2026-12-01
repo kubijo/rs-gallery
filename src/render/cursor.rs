@@ -51,11 +51,11 @@ pub(crate) fn use_cursor(configured: Option<&gallery_build::Cursor>) {
     CURSORS.configure(configured);
 }
 
-/// The cursor recordings draw.
+/// The cursor a recording draws, and the window where a play's pointer is.
 ///
 /// # Errors
 /// When a configured SVG cannot be read or parsed, naming it.
-pub(super) fn cursor() -> Result<&'static Cursor, String> {
+pub(crate) fn cursor() -> Result<&'static Cursor, String> {
     CURSORS.drawn()
 }
 
@@ -103,7 +103,7 @@ fn load(configured: &gallery_build::Cursor) -> Result<Cursor, String> {
 impl Cursor {
     /// Paint it with its hotspot on `at`, in points, as it looks `pressed` or not.
     /// At its SVG's own size: a pointer keeps its size whatever a scene's zoom.
-    pub(super) fn paint(&self, painter: &egui::Painter, at: egui::Pos2, pressed: bool) {
+    pub(crate) fn paint(&self, painter: &egui::Painter, at: egui::Pos2, pressed: bool) {
         let icon = if pressed { &self.pressed } else { &self.image };
         let rect = egui::Rect::from_min_size(at - self.hotspot, icon.size());
         icon.paint(painter, rect, egui::Color32::WHITE);
