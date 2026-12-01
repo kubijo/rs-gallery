@@ -67,6 +67,21 @@ struct Shared {
     /// Set once the play is over.
     run: Option<PlayRun>,
     running: bool,
+    /// How many of the window's frames each of a play's takes,
+    /// for a reader to follow it; none and one are both as fast
+    /// as it goes. Kept from one run to the next.
+    slow: u32,
+    /// The step the run is headed for, to pause at the end of.
+    until: Option<Until>,
+}
+
+#[derive(Clone, Copy)]
+struct Until {
+    /// The step's place in the log.
+    entry: usize,
+    /// At full speed whatever the reader's pace:
+    /// a replay of what they watched already.
+    fast: bool,
 }
 
 /// What a frame a play asked for came to.
@@ -102,7 +117,14 @@ impl Bridge {
 
     /// Run `entry` on a thread of its own, its frames drawn
     /// by the window `ctx` belongs to, which draws with `renderer`.
-    pub(crate) fn start(&self, ctx: &egui::Context, entry: PlayEntry, renderer: &'static str) {
+    /// With `until`, at full speed to the end of the step at that place in its log, to pause there.
+    pub(crate) fn start(
+        &self,
+        ctx: &egui::Context,
+        entry: PlayEntry,
+        renderer: &'static str,
+        until: Option<usize>,
+    ) {
         ctx.enable_accesskit();
         {
             let mut shared = self.lock();
@@ -112,6 +134,8 @@ impl Bridge {
                 next: shared.next,
                 runs: shared.runs + 1,
                 release: std::mem::take(&mut shared.release),
+                slow: shared.slow,
+                until: until.map(|entry| Until { entry, fast: true }),
                 ..Shared::default()
             };
         }
@@ -209,8 +233,42 @@ impl Bridge {
         }
     }
 
+    /// Go on at the reader's pace to the end of the step
+    /// at `entry` in the log, and pause there.
+    pub(crate) fn run_until(&self, entry: usize) {
+        let mut shared = self.lock();
+        shared.go_on(Control::Run);
+        shared.until = Some(Until { entry, fast: false });
+        self.0.1.notify_all();
+        if let Some(ctx) = &shared.ctx {
+            ctx.request_repaint_of(egui::ViewportId::ROOT);
+        }
+    }
+
     pub(crate) fn running(&self) -> bool {
         self.lock().running
+    }
+
+    /// How many of the window's frames each of the play's takes now:
+    /// the reader's pace, but for a replay on its way to a step.
+    fn pace(&self) -> u32 {
+        let shared = self.lock();
+        match shared.until {
+            Some(Until { fast: true, .. }) => 1,
+            _ => shared.slow.max(1),
+        }
+    }
+
+    /// How many of the window's frames each
+    /// of a play's takes, 1 as fast as it goes.
+    pub(crate) fn slowed(&self) -> u32 {
+        self.lock().slow.max(1)
+    }
+
+    /// Have each of a play's frames take `by`
+    /// of the window's, from its next one on.
+    pub(crate) fn slow(&self, by: u32) {
+        self.lock().slow = by;
     }
 
     /// Whether the play has the window's pointer and keys:
@@ -350,7 +408,9 @@ impl Shared {
     }
 
     /// [`Bridge::control`], under the lock already held.
+    /// Whatever is asked, the run is headed for no step any more.
     fn go_on(&mut self, control: Control) {
+        self.until = None;
         if self.control != Control::Stop {
             self.control = control;
         }
@@ -591,6 +651,9 @@ pub(crate) struct LivePlugin {
     /// to put it back when the play takes over again:
     /// parked, the user's pointer moves it.
     plays_pointer: Option<egui::Pos2>,
+    /// Whether the play holds a button of its
+    /// pointer down, as the window last heard.
+    plays_pressing: bool,
     /// What to do with the focus once the window's own pass begins:
     /// before then, egui's memory may still point at another window's.
     focusing: Focusing,
@@ -854,6 +917,7 @@ impl LivePlugin {
             focus: None,
             keys_owed: false,
             plays_pointer: None,
+            plays_pressing: false,
             focusing: Focusing::Nothing,
             zoom: None,
         }
@@ -951,6 +1015,7 @@ impl egui::Plugin for LivePlugin {
             first.push(self.users.pointer_back());
             first.extend(self.users.focused.take().map(egui::Event::WindowFocused));
             self.plays_pointer = None;
+            self.plays_pressing = false;
             self.focus = None;
             self.focusing = Focusing::Nothing;
             self.had_pointer = false;
@@ -999,6 +1064,9 @@ impl egui::Plugin for LivePlugin {
                 {
                     self.plays_pointer = Some(*at);
                 }
+                if let egui::Event::PointerButton { pressed, .. } = event {
+                    self.plays_pressing = *pressed;
+                }
             }
             input.events.extend(events);
             shared.drawing = Some(frame);
@@ -1009,6 +1077,16 @@ impl egui::Plugin for LivePlugin {
         let ctx = ui.ctx();
         if ctx.viewport_id() != egui::ViewportId::ROOT {
             return;
+        }
+        // The play's pointer, as its recording draws it: the reader's own is not the one
+        // the play moves, so without this nothing shows where a play points or presses.
+        // A cursor that cannot be read is the recording's to report.
+        if let Some(at) = self.plays_pointer
+            && let Ok(cursor) = crate::render::cursor()
+        {
+            let over =
+                egui::LayerId::new(egui::Order::Debug, egui::Id::new("gallery-play-pointer"));
+            cursor.paint(&ctx.layer_painter(over), at, self.plays_pressing);
         }
         match std::mem::take(&mut self.focusing) {
             Focusing::Nothing => {}
@@ -1290,6 +1368,21 @@ impl LiveDriver {
             }
         };
         (self.held, self.pointer, self.modifiers) = after;
+        self.take(drawn)?;
+        // Slowed, the window draws frames with nothing of the play's in them after each of its own.
+        // Counted against the pace as it is now: a reader may change it as the play goes.
+        // Each is taken in turn, as a frame's tree is told by what changed since the last.
+        let mut took = 1;
+        while took < self.bridge.pace() {
+            let idle = self.bridge.frame(Vec::new(), false);
+            self.take(idle.map_err(|_| STOPPED.to_owned())?)?;
+            took += 1;
+        }
+        Ok(())
+    }
+
+    /// Take what a frame came to as where the play now stands.
+    fn take(&mut self, drawn: Drawn) -> Result<(), String> {
         if let Some((key, why)) = drawn.refused {
             self.bad_knob = Some(BadKnob {
                 key,
@@ -1322,6 +1415,26 @@ impl LiveDriver {
         drop(self.bridge.park(shared));
         if waits && let Err(why) = self.draw(Vec::new()) {
             self.failed = Some(why);
+        }
+    }
+
+    /// Slowed, rest a while between gestures with nothing held:
+    /// a click is over in two frames however long each takes,
+    /// and what it is about to land on is what a reader looks for.
+    fn dwell(&mut self) {
+        /// Frames of the play's the rest is as long as, each as slow as the pace has them.
+        const RESTS: u32 = 6;
+        if self.gestures != 0 || !self.held.is_empty() {
+            return;
+        }
+        for _ in 0..RESTS {
+            if self.bridge.pace() == 1 {
+                return;
+            }
+            if let Err(why) = self.draw(Vec::new()) {
+                self.failed = Some(why);
+                return;
+            }
         }
     }
 
@@ -1461,10 +1574,14 @@ impl PlayDriver for LiveDriver {
     }
 
     fn end_step(&mut self) {
-        let mut shared = self.bridge.lock();
-        if shared.control == Control::Step {
-            shared.control = Control::Pause;
+        {
+            let mut shared = self.bridge.lock();
+            if shared.control == Control::Step {
+                shared.control = Control::Pause;
+            }
         }
+        // A step of checks alone would otherwise pass in no time at any pace.
+        self.dwell();
     }
 
     fn gesture(&mut self, going: bool) {
@@ -1472,6 +1589,7 @@ impl PlayDriver for LiveDriver {
             // A gesture may be all a play does, with
             // no frame of its own between two to pause at.
             self.park_here();
+            self.dwell();
             self.gestures += 1;
         } else {
             self.gestures = self.gestures.saturating_sub(1);
@@ -1497,10 +1615,14 @@ impl PlayDriver for LiveDriver {
         if let Some(ctx) = &shared.ctx {
             ctx.request_repaint_of(egui::ViewportId::ROOT);
         }
+        let over = entry.step_path().is_some() && entry.outcome.is_some();
+        if over && shared.until.is_some_and(|until| until.entry == index) {
+            shared.go_on(Control::Pause);
+        }
         drop(shared);
         // Right at a step's end, logged as over: a step of checks
         // that already hold draws no frame to pause at.
-        if entry.step_path().is_some() && entry.outcome.is_some() {
+        if over {
             self.park_here();
         }
     }

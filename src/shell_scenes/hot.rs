@@ -7,6 +7,8 @@ use std::{
 };
 
 use gallery::prelude::*;
+
+use super::shell_stage;
 use indoc::{formatdoc, indoc};
 
 use crate::watch::{
@@ -80,7 +82,7 @@ fn failure_bar(ctx: &mut SceneCtx, ui: &mut Ui) {
         let hot = HotStatus::posed(HotPhase::Failed(Arc::new(failure(errors))));
         let open_id = ui.id().with(("shell-scenes-report", errors));
         let mut open = ui.data(|d| d.get_temp::<bool>(open_id).unwrap_or(false));
-        ctx.stage(ui, egui::vec2(430.0, 26.0), |ui| {
+        shell_stage(ctx, ui, egui::vec2(430.0, 26.0), |ui| {
             render_build_bar(ui, &hot, &mut open);
         });
         ui.data_mut(|d| d.insert_temp(open_id, open));
@@ -90,7 +92,7 @@ fn failure_bar(ctx: &mut SceneCtx, ui: &mut Ui) {
 /// What the bar opens: everything cargo said, each message in the colour of what it weighs.
 #[scene("build report", order = 2)]
 fn build_report(ctx: &mut SceneCtx, ui: &mut Ui) {
-    ctx.stage(ui, egui::vec2(560.0, 260.0), |ui| {
+    shell_stage(ctx, ui, egui::vec2(560.0, 260.0), |ui| {
         render_build_report(ui, &failure(1));
     });
 }

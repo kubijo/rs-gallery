@@ -2,6 +2,8 @@
 
 use gallery::prelude::*;
 
+use super::shell_stage;
+
 use crate::{Collapsed, Manifest, SceneGroupMeta, Sidebar, build_tree, render_node, svg::Icons};
 
 scene_meta! { title: "Shell / Sidebar" }
@@ -42,7 +44,7 @@ fn tree(ctx: &mut SceneCtx, ui: &mut Ui) {
             },
             reveal: None,
         };
-        ctx.stage(ui, egui::vec2(260.0, 240.0), |ui| {
+        shell_stage(ctx, ui, egui::vec2(260.0, 240.0), |ui| {
             render_node(ui, &tree, &sidebar, &mut chosen, false, true);
         });
     });

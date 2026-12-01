@@ -26,14 +26,15 @@ A focused widget of the scene gets Tab, Shift+Tab and Escape first: [Keyboard ow
 The host can override `gallery.toml`'s window title and optionally supply an icon in its launch settings. A missing or
 blank title displays as `Gallery`; the icon appears natively and beside the custom title bar only when supplied. Custom
 chrome uses grab and pointer cursors, stays stable across compositor focus changes, and outlines overlapping windows.
-Generated instances demonstrate the setting with `assets/window-icon.png`; replace it with the application's icon.
-Right-click the main title bar for the native window menu on Wayland and Windows. This is unavailable on X11 and in the
-performance window; the desktop's window-menu shortcut remains available.
+Generated instances demonstrate the setting with `assets/window-icon.png`; replace it with the application's icon. The
+performance window and the popped-out Interactions window carry the same title bar. Right-click the main title bar for
+the native window menu on Wayland and Windows. This is unavailable on X11 and in those other windows; the desktop's
+window-menu shortcut remains available.
 
-Beside the catalog's globals, the title bar sizes [prose](scenes.md#prose): smaller and larger step its type to the next
-tenth, between 80% and 150% of prose's own size. It starts at what the catalog sets with `[render] prose_scale`. A size
-the reader chose is shown in the link colour, and a click on it goes back to the catalog's, as does a step that lands on
-the catalog's own. Only prose is scaled; the shell and the staged components keep their size.
+Beside the catalog's globals, the title bar sizes [prose](scenes.md#prose): a slider steps its type by tenths, between
+80% and 150% of prose's own size. It starts at what the catalog sets with `[render] prose_scale`. A size the reader
+chose is shown in the link colour, and a click on it or a double click on the slider goes back to the catalog's, as does
+a step that lands on the catalog's own. Only prose is scaled; the shell and the staged components keep their size.
 
 The choice is the one thing the window remembers between runs, and only once one is made: a file for each catalog in the
 system's place for an application's data, `~/.local/share/gallery-readers/<id>.ron` on Linux. The `id` is the one

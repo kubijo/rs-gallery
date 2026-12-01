@@ -114,9 +114,9 @@
                 # Cargo-generate removes `.liquid`;
                 # keeping the source inert stops vendors parsing it.
                 "template/Cargo.toml.liquid"
-                # Kept as received: this repo's licence, and the font's own.
+                # Kept as received: this repo's licence, and the fonts' own.
                 "UNLICENSE"
-                "fonts/noto/OFL.txt"
+                "fonts/*/OFL.txt"
               ];
               # nixpkgs' rustfmt would drag in a second toolchain beside the pinned one.
               rust = {
@@ -248,8 +248,6 @@
               pkgs.libxcursor
               pkgs.libxi
               pkgs.libxrandr
-              # libstdc++, for the reason `nix/software-gl.nix` gives.
-              pkgs.stdenv.cc.cc.lib
             ];
             # Make headless Vulkan available alongside the host's GPU drivers.
             VK_ADD_DRIVER_FILES = lib.optionalString pkgs.stdenv.hostPlatform.isLinux softwareVulkanIcd;

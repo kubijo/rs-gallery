@@ -20,7 +20,7 @@ use crate::{
 };
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
-const DEFAULT_WINDOW_TITLE: &str = "Gallery";
+pub(crate) const DEFAULT_WINDOW_TITLE: &str = "Gallery";
 
 /// The consumer's entire `main`. Both arguments are required
 /// — a `setup` closure and [`Settings`], which names

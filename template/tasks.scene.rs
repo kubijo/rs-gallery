@@ -41,6 +41,9 @@ struct Dragged {
 #[scene(default)]
 fn tasks(ctx: &mut SceneCtx, ui: &mut Ui) {
     ctx.stage(ui, Stage::Fill.padding(0), |ui| {
+        // Dark whatever the catalog's theme: a stage that fills the canvas, lit,
+        // dazzles beside the dark window around it.
+        ui.style_mut().visuals = ui.ctx().style_of(egui::Theme::Dark).visuals.clone();
         let id = ui.make_persistent_id("board-demo-state");
         let mut board = ui.data_mut(|data| data.get_temp_mut_or_default::<Board>(id).clone());
 
@@ -108,7 +111,7 @@ fn lane(ui: &mut Ui, board: &Board, column: usize) -> Option<Dragged> {
             let id = ui.id().with(("card", column, at));
             drag_source(ui, id, Dragged { column, at }, |ui| {
                 egui::Frame::new()
-                    .fill(ui.visuals().extreme_bg_color)
+                    .fill(ui.visuals().widgets.inactive.bg_fill)
                     .corner_radius(6)
                     .inner_margin(10)
                     .show(ui, |ui| {
@@ -153,12 +156,11 @@ fn drop_zone(ui: &mut Ui, label: &str, add_contents: impl FnOnce(&mut Ui)) -> Op
         egui::DragAndDrop::has_payload_of_type::<Dragged>(ui.ctx()) && response.contains_pointer();
     let eased = ui.ctx().animate_bool_with_time(response.id, over, 0.2);
     let (idle, lit) = (ui.visuals().widgets.inactive, ui.visuals().widgets.active);
-    frame.frame.fill = idle.bg_fill.lerp_to_gamma(lit.bg_fill, eased);
+    // A well its cards stand out from, lighter while a card is over it.
+    frame.frame.fill = gallery::mix(ui.visuals().extreme_bg_color, lit.bg_fill, eased);
     frame.frame.stroke = egui::Stroke::new(
         egui::lerp(idle.bg_stroke.width..=lit.bg_stroke.width, eased),
-        idle.bg_stroke
-            .color
-            .lerp_to_gamma(lit.bg_stroke.color, eased),
+        gallery::mix(idle.bg_stroke.color, lit.bg_stroke.color, eased),
     );
     frame.paint(ui);
 

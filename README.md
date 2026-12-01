@@ -102,9 +102,10 @@ report, and plays run live in the window. What is planned is in [`docs/TODO.md`]
 
 Code: [Unlicense](UNLICENSE) — public domain, no rights reserved.
 
-Bundled fonts: the shell ships four Noto fallback faces (`fonts/noto/` — Sans, Symbols, Symbols 2, Math) so arrows,
-math, and symbol glyphs render instead of tofu. They're [SIL OFL 1.1](fonts/noto/OFL.txt), which permits embedding and
-redistribution. CJK and emoji aren't bundled (each is multi-megabyte); a catalog that needs them adds its own font in
-the host `setup` closure.
+Bundled fonts: the shell sets its own text in Inter (`fonts/inter/` — Regular and SemiBold), and ships four Noto
+fallback faces (`fonts/noto/` — Sans, Symbols, Symbols 2, Math) so arrows, math, and symbol glyphs render instead of
+tofu. Both are SIL OFL 1.1 ([Inter](fonts/inter/OFL.txt), [Noto](fonts/noto/OFL.txt)), which permits embedding and
+redistribution. Scenes keep egui's own faces. CJK and emoji aren't bundled (each is multi-megabyte); a catalog that
+needs them adds its own font in the host `setup` closure.
 
 [`inventory`]: https://docs.rs/inventory

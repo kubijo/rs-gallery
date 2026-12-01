@@ -1,5 +1,7 @@
 use gallery::prelude::*;
 
+use super::shell_stage;
+
 use crate::svg::Icons;
 
 scene_meta! { title: "Shell / Icons" }
@@ -12,7 +14,7 @@ thread_local! {
 /// long before it does at twelve points.
 #[scene(default)]
 fn sizes(ctx: &mut SceneCtx, ui: &mut Ui) {
-    let tint = ctx.color("tint", crate::MUTED).get();
+    let tint = ctx.color("tint", crate::theme::text::FAINT).get();
     ICONS.with(|icons| {
         for (name, icon) in [
             ("folder", &icons.folder),
@@ -24,7 +26,7 @@ fn sizes(ctx: &mut SceneCtx, ui: &mut Ui) {
             ("window-close", &icons.window_close),
         ] {
             ui.label(name);
-            ctx.stage(ui, egui::vec2(220.0, 44.0), |ui| {
+            shell_stage(ctx, ui, egui::vec2(220.0, 44.0), |ui| {
                 ui.horizontal_centered(|ui| {
                     for size in [12.0, 16.0, 24.0, 32.0] {
                         icon.show(ui, size, tint);
@@ -40,11 +42,15 @@ fn sizes(ctx: &mut SceneCtx, ui: &mut Ui) {
 #[scene("tints", order = 1)]
 fn tints(ctx: &mut SceneCtx, ui: &mut Ui) {
     ICONS.with(|icons| {
-        ctx.stage(ui, egui::vec2(160.0, 40.0), |ui| {
+        shell_stage(ctx, ui, egui::vec2(160.0, 40.0), |ui| {
             ui.horizontal_centered(|ui| {
-                icons.folder.show(ui, 16.0, crate::FOLDER_TINT);
+                icons
+                    .folder
+                    .show(ui, crate::theme::size::GLYPH, crate::theme::accent::FOLDER);
                 ui.add_space(10.0);
-                icons.app.show(ui, 16.0, crate::SCENE_TINT);
+                icons
+                    .app
+                    .show(ui, crate::theme::size::GLYPH, crate::theme::accent::SCENE);
             });
         });
     });

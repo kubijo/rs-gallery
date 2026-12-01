@@ -3,22 +3,93 @@
 
 use gallery::prelude::*;
 
-use crate::{Caret, caret, collapsed_panel, header_bar, header_title};
+use super::shell_stage;
+
+use crate::{
+    Caret, caret,
+    chrome::{Bar, IconCell, RowFill, RowState, TextCell, row_text, separator},
+    collapsed_panel,
+    stepped::Stepped,
+    theme::{accent, line, size, space, state, surface, text},
+    window,
+};
 
 scene_meta! { title: "Shell / Chrome" }
 
-/// The slim bar each panel opens with: a title, and whatever the panel puts on the right.
+/// The bar each panel opens with: a title, a note on what the panel is for,
+/// and the panel's controls from its end, parted into groups.
+/// Filled, it says something by its colour; flush at its end, a cell there meets the edge.
 #[scene(default)]
 fn header(ctx: &mut SceneCtx, ui: &mut Ui) {
     let title = ctx.text("title", "Controls").get();
-    ctx.stage(ui, egui::vec2(420.0, 28.0), |ui| {
-        let mut bar = header_bar(ui);
-        bar.label(header_title(&title));
-        bar.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            ui.spacing_mut().button_padding = egui::vec2(4.0, 1.0);
-            let mut showing = true;
+    let note = ctx.text("note", "what the panel is for").get();
+    let width = 460.0;
+    let tall = size::HEADER + line::DIVIDER_WIDTH;
+    shell_stage(ctx, ui, egui::vec2(width, 5.0 * tall), |ui| {
+        let mut showing = true;
+        Bar::titled(&title).show(ui, |ui| {
             ui.selectable_value(&mut showing, false, "Source");
             ui.selectable_value(&mut showing, true, "Preview");
+            separator(ui, line::SEPARATOR);
+            _ = ui.button("Clear");
+        });
+        Bar::titled(&title).flush_end().show(ui, |ui| {
+            TextCell::new("Clear").show(ui);
+            separator(ui, line::SEPARATOR);
+            TextCell::new("Source").show(ui);
+            TextCell::new("Preview").selected(true).show(ui);
+            separator(ui, line::SEPARATOR);
+            TextCell::new("Perf").show(ui);
+            TextCell::new("Actions").selected(true).show(ui);
+        });
+        Bar::titled(&title).note(&note).show(ui, |_| {});
+        ICONS.with(|icons| {
+            Bar::new().fill(accent::PLAYING).show_leading(ui, |ui| {
+                ui.colored_label(text::ON_FILL, "Paused a play");
+                separator(ui, line::SEPARATOR_ON_FILL);
+                ui.spacing_mut().item_spacing.x = 0.0;
+                for (word, icon) in [("Resume", &icons.play), ("Stop", &icons.stop)] {
+                    TextCell::new(word)
+                        .icon(icon)
+                        .on_fill()
+                        .inset(space::ITEM)
+                        .show(ui);
+                }
+            });
+            Bar::titled(&title).flush_end().show(ui, |ui| {
+                TextCell::new("Run")
+                    .icon(&icons.play)
+                    .accent(accent::RUN)
+                    .show(ui);
+            });
+        });
+    });
+    ui.label("Too narrow for all it holds, the title gives way to the controls.");
+    let long = ctx
+        .text("long title", "Interactions · Components / Dial / Mid drag")
+        .get();
+    shell_stage(ctx, ui, egui::vec2(340.0, tall), |ui| {
+        ICONS.with(|icons| {
+            Bar::titled(&long)
+                .note("runs the scene's plays on the canvas")
+                .flush_end()
+                .show(ui, |ui| {
+                    IconCell::new(&icons.pop_out, "Pop out")
+                        .glyph(size::GLYPH)
+                        .show(ui);
+                    separator(ui, line::SEPARATOR);
+                    Stepped {
+                        icon: &icons.pace,
+                        sets: "Play speed",
+                        steps: &["1/8", "1×"],
+                        at: 1,
+                        reads: "1×",
+                        hint: "",
+                        held: "",
+                        back: None,
+                    }
+                    .show(ui);
+                });
         });
     });
 }
@@ -36,7 +107,7 @@ fn carets(ctx: &mut SceneCtx, ui: &mut Ui) {
     .enumerate()
     {
         ui.push_id(at, |ui| {
-            ctx.stage(ui, egui::vec2(60.0, 26.0), |ui| {
+            shell_stage(ctx, ui, egui::vec2(60.0, 26.0), |ui| {
                 caret(ui, dir).on_hover_text(hint);
             });
         });
@@ -48,13 +119,152 @@ fn carets(ctx: &mut SceneCtx, ui: &mut Ui) {
 #[scene("rail", order = 2)]
 fn rail(ctx: &mut SceneCtx, ui: &mut Ui) {
     let mut folded = !ctx.toggle("panel open", false).get();
-    ctx.stage(ui, egui::vec2(240.0, 80.0), |ui| {
+    shell_stage(ctx, ui, egui::vec2(240.0, 180.0), |ui| {
         collapsed_panel(
             ui,
             "shell-scenes-rail",
+            "Scenes",
             true,
             "Show scenes (Cmd+Shift+L)",
             &mut folded,
         );
+    });
+}
+
+thread_local! {
+    static ICONS: crate::Icons = crate::Icons::load();
+}
+
+/// Cells with one icon on them, clicked as buttons: square and as tall as their bar or row.
+/// The window's own fill the bar they sit in, and close turns red under the pointer;
+/// a header's bare until hovered; a play's run cell shown only with its row wanted.
+#[scene("icon cells", order = 4)]
+fn icon_cells(ctx: &mut SceneCtx, ui: &mut Ui) {
+    let wanted = ctx.toggle("run cell wanted", true).get();
+    ui.label("Hover one for how it answers the pointer.");
+    let tall = size::HEADER + line::DIVIDER_WIDTH;
+    shell_stage(ctx, ui, egui::vec2(260.0, 3.0 * tall), |ui| {
+        ICONS.with(|icons| {
+            Bar::new()
+                .fill(surface::TITLE_BAR)
+                .flush_end()
+                .show(ui, |ui| {
+                    for (icon, label, hot) in [
+                        (&icons.window_close, "Close window", accent::DANGER),
+                        (&icons.window_maximize, "Maximize window", state::HOVER),
+                        (&icons.window_minimize, "Minimize window", state::HOVER),
+                    ] {
+                        IconCell::new(icon, label)
+                            .fill(Some(surface::TITLE_BAR), hot)
+                            .ink(text::FAINT, text::NORMAL)
+                            .show(ui);
+                    }
+                });
+            Bar::titled("Header").flush_end().show(ui, |ui| {
+                IconCell::new(&icons.pop_out, "Pop out")
+                    .glyph(size::GLYPH)
+                    .show(ui);
+            });
+            Bar::titled("Row").flush_end().show(ui, |ui| {
+                IconCell::new(&icons.play, "Run")
+                    .fill(Some(accent::RUN), crate::theme::lit(accent::RUN))
+                    .ink(text::ON_FILL, text::ON_FILL)
+                    .shown(wanted)
+                    .show(ui);
+            });
+        });
+    });
+}
+
+/// The window's own title bar: its title, the shell's toolbar, parted from the window's buttons.
+/// A title too long for the bar gives way to what the bar holds, down to a stub of it.
+#[scene("title bar", order = 5)]
+fn title_bar(ctx: &mut SceneCtx, ui: &mut Ui) {
+    let title = ctx.text("title", "Gallery · 0.16.0").get();
+    let maximized = ctx.toggle("maximized", false).get();
+    let chosen = ctx.toggle("type set by the reader", false).get();
+    shell_stage(ctx, ui, egui::vec2(560.0, size::TITLE_BAR), |ui| {
+        ICONS.with(|icons| {
+            let reads = window::Reads {
+                scale: if chosen { 1.2 } else { 1.0 },
+                chosen,
+            };
+            window::title_bar_with(ui, &title, maximized, None, icons, |ui| {
+                window::type_scale(ui, icons, reads, &crate::prose::SCALES);
+            });
+        });
+    });
+}
+
+/// A setting of a few steps, in a bar: its icon, its slider, and what it reads.
+/// Set off its default, the reading is a link back to it.
+#[scene("stepped", order = 6)]
+fn stepped(ctx: &mut SceneCtx, ui: &mut Ui) {
+    const STEPS: [&str; 4] = ["1/8", "1/4", "1/2", "1×"];
+    let at = ctx.select("stands at", &STEPS, 3).get();
+    let enabled = ctx.toggle("enabled", true).get();
+    let back = (at != 3).then_some("Full speed");
+    shell_stage(
+        ctx,
+        ui,
+        egui::vec2(300.0, size::HEADER + line::DIVIDER_WIDTH),
+        |ui| {
+            ui.add_enabled_ui(enabled, |ui| {
+                ICONS.with(|icons| {
+                    Bar::new().show(ui, |ui| {
+                        Stepped {
+                            icon: &icons.pace,
+                            sets: "Play speed",
+                            steps: &STEPS,
+                            at,
+                            reads: STEPS[at],
+                            hint: "How fast a play runs",
+                            held: "Not while a play runs",
+                            back,
+                        }
+                        .show(ui);
+                    });
+                });
+            });
+        },
+    );
+}
+
+/// A list's rows, painted edge to edge: how each stands is all its fill says,
+/// and a name too long for its row is cut short.
+#[scene("rows", order = 3)]
+fn rows(ctx: &mut SceneCtx, ui: &mut Ui) {
+    let long = ctx
+        .text("long name", "a name far too long to fit its row")
+        .get();
+    let rows = [
+        (RowState::Rest, "at rest"),
+        (RowState::Stripe, "every other row"),
+        (RowState::Here, "where a run stands"),
+        (RowState::Hovered, "under the pointer"),
+        (RowState::Selected, "picked"),
+        (RowState::Rest, long.as_str()),
+    ];
+    let height = size::ROOMY_ROW;
+    #[expect(clippy::cast_precision_loss, reason = "a handful of rows")]
+    let tall = height * rows.len() as f32;
+    shell_stage(ctx, ui, egui::vec2(180.0, tall), |ui| {
+        ui.spacing_mut().item_spacing.y = 0.0;
+        ui.painter().rect_filled(ui.max_rect(), 0.0, surface::PANEL);
+        for (state, name) in rows {
+            let (row, _) = ui.allocate_exact_size(
+                egui::vec2(ui.available_width(), height),
+                egui::Sense::hover(),
+            );
+            RowFill::reserve(ui).paint(ui, row, state);
+            row_text(
+                ui,
+                name,
+                row.x_range().shrink(space::INSET),
+                row.center().y,
+                egui::TextStyle::Button,
+                text::NORMAL,
+            );
+        }
     });
 }

@@ -219,7 +219,7 @@ fn render_knob_grid<'a>(
 pub(crate) fn render_global_toolbar(ui: &mut egui::Ui, knobs: &mut [KnobState]) -> bool {
     let mut changed = false;
     ui.spacing_mut().item_spacing.x = 2.0 / ui.ctx().pixels_per_point();
-    ui.spacing_mut().button_padding = egui::vec2(4.0, 1.0);
+    ui.spacing_mut().button_padding = crate::theme::space::BAR_BUTTON;
 
     let mut first = true;
     for knob in knobs.iter_mut().rev() {
@@ -233,7 +233,7 @@ pub(crate) fn render_global_toolbar(ui: &mut egui::Ui, knobs: &mut [KnobState]) 
             continue;
         };
         if !first {
-            ui.add_space(8.0);
+            crate::chrome::separator(ui, crate::theme::line::SEPARATOR);
         }
         first = false;
         for i in (0..options.len()).rev() {
@@ -294,7 +294,13 @@ fn render_knob(ui: &mut egui::Ui, knob: &mut KnobState) -> bool {
                     .step_by(f64::from(*step))
                     .fixed_decimals(step_decimals(*step));
             }
-            ui.add(widget).changed()
+            let slider = ui.add(widget);
+            // Over the track only: the value beside it keeps the cursor egui gives a drag value.
+            let plain = ui.ctx().output(|output| output.cursor_icon) == egui::CursorIcon::Default;
+            if slider.hovered() && plain {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+            }
+            slider.changed()
         }
         KnobState::Toggle { label, value } => {
             let label = ui
@@ -432,7 +438,7 @@ fn render_icon_option(
     let icon_size = if show_caption { 14.0 } else { 16.0 };
     let icon_atom = egui::Atom::custom(icon_id, egui::Vec2::splat(icon_size));
     let button = if show_caption {
-        egui::Button::new((icon_atom, option.as_str())).gap(6.0)
+        egui::Button::new((icon_atom, option.as_str())).gap(crate::theme::space::INLINE)
     } else {
         egui::Button::new(icon_atom).min_size(egui::Vec2::splat(22.0))
     };
@@ -488,6 +494,7 @@ fn render_pad2d(
         egui::vec2(PAD2D_SIZE, PAD2D_SIZE),
         egui::Sense::click_and_drag(),
     );
+    let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
     let range_x = max_x - min_x;
     let range_y = max_y - min_y;
     let to_value_y = |screen_y: f32| {
@@ -516,16 +523,15 @@ fn render_pad2d(
         }
     }
 
+    use crate::theme::{accent, line, size, surface};
     let painter = ui.painter_at(rect);
-    let bg = egui::Color32::from_rgb(0x20, 0x20, 0x20);
-    let border = egui::Color32::from_rgb(0x45, 0x45, 0x45);
-    let cross = egui::Color32::from_rgb(0x38, 0x38, 0x38);
-    let dot = egui::Color32::from_rgb(0x6C, 0x9C, 0xD8);
-    painter.rect_filled(rect, 4.0, bg);
+    let (well, cross, dot) = (surface::SUNKEN, surface::CONTROL, accent::FOCUS);
+    let corner = f32::from(size::CONTROL_RADIUS);
+    painter.rect_filled(rect, corner, well);
     painter.rect_stroke(
         rect,
-        4.0,
-        egui::Stroke::new(1.0, border),
+        corner,
+        egui::Stroke::new(1.0, line::CONTROL_EDGE),
         egui::StrokeKind::Inside,
     );
     let mid = rect.center();
@@ -695,6 +701,58 @@ mod tests {
             harness.run();
         }
         assert_eq!(harness.state().1, 2);
+    }
+
+    #[test]
+    fn a_sliders_track_and_a_pad_show_the_pointer_and_a_sliders_value_its_own() {
+        use egui_kittest::kittest::Queryable;
+        fn cursor_at<S>(
+            harness: &mut egui_kittest::Harness<'_, S>,
+            at: egui::Pos2,
+        ) -> egui::CursorIcon {
+            harness.hover_at(at);
+            harness.step();
+            harness.output().platform_output.cursor_icon
+        }
+
+        let mut knobs = vec![KnobState::Slider {
+            label: "size".to_owned(),
+            value: 0.5,
+            min: 0.0,
+            max: 1.0,
+            step: 0.0,
+        }];
+        let mut harness = egui_kittest::Harness::new_ui_state(
+            |ui, knobs: &mut Vec<KnobState>| {
+                render_knobs(ui, knobs);
+            },
+            std::mem::take(&mut knobs),
+        );
+        harness.run();
+        let track = harness.get_by_role(egui::accesskit::Role::Slider).rect();
+        let value = harness
+            .get_by_role(egui::accesskit::Role::SpinButton)
+            .rect();
+        assert_eq!(
+            cursor_at(&mut harness, track.center()),
+            egui::CursorIcon::PointingHand
+        );
+        assert_eq!(
+            cursor_at(&mut harness, value.center()),
+            egui::CursorIcon::ResizeHorizontal,
+            "a drag value's own, which says it drags"
+        );
+
+        let mut harness = egui_kittest::Harness::new_ui_state(
+            |ui, pad: &mut egui::Pos2| {
+                *pad = ui.cursor().min + egui::Vec2::splat(PAD2D_SIZE / 2.0);
+                render_pad2d(ui, &mut 0.0, &mut 0.0, -1.0, 1.0, -1.0, 1.0, false);
+            },
+            egui::Pos2::ZERO,
+        );
+        harness.run();
+        let pad = *harness.state();
+        assert_eq!(cursor_at(&mut harness, pad), egui::CursorIcon::PointingHand);
     }
 
     #[test]

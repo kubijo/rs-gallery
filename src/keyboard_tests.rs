@@ -115,6 +115,7 @@ fn content(ctx: &mut SceneCtx<'_>, ui: &mut egui::Ui, salt: &str, claims: bool) 
 
 struct Source {
     scenes: Vec<SceneEntry>,
+    globals: Option<crate::GlobalEntry>,
     revision: SceneRevision,
 }
 
@@ -124,6 +125,10 @@ impl SceneSource for Source {
             scenes: self.scenes.clone(),
             groups: vec![group("keys", "Keyboard")],
         }
+    }
+
+    fn globals(&mut self) -> Option<crate::GlobalEntry> {
+        self.globals
     }
 
     fn scene_revision(&self) -> SceneRevision {
@@ -147,6 +152,7 @@ fn shell() -> Shell {
             Gallery::new(
                 Source {
                     scenes,
+                    globals: None,
                     revision: SceneRevision::INITIAL,
                 },
                 Settings::new(Renderer::Wgpu),
@@ -471,6 +477,7 @@ fn shipped_demo_logs_each_received_press_in_the_shell_actions_panel() {
         .expect("the generated demo is compiled into the tests");
     let mut harness = shell();
     harness.state_mut().source.scenes[0].render = demo.render;
+    harness.state_mut().source.globals = Some(crate::GlobalEntry::of::<crate::__GalleryGlobals>());
     harness.state_mut().state.show_actions = true;
     harness.run();
     click(&mut harness, "Key capture");

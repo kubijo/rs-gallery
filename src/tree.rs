@@ -113,9 +113,23 @@ pub(crate) fn visible_scenes(
 pub(crate) fn breadcrumb(scene: &SceneEntry, groups: &[SceneGroupMeta]) -> String {
     match longest_group(groups, scene.module_path) {
         Some(group) if scene.default => group.title.to_owned(),
-        Some(group) => format!("{} / {}", group.title, scene.name),
-        None => scene.name.to_owned(),
+        Some(group) => format!("{} / {}", group.title, scene_title(scene.name)),
+        None => scene_title(scene.name),
     }
+}
+
+/// A scene's name as the shell shows it, read as a sentence.
+pub(crate) fn scene_title(name: &str) -> String {
+    sentence(name)
+}
+
+/// `words` with its first letter capitalised and the rest as its author wrote it:
+/// "HDR preview" keeps its capitals, and "pad2d" stays one word.
+pub(crate) fn sentence(words: &str) -> String {
+    let mut letters = words.chars();
+    letters.next().map_or_else(String::new, |first| {
+        first.to_uppercase().chain(letters).collect()
+    })
 }
 
 /// A scene's stable identity for keying selection and persisted knobs — survives reloads and reordering.
@@ -189,9 +203,21 @@ mod tests {
         );
         assert_eq!(
             breadcrumb(&scene("aerial", "m", false), &groups),
-            "MyCar / Map / aerial"
+            "MyCar / Map / Aerial"
         );
-        assert_eq!(breadcrumb(&scene("loose", "x", false), &[]), "loose");
+        assert_eq!(breadcrumb(&scene("loose", "x", false), &[]), "Loose");
+    }
+
+    #[test]
+    fn a_name_reads_as_a_sentence_keeping_the_letters_its_author_wrote() {
+        assert_eq!(scene_title("HDR preview"), "HDR preview");
+        assert_eq!(scene_title("mid drag"), "Mid drag");
+        assert_eq!(scene_title("pad2d"), "Pad2d");
+        assert_eq!(scene_title(""), "");
+        assert_eq!(
+            crate::play_title("signs_in_with_OAuth"),
+            "Signs in with OAuth"
+        );
     }
 
     #[test]

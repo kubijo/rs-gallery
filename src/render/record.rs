@@ -1035,10 +1035,10 @@ mod tests {
         }
     }
 
-    /// A recording of a frame smaller than OpenH264 takes, which nothing has noticed yet.
+    /// A recording of a frame wider than an MP4 holds, which nothing has noticed yet.
     fn failing_unnoticed(dir: &tempfile::TempDir) -> Recording {
         let mut recording = both(dir).expect("begun");
-        recording.push(image::RgbaImage::new(8, 8));
+        recording.push(image::RgbaImage::new(3_842, 2));
         recording
     }
 

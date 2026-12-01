@@ -21,6 +21,15 @@ validate:
 snapshots:
     @UPDATE_SNAPSHOTS=1 just in-shell gallery-test the_reference_images_match
 
+# Render the shell mid-play into `.tmp/evidence/showcase@SCALEx.png`, at display scale SCALE.
+showcase SCALE="1":
+    @SHOWCASE_SCALE={{ SCALE }} just in-shell gallery-test --run-ignored only showcase_the_shell_mid_play
+
+# Render the scenes whose key matches PATTERN into `.tmp/evidence/shell/`: the shell's own when empty,
+# the template's under `scaffold_scenes`.
+shell-scene PATTERN="":
+    @SHELL_SCENE='{{ PATTERN }}' just in-shell gallery-test --features shell-scenes --run-ignored only render_the_shell_scenes
+
 # Dependency audit — cargo-deny: advisories (RustSec) + license/ban/source policy (deny.toml).
 audit:
     @just in-shell cargo deny check -D warnings -A no-license-field

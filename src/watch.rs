@@ -20,6 +20,8 @@ use camino::{Utf8Path, Utf8PathBuf};
 use notify::{EventKind, RecursiveMode, Watcher as _, event::CreateKind};
 use process_wrap::std::{ChildWrapper, CommandWrap};
 
+use crate::theme::status;
+
 /// Where the rebuild cycle has got to.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum HotPhase {
@@ -664,11 +666,6 @@ fn forward_output(stream: impl Read) -> String {
     Vec::from(tail).join("\n")
 }
 
-/// Gold while something is happening, green for a cycle that came out, red for one that did not.
-const BUSY: egui::Color32 = egui::Color32::from_rgb(0xC8, 0x9B, 0x3C);
-const DONE: egui::Color32 = egui::Color32::from_rgb(0x6C, 0xC8, 0x7A);
-const BROKEN: egui::Color32 = egui::Color32::from_rgb(0xE0, 0x6C, 0x6C);
-
 /// What the failure bar is filled with: dark enough not to glow, loud enough not to read as chrome.
 const BAR_BG: egui::Color32 = egui::Color32::from_rgb(0x4A, 0x1D, 0x1D);
 
@@ -680,7 +677,7 @@ struct HotChip {
 }
 
 /// How far the chip sits off the corner it is hung in.
-const INSET: f32 = 8.0;
+const INSET: f32 = crate::theme::space::ITEM;
 
 /// The room around the chip's own words.
 const PAD: egui::Vec2 = egui::vec2(6.0, 3.0);
@@ -712,7 +709,7 @@ pub(crate) fn render_hot_chip(ui: &egui::Ui, over: egui::Rect, hot: &HotStatus) 
         box_size,
     );
     // The tree can run under it, so the words need something of their own to sit on.
-    painter.rect_filled(chip_box, 0.0, crate::PANEL_BG);
+    painter.rect_filled(chip_box, 0.0, crate::theme::surface::PANEL);
 
     let mark = egui::pos2(chip_box.left() + PAD.x + MARK / 2.0, chip_box.center().y);
     paint_mark(painter, mark, &phase, chip.colour);
@@ -763,35 +760,35 @@ fn hot_chip(phase: &HotPhase) -> HotChip {
     let (text, colour, hover) = match phase {
         HotPhase::Watching => (
             "Watching".to_owned(),
-            crate::MUTED,
+            crate::theme::text::FAINT,
             "Editing a scene or what it draws rebuilds it".to_owned(),
         ),
         HotPhase::Changed => (
             "Changed".to_owned(),
-            BUSY,
+            status::BUSY,
             "An edit landed; building once it stops".to_owned(),
         ),
         HotPhase::Building { since } => (
             format!("Building {:.1}s", since.elapsed().as_secs_f32()),
-            BUSY,
+            status::BUSY,
             "Cargo is rebuilding the scenes".to_owned(),
         ),
         HotPhase::Swapping { .. } => (
             "Swapping".to_owned(),
-            BUSY,
+            status::BUSY,
             "Built; loading it over the scenes on screen".to_owned(),
         ),
         HotPhase::Reloaded { took, .. } => (
             format!("Reloaded · {:.1}s", took.as_secs_f32()),
-            DONE,
+            status::OK,
             "What is on screen is the edit's".to_owned(),
         ),
         HotPhase::Failed(_) => (
             "Build failed".to_owned(),
-            BROKEN,
+            status::BAD,
             "The scenes on screen are the last ones that built".to_owned(),
         ),
-        HotPhase::Stopped { why } => ("Not watching".to_owned(), BROKEN, why.clone()),
+        HotPhase::Stopped { why } => ("Not watching".to_owned(), status::BAD, why.clone()),
     };
     HotChip {
         text,
@@ -815,11 +812,14 @@ pub(crate) fn render_build_bar(ui: &mut egui::Ui, hot: &HotStatus, open: &mut bo
             ui.horizontal(|ui| {
                 ui.label(
                     egui::RichText::new(headline(&failure))
-                        .color(BROKEN)
+                        .color(status::BAD)
                         .strong(),
                 );
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.label(egui::RichText::new("Click for what cargo said").color(crate::MUTED));
+                    ui.label(
+                        egui::RichText::new("Click for what cargo said")
+                            .color(crate::theme::text::FAINT),
+                    );
                 });
             });
         })
@@ -859,7 +859,7 @@ pub(crate) fn render_build_report(ui: &mut egui::Ui, failure: &BuildFailure) {
     ui.horizontal(|ui| {
         ui.label(
             egui::RichText::new("What cargo said")
-                .color(BROKEN)
+                .color(status::BAD)
                 .strong(),
         );
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -874,11 +874,11 @@ pub(crate) fn render_build_report(ui: &mut egui::Ui, failure: &BuildFailure) {
     });
     ui.separator();
     egui::ScrollArea::both().show(ui, |ui| {
-        ui.spacing_mut().item_spacing.y = 8.0;
+        ui.spacing_mut().item_spacing.y = crate::theme::space::ITEM;
         for message in &failure.messages {
             let colour = match message.level {
-                MessageLevel::Error => BROKEN,
-                MessageLevel::Warning => BUSY,
+                MessageLevel::Error => status::BAD,
+                MessageLevel::Warning => status::WARN,
                 MessageLevel::Note => ui.visuals().text_color(),
             };
             ui.label(

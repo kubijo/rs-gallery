@@ -164,7 +164,7 @@ struct Recorded {
     rendered: u32,
 }
 
-/// Record a canvas of 8×8 pixels, where OpenH264 takes 16×16 and up: the APNG is written
+/// Record a canvas of 3842×2 pixels, wider than an MP4 holds: the APNG is written
 /// and the MP4, a link to another file, lost.
 #[cfg(not(target_vendor = "apple"))]
 fn losing_the_mp4(
@@ -185,7 +185,7 @@ fn losing_the_mp4(
     )
 }
 
-/// Record a canvas of 8×8 pixels in `formats`, into a directory as `prepare` leaves it.
+/// Record a canvas of 3842×2 pixels in `formats`, into a directory as `prepare` leaves it.
 #[cfg(not(target_vendor = "apple"))]
 fn recorded_in(
     formats: &[VideoFormat],
@@ -200,7 +200,7 @@ fn recorded_in(
     let shot = Shot {
         scene: "recorded".to_owned(),
         out: Some(dir.join("shot.png")),
-        size: egui::vec2(32.0, 32.0),
+        size: egui::vec2(15_368.0, 8.0),
         knobs: Overrides::default(),
         globals: Overrides::default(),
         frames: None,

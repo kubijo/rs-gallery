@@ -2,10 +2,12 @@
 
 use gallery::prelude::*;
 
+use super::globals::Globals;
+
 scene_meta! { title: "Plays / Keyboard" }
 
 #[scene(default)]
-fn keyboard(ctx: &mut SceneCtx, ui: &mut Ui) {
+fn keyboard(ctx: &mut SceneCtx, ui: &mut Ui, globals: &Globals) {
     ui.heading("Keyboard ownership");
     ui.add_space(6.0);
     ui.label("Click the panel, then press Tab, Shift+Tab, and Escape. Escape releases focus.");
@@ -14,7 +16,11 @@ fn keyboard(ctx: &mut SceneCtx, ui: &mut Ui) {
     ui.add_space(6.0);
     ui.weak(format!("Loaded code: {:?}", ctx.scene_revision()));
     ui.add_space(12.0);
+    ctx.stage(ui, globals.stage(Stage::Fit), capture);
+}
 
+/// The panel that takes the keys, its counters and the fields Tab moves between, on their stage.
+fn capture(ui: &mut Ui) {
     let state_id = ui.make_persistent_id("keyboard-demo-state");
     let (mut counts, mut first, mut second, mut code, mut last_key) = ui.data_mut(|data| {
         data.get_temp_mut_or_default::<([u32; 3], String, String, String, String)>(state_id)

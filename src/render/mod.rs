@@ -22,8 +22,8 @@ use eframe::{egui_glow, glow};
 use crate::glow_capture::SharedCapture;
 
 use crate::{
-    ChoiceStyle, GlLoader, GlobalEntry, KnobState, Manifest, PANEL_BG, PlayEntry, RenderTarget,
-    Renderer, SceneEntry,
+    ChoiceStyle, GlLoader, GlobalEntry, KnobState, Manifest, PlayEntry, RenderTarget, Renderer,
+    SceneEntry,
     context::Pin,
     diagnostic::Diagnostic,
     globals::{GlobalState, control_shape},
@@ -60,7 +60,7 @@ mod tests;
 
 pub(crate) use gallery_build::{Easing, Glide, GlideSetting};
 
-pub(crate) use self::cursor::use_cursor;
+pub(crate) use self::cursor::{cursor, use_cursor};
 #[cfg(test)]
 pub(crate) use self::defaults::RenderDefaults;
 pub(crate) use self::defaults::{Defaults, RecordDefaults};
@@ -70,6 +70,8 @@ pub(crate) use self::log_view::LogMode;
 use self::log_view::LogView;
 pub(crate) use self::overlay::Corner;
 pub(crate) use self::play_driver::{read_tree, shown};
+#[cfg(test)]
+pub(crate) use self::session::Cursorless;
 use self::snapshot::{Looks, Seen, component, play_file, play_path};
 pub(crate) use self::snapshot::{Snapshots, Update, built_for, reference_path};
 use self::{
