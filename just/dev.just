@@ -27,8 +27,8 @@ showcase SCALE="1":
 
 # Render the scenes whose key matches PATTERN into `.tmp/evidence/shell/`: the shell's own when empty,
 # the template's under `scaffold_scenes`.
-shell-scene PATTERN="":
-    @SHELL_SCENE='{{ PATTERN }}' just in-shell gallery-test --features shell-scenes --run-ignored only render_the_shell_scenes
+shell-scene PATTERN="" SCALE="":
+    @SHELL_SCENE='{{ PATTERN }}' SHELL_SCENE_SCALE='{{ SCALE }}' just in-shell gallery-test --features shell-scenes --run-ignored only render_the_shell_scenes
 
 # Dependency audit — cargo-deny: advisories (RustSec) + license/ban/source policy (deny.toml).
 audit:

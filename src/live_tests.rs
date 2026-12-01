@@ -125,9 +125,76 @@ fn counts_to_nine(p: &mut Play<'_>) -> PlayResult {
     p.expect("9 clicked").within(3).to_exist()
 }
 
-/// A source with one scene, `m::counter`,
+/// The counter the showcase's plays work, as a card a knob of every kind restyles:
+/// what the Controls panel holds is then worth a look.
+fn badge(ctx: &mut SceneCtx<'_>, ui: &mut egui::Ui) {
+    use crate::knobs::{Pad2D, Pad2DSpec};
+
+    ctx.group("Card");
+    let caption = ctx.text("caption", "Clicks today").get();
+    let accent = ctx
+        .color("accent", egui::Color32::from_rgb(0x37, 0x8e, 0xf0))
+        .get();
+    let shape = ctx.buttons("shape", &["Square", "Round", "Pill"], 1).get();
+    let shadow = ctx.toggle("shadow", true).get();
+    ctx.group("Type");
+    let size = ctx.slider("size", 36.0, 16.0, 64.0, 1.0).get();
+    let strong = ctx.radio("weight", &["Regular", "Strong"], 1).get() == 1;
+    let align = ctx.select("align", &["Start", "Centre", "End"], 1).get();
+    ctx.group("Place");
+    let Pad2D { x, y } = ctx.pad2d("offset", Pad2DSpec::default()).get();
+    let reset = ctx.button("Reset count", || {});
+
+    let id = ui.make_persistent_id("clicks");
+    let mut clicks = ui.data_mut(|data| *data.get_temp_mut_or_default::<u32>(id));
+    if reset {
+        clicks = 0;
+    }
+    let radius = [0, 10, 28][shape];
+    let layout =
+        egui::Layout::top_down([egui::Align::Min, egui::Align::Center, egui::Align::Max][align]);
+    ui.add_space(24.0 + 24.0 * y);
+    ui.horizontal(|ui| {
+        ui.add_space(24.0 + 48.0 * x);
+        let card = egui::Frame::new()
+            .fill(crate::mix(accent, ui.visuals().extreme_bg_color, 0.85))
+            .stroke(egui::Stroke::new(1.0, accent))
+            .corner_radius(radius)
+            .inner_margin(20)
+            .shadow(if shadow {
+                ui.visuals().popup_shadow
+            } else {
+                egui::Shadow::NONE
+            });
+        card.show(ui, |ui| {
+            ui.set_width(220.0);
+            ui.with_layout(layout, |ui| {
+                ui.weak(&caption);
+                let number = egui::RichText::new(clicks.to_string())
+                    .size(size)
+                    .color(accent);
+                ui.label(if strong { number.strong() } else { number });
+                let count =
+                    egui::Button::new(egui::RichText::new("Count").color(egui::Color32::WHITE))
+                        .fill(accent)
+                        .corner_radius(radius / 2);
+                if ui.add(count).clicked() {
+                    clicks += 1;
+                }
+                ui.label(format!("{clicks} clicked"));
+            });
+        });
+    });
+    ui.data_mut(|data| data.insert_temp(id, clicks));
+}
+
+/// A source with one scene, `m::counter` drawn by its third field,
 /// and its plays, at a revision a test can move on.
-struct Counter(Vec<PlayEntry>, SceneRevision);
+struct Counter(
+    Vec<PlayEntry>,
+    SceneRevision,
+    fn(&mut SceneCtx<'_>, &mut egui::Ui),
+);
 
 impl SceneSource for Counter {
     fn scene_revision(&self) -> SceneRevision {
@@ -137,7 +204,7 @@ impl SceneSource for Counter {
     fn manifest(&mut self) -> Manifest {
         Manifest {
             scenes: vec![SceneEntry {
-                render: counts,
+                render: self.2,
                 name: "counter",
                 module_path: "m",
                 default: true,
@@ -173,7 +240,7 @@ type Shell = egui_kittest::Harness<'static, Gallery<Counter>>;
 /// The window over the counter with its plays, the scene selected.
 fn shell(plays: Vec<PlayEntry>) -> Shell {
     let gallery = Gallery::new(
-        Counter(plays, SceneRevision::INITIAL),
+        Counter(plays, SceneRevision::INITIAL, counts),
         Settings::new(Renderer::Wgpu),
         None,
         None,
@@ -193,14 +260,24 @@ fn shell(plays: Vec<PlayEntry>) -> Shell {
 /// and with the catalog's own cursor where the pointer is, pressed while a button is down,
 /// not the triangle `egui_kittest` paints there instead.
 fn showcase(plays: Vec<PlayEntry>) -> Shell {
+    showcase_at(plays, counts, 1.0)
+}
+
+/// [`showcase`] over `scene`, drawn at `pixels_per_point`: that many pixels to a point.
+fn showcase_at(
+    plays: Vec<PlayEntry>,
+    scene: fn(&mut SceneCtx<'_>, &mut egui::Ui),
+    pixels_per_point: f32,
+) -> Shell {
     let gallery = Gallery::new(
-        Counter(plays, SceneRevision::INITIAL),
+        Counter(plays, SceneRevision::INITIAL, scene),
         Settings::new(Renderer::Wgpu),
         None,
         None,
     );
     let mut harness = egui_kittest::Harness::builder()
         .with_size(egui::vec2(1000.0, 700.0))
+        .with_pixels_per_point(pixels_per_point)
         .with_step_dt(1.0 / 60.0)
         .renderer(crate::render::Cursorless(
             egui_kittest::wgpu::WgpuTestRenderer::new(),
@@ -1356,21 +1433,24 @@ fn the_running_marker_bounces_its_dots_while_the_play_goes_and_rests_them_paused
 /// The shell with most of its chrome showing, for a look at it rather than a check:
 /// at rest with the Actions panel open, then a play paused on the canvas
 /// after replaying to its second step, its plays listed under it.
-/// `SHOWCASE_SCALE` sets the display scale, 1 when unset.
+/// `SHOWCASE_SCALE` sets the pixels to a point, 1 when unset: the same window, sharper.
 #[test]
 #[ignore = "a render to look at, not a check: `just dev::showcase`"]
 fn showcase_the_shell_mid_play() {
     let scale: f32 = std::env::var("SHOWCASE_SCALE")
         .map(|scale| scale.parse().expect("SHOWCASE_SCALE is a number"))
         .unwrap_or(1.0);
-    let mut harness = showcase(vec![
-        entry("counts_once", counts_once),
-        entry("counts_in_three_steps", counts_in_three_steps),
-        entry("counts_to_nine", counts_to_nine),
-    ]);
+    let mut harness = showcase_at(
+        vec![
+            entry("counts_once", counts_once),
+            entry("counts_in_three_steps", counts_in_three_steps),
+            entry("counts_to_nine", counts_to_nine),
+        ],
+        badge,
+        scale,
+    );
     let evidence = camino::Utf8PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(".tmp/evidence");
     std::fs::create_dir_all(&evidence).expect("the evidence directory");
-    harness.ctx.set_zoom_factor(scale);
     harness.state_mut().state.show_actions = true;
     harness.run_steps(3);
     let idle = evidence.join(format!("showcase-idle@{scale}x.png"));
@@ -1381,7 +1461,6 @@ fn showcase_the_shell_mid_play() {
         .expect("saved");
     println!("{idle}");
     harness.state_mut().state.show_actions = false;
-    harness.ctx.set_zoom_factor(1.0);
     harness.run_steps(2);
     harness
         .state_mut()
@@ -1394,7 +1473,6 @@ fn showcase_the_shell_mid_play() {
     until(&mut harness, |harness| {
         harness.state().state.plays.paused() && steps_done(harness) == 2
     });
-    harness.ctx.set_zoom_factor(scale);
     harness.run_steps(3);
     let path = evidence.join(format!("showcase@{scale}x.png"));
     harness

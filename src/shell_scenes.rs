@@ -35,7 +35,7 @@ mod renders {
 
     /// Each scene linked into the tests whose key matches `SHELL_SCENE`, the shell's own when unset
     /// and the template's under `scaffold_scenes`, rendered headlessly into `.tmp/evidence/shell/`,
-    /// one PNG named for its key.
+    /// one PNG named for its key, at `SHELL_SCENE_SCALE` pixels to a point.
     #[test]
     #[ignore = "renders to look at, not a check: `just dev::shell-scene PATTERN`"]
     fn render_the_shell_scenes() {
@@ -43,6 +43,12 @@ mod renders {
             .ok()
             .filter(|pattern| !pattern.is_empty())
             .unwrap_or_else(|| "::shell_scenes::".to_owned());
+        let scale: f32 = std::env::var("SHELL_SCENE_SCALE")
+            .ok()
+            .filter(|scale| !scale.is_empty())
+            .map_or(DEFAULT_SCALE, |scale| {
+                scale.parse().expect("SHELL_SCENE_SCALE is a number")
+            });
         let matches = regex::RegexBuilder::new(&pattern)
             .case_insensitive(true)
             .build()
@@ -59,7 +65,7 @@ mod renders {
                 out: Some(out.join(format!("{}.png", key.replace("::", "-").replace(' ', "-")))),
                 scene: key,
                 size: egui::vec2(640.0, 480.0),
-                scale: DEFAULT_SCALE,
+                scale,
                 knobs: Overrides::default(),
                 globals: Overrides::default(),
                 frames: None,
