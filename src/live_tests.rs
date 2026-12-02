@@ -242,8 +242,11 @@ fn shell(plays: Vec<PlayEntry>) -> Shell {
     // A window's 60 Hz rather than kittest's quarter-second steps,
     // which let a play's press and release drift past egui's click window
     // once a scene draws two passes a frame.
-    shell_at(plays, counts, 60.0)
+    shell_at(plays, counts, SHELL_HZ)
 }
+
+/// The rate [`shell`]'s window draws at.
+const SHELL_HZ: f32 = 60.0;
 
 /// The window over `scene` with its plays, the scene selected, on a display drawing `hz` frames a second.
 fn shell_at(plays: Vec<PlayEntry>, scene: fn(&mut SceneCtx<'_>, &mut egui::Ui), hz: f32) -> Shell {
@@ -396,18 +399,42 @@ fn steps_done(harness: &Shell) -> usize {
 ///
 /// Stepping unasked runs egui's clock on while the play's thread waits
 /// for the CPU, parting a press from its release by more than a click allows.
+/// So a frame asked for later, such as the panel's animation asks for, is drawn
+/// only once it is due by the wall's clock: egui counts it as asked for at once.
 fn until(harness: &mut Shell, done: impl Fn(&Shell) -> bool) {
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    use std::time::{Duration, Instant};
+    let deadline = Instant::now() + Duration::from_secs(30);
+    // When the soonest frame asked for since the last one is due. egui tells each ask sooner
+    // than any it has this pass, its own second frame after one asked at once included, the
+    // play's thread's too; a later one is due no sooner than one it told already.
+    let due = std::sync::Arc::new(std::sync::Mutex::new(None::<Instant>));
+    let asked = due.clone();
+    harness.ctx.set_request_repaint_callback(move |info| {
+        if info.viewport_id != egui::ViewportId::ROOT {
+            return;
+        }
+        let Some(at) = Instant::now().checked_add(info.delay) else {
+            return;
+        };
+        let mut due = asked
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        *due = Some(due.map_or(at, |due| due.min(at)));
+    });
     harness.step();
     while !done(harness) {
-        assert!(std::time::Instant::now() < deadline, "never came to pass");
-        if harness
-            .ctx
-            .has_requested_repaint_for(&egui::ViewportId::ROOT)
-        {
+        assert!(Instant::now() < deadline, "never came to pass");
+        let is_due = {
+            let mut due = due
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            // Taken before the frame, so what it and the play ask meanwhile is kept.
+            due.take_if(|due| *due <= Instant::now()).is_some()
+        };
+        if is_due {
             harness.step();
         } else {
-            std::thread::sleep(std::time::Duration::from_millis(1));
+            std::thread::sleep(Duration::from_millis(1));
         }
     }
 }
@@ -1112,12 +1139,13 @@ fn the_windows_least_size_is_set_again_when_the_zoom_moves() {
 }
 
 #[test]
-fn a_slowed_play_draws_its_own_frames_over_more_of_the_windows_and_clicks_as_it_did() {
-    // The play's own frames, and the window's while it ran.
+fn a_slowed_play_draws_its_own_frames_over_more_of_the_windows_clock_and_clicks_as_it_did() {
+    // The play's own frames, how much of the window's clock each frame it drew took, its rests
+    // between gestures' included, and how long the window's frames are. Measured frame by frame
+    // rather than over the run, whose clock the panel's own animation runs on between them.
     let run_at = |slow: u32| {
         let mut harness = shell(vec![entry("counts_in_three_steps", counts_in_three_steps)]);
         harness.state().state.plays.slow(slow);
-        let from = harness.ctx.cumulative_frame_nr();
         harness
             .state_mut()
             .state
@@ -1130,16 +1158,65 @@ fn a_slowed_play_draws_its_own_frames_over_more_of_the_windows_and_clicks_as_it_
             "every click still a click at a pace of {slow}: {:?}",
             finished.failure.as_ref().map(play::PlayError::reason)
         );
-        (finished.frames, harness.ctx.cumulative_frame_nr() - from)
+        (finished.frames, harness.state().state.plays.spans())
     };
-    let (own, windows) = run_at(1);
-    for slow in [4, 8] {
-        let (slowed_own, slowed_windows) = run_at(slow);
+    // Unslowed, it rests nowhere: the frames it draws are its own and the one it starts on.
+    let (own, unslowed) = run_at(1);
+    // At full speed each frame takes one of the window's, with no idle one after it.
+    assert!(
+        unslowed
+            .iter()
+            .all(|span| span.is_some_and(|span| span.idle == 0)),
+        "each frame at full speed paced and over in one of the window's: {unslowed:?}"
+    );
+    let play_frame = f64::from(crate::play::PLAY_FRAME_SECONDS);
+    // As the harness steps the clock, by the same f32.
+    let window_frame = f64::from(1.0 / SHELL_HZ);
+    for slow in [2, 4, 8] {
+        let (slowed_own, spans) = run_at(slow);
         assert_eq!(slowed_own, own, "the play draws the frames it always did");
+        // Its rests on top of what it draws unslowed, six frames before each of its three clicks
+        // and after each of its three steps; each frame paced.
+        const RESTED: usize = 6 * (3 + 3);
+        let paced: Vec<crate::live::Span> = spans.iter().copied().flatten().collect();
         assert!(
-            slowed_windows >= u64::from(slow) * windows,
-            "over {slow} times the window's frames and more, with its rests: \
-             {slowed_windows} against {windows}"
+            paced.len() == spans.len() && spans.len() == unslowed.len() + RESTED,
+            "the play rests {RESTED} frames, and paces each frame it draws: {} of {} paced, \
+             against {} drawn unslowed",
+            paced.len(),
+            spans.len(),
+            unslowed.len()
+        );
+        // Each frame its span, to the window's frame that starts nearest its end: the fewest of
+        // the window's frames that come within half of one of it, the last of them drawn a frame
+        // before the end. A frame the panel asks for in a span covers it as well as an idle one:
+        // it can carry the clock past that, never short of it, and leaves fewer idle frames to
+        // draw, never more. So under any load, no span is shorter and none has more idle frames.
+        let span = f64::from(slow) * play_frame;
+        let frames = (span / window_frame - 0.5).ceil();
+        let least = frames * window_frame;
+        let shortest = paced
+            .iter()
+            .map(|span| span.to_last)
+            .fold(f64::INFINITY, f64::min);
+        assert!(
+            shortest + window_frame >= least,
+            "each of the {} frames the play drew {slow} of a 60th of a second: \
+             the shortest took {:.4} s against at least {least:.4} s",
+            paced.len(),
+            shortest + window_frame
+        );
+        let most_idle = paced.iter().map(|span| span.idle).max().unwrap_or_default();
+        #[expect(
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss,
+            reason = "a few frames"
+        )]
+        let idle_at_most = frames as u64 - 1;
+        assert!(
+            most_idle <= idle_at_most,
+            "no frame the play drew {slow} of a 60th of a second paced past it: \
+             {most_idle} idle frames in a span against at most {idle_at_most}"
         );
     }
 }
@@ -1149,9 +1226,9 @@ fn saves(p: &mut Play<'_>) -> PlayResult {
     p.expect("Saved").to_exist()
 }
 
-/// The idle frames a play's frame takes on a faster display, end to end. A harness steps the
-/// window the moment it is asked, so frames the panel asks for land between the play's and
-/// pad them; how many of the window's a play's frame takes is held exactly by
+/// The idle frames a play's frame takes on a faster display, end to end. Frames the panel asks
+/// for land between the play's whenever its thread is late, and pad them; how many of the
+/// window's a play's frame takes is held exactly by
 /// `live::tests::a_plays_frame_takes_a_60th_of_a_second_of_any_display`.
 #[test]
 fn a_wait_is_a_second_of_the_scenes_clock_on_a_display_of_any_rate() {
@@ -1271,20 +1348,24 @@ fn a_click_on_a_step_stands_the_play_paused_at_that_steps_end() {
     until_over(&mut harness);
     harness.run_steps(2);
 
-    // Slowed, to tell a replay by: it takes no more of the window's frames than the play's own.
+    // Slowed, to tell a replay by: it paces none of its frames, each drawn as fast as the window
+    // goes, and rests nowhere, drawing only its own and the one it starts on. Told by the play's
+    // frames rather than the window's, which the panel's own animation pads by however long the
+    // play takes.
     harness.state().state.plays.slow(8);
-    let from = harness.ctx.cumulative_frame_nr();
     stands_at(&mut harness, "count to 2", 2);
-    let replayed = harness.ctx.cumulative_frame_nr() - from;
+    let spans = harness.state().state.plays.spans();
+    let paced = spans.iter().flatten().count();
     let log = harness.state().state.plays.log();
     let second = log.iter().find(
         |entry| matches!(&entry.what, play::log::What::Step { label, .. } if label == "count to 2"),
     );
-    let own = second.expect("the step it stands at").frames.end;
+    let own = second.expect("the step it stands at").frames.end as usize;
     assert!(
-        replayed < 4 * u64::from(own),
-        "from the start again at full speed, not an eighth of it: \
-         {replayed} of the window's frames for {own} of the play's"
+        paced == 0 && spans.len() == own + 1,
+        "from the start again as fast as the window draws, unpaced and unrested: \
+         {paced} of its {} frames paced, for {own} of its own",
+        spans.len()
     );
     harness.state().state.plays.slow(1);
 

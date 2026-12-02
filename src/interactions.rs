@@ -287,6 +287,12 @@ impl Interactions {
         self.bridge.log()
     }
 
+    /// Each frame the running or last run drew, with its span if it was paced.
+    #[cfg(test)]
+    pub(crate) fn spans(&self) -> Vec<Option<crate::live::Span>> {
+        self.bridge.spans()
+    }
+
     /// Whether the play has the window's pointer and keys.
     pub(crate) fn has_window(&self) -> bool {
         self.bridge.has_window()
