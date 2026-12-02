@@ -216,42 +216,47 @@
         {
           inherit (project) formatter checks apps;
 
-          devShell = pkgs.mkShell {
-            packages = project.packages ++ [
-              pkgs.just
-              rustToolchain
-              pkgs.cargo-nextest
-              pkgs.cargo-llvm-cov
-              test
-              softwareGl
-              pkgs.cargo-outdated
-              pkgs.cargo-deny
-              pkgs.cargo-generate
-              pythonTools
-              # Kept beside the built environment, to maintain the lockfile it is built from.
-              pkgs.uv
-              # The pinned ones, so what a shell or an editor reports is what the gate enforces.
-              toolPkgs.ruff
-              toolPkgs.basedpyright
-              (nix-tools.lib.packagesFor pkgs).dirspec
-              pkgs.samply
-              pkgs.binutils
-              pkgs.pkg-config
-            ];
-            # egui/wgpu dlopen these at runtime (examples, or a consumer's binary).
-            LD_LIBRARY_PATH = lib.makeLibraryPath [
-              pkgs.libGL
-              pkgs.libxkbcommon
-              pkgs.wayland
-              pkgs.vulkan-loader
-              pkgs.libx11
-              pkgs.libxcursor
-              pkgs.libxi
-              pkgs.libxrandr
-            ];
-            # Make headless Vulkan available alongside the host's GPU drivers.
-            VK_ADD_DRIVER_FILES = lib.optionalString pkgs.stdenv.hostPlatform.isLinux softwareVulkanIcd;
-          };
+          devShell = pkgs.mkShell (
+            {
+              packages = project.packages ++ [
+                pkgs.just
+                rustToolchain
+                pkgs.cargo-nextest
+                pkgs.cargo-llvm-cov
+                test
+                softwareGl
+                pkgs.cargo-outdated
+                pkgs.cargo-deny
+                pkgs.cargo-generate
+                pythonTools
+                # Kept beside the built environment, to maintain the lockfile it is built from.
+                pkgs.uv
+                # The pinned ones, so what a shell or an editor reports is what the gate enforces.
+                toolPkgs.ruff
+                toolPkgs.basedpyright
+                (nix-tools.lib.packagesFor pkgs).dirspec
+                pkgs.samply
+                pkgs.binutils
+                pkgs.pkg-config
+              ];
+            }
+            # Linux only: macOS links its own frameworks, and wayland/X11 don't evaluate there.
+            // lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
+              # egui/wgpu dlopen these at runtime (examples, or a consumer's binary).
+              LD_LIBRARY_PATH = lib.makeLibraryPath [
+                pkgs.libGL
+                pkgs.libxkbcommon
+                pkgs.wayland
+                pkgs.vulkan-loader
+                pkgs.libx11
+                pkgs.libxcursor
+                pkgs.libxi
+                pkgs.libxrandr
+              ];
+              # Make headless Vulkan available alongside the host's GPU drivers.
+              VK_ADD_DRIVER_FILES = softwareVulkanIcd;
+            }
+          );
         }
       );
 

@@ -44,7 +44,7 @@ Upgrading from 0.16: [docs/MIGRATING.md](docs/MIGRATING.md#from-016).
 - **Fixed**: slider steps of `1e-5` or less snapped to whole numbers; recipes refused a reversed range; a knob sharing
   its label with a group or button was out of a recipe's reach; captures cut off windows and popups; the Actions panel
   heard nothing from a scenes dylib; an `Icon` drew its hidden paths; on Wayland, Ctrl+C left a covered window running
-  until it was looked at.
+  until it was looked at; the Nix dev shell did not evaluate on macOS.
 - **Dependencies**: usvg 0.50, notify 9, process-wrap 11, simplecss 0.2, svgtypes 0.16, gif 0.14 and quantette 0.6.
 
 ## [0.16.0] - 2026-10-26
