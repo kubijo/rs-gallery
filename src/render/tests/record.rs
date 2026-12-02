@@ -96,7 +96,6 @@ fn bar(image: &image::RgbaImage) -> usize {
         .unwrap_or(0)
 }
 
-#[cfg(not(target_vendor = "apple"))]
 #[test]
 fn each_recorded_frame_is_the_scene_at_exactly_its_time() {
     let (out, report) = recorded("clock", &manifest(clock_bar), 10, 1.0);
@@ -120,7 +119,6 @@ fn each_recorded_frame_is_the_scene_at_exactly_its_time() {
     assert_eq!(video["fps"], 10);
 }
 
-#[cfg(not(target_vendor = "apple"))]
 #[test]
 fn a_recording_without_a_play_opens_no_overlay() {
     let opened = OVERLAYS.get();
@@ -132,7 +130,6 @@ fn a_recording_without_a_play_opens_no_overlay() {
     );
 }
 
-#[cfg(not(target_vendor = "apple"))]
 #[test]
 fn a_recording_of_a_still_scene_is_one_frame_held() {
     let (out, report) = recorded("still", &manifest(still), 10, 0.5);
@@ -151,7 +148,6 @@ fn a_recording_of_a_still_scene_is_one_frame_held() {
 }
 
 /// What a shot recorded in both formats came to.
-#[cfg(not(target_vendor = "apple"))]
 struct Recorded {
     dir: Utf8PathBuf,
     _scratch: tempfile::TempDir,
@@ -166,7 +162,6 @@ struct Recorded {
 
 /// Record a canvas of 3842×2 pixels, wider than an MP4 holds: the APNG is written
 /// and the MP4, a link to another file, lost.
-#[cfg(not(target_vendor = "apple"))]
 fn losing_the_mp4(
     render: fn(&mut crate::SceneCtx<'_>, &mut egui::Ui),
     play: Option<fn(&mut crate::Play<'_>) -> crate::PlayResult>,
@@ -186,7 +181,6 @@ fn losing_the_mp4(
 }
 
 /// Record a canvas of 3842×2 pixels in `formats`, into a directory as `prepare` leaves it.
-#[cfg(not(target_vendor = "apple"))]
 fn recorded_in(
     formats: &[VideoFormat],
     prepare: impl FnOnce(&Utf8Path),
@@ -195,7 +189,13 @@ fn recorded_in(
     seconds: f32,
 ) -> Recorded {
     let scratch = tempfile::tempdir().expect("a directory");
-    let dir = Utf8PathBuf::from_path_buf(scratch.path().to_owned()).expect("UTF-8");
+    // Canonical, as the paths reported are: macOS's temp dir is under a `/var`
+    // that links to `/private/var`.
+    let dir = scratch
+        .path()
+        .canonicalize()
+        .expect("the scratch directory");
+    let dir = Utf8PathBuf::from_path_buf(dir).expect("UTF-8");
     prepare(&dir);
     let shot = Shot {
         scene: "recorded".to_owned(),
@@ -257,7 +257,6 @@ fn recorded_in(
     }
 }
 
-#[cfg(not(target_vendor = "apple"))]
 impl Recorded {
     /// That it failed for the MP4 and kept the APNG, in a panel that says `recorded`.
     #[track_caller]
@@ -280,10 +279,8 @@ impl Recorded {
 }
 
 /// Draws nothing, so its canvas stays as small as asked.
-#[cfg(not(target_vendor = "apple"))]
 fn blank(_: &mut crate::SceneCtx<'_>, _: &mut egui::Ui) {}
 
-#[cfg(not(target_vendor = "apple"))]
 #[test]
 fn a_play_that_loses_one_recording_fails_and_lists_the_other() {
     let lost = losing_the_mp4(blank, Some(|p| p.idle(1)), 0.0);
@@ -296,7 +293,6 @@ fn a_play_that_loses_one_recording_fails_and_lists_the_other() {
     assert_eq!(lost.lost_videos.len(), 1, "{:?}", lost.lost_videos);
 }
 
-#[cfg(not(target_vendor = "apple"))]
 #[test]
 fn a_play_that_fails_says_which_recording_it_also_lost() {
     let fails: fn(&mut crate::Play<'_>) -> crate::PlayResult = |p| {
@@ -310,7 +306,6 @@ fn a_play_that_fails_says_which_recording_it_also_lost() {
     assert_eq!(lost.lost_videos.len(), 1, "{:?}", lost.lost_videos);
 }
 
-#[cfg(not(target_vendor = "apple"))]
 #[test]
 fn a_shot_that_loses_one_recording_fails_and_points_at_the_other() {
     for seconds in [0.1, 3.0] {
@@ -326,13 +321,11 @@ fn a_shot_that_loses_one_recording_fails_and_points_at_the_other() {
     }
 }
 
-#[cfg(not(target_vendor = "apple"))]
 thread_local! {
     /// How often [`panics`] draws before it does.
     static LEFT: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
 }
 
-#[cfg(not(target_vendor = "apple"))]
 fn panics(ctx: &mut crate::SceneCtx<'_>, ui: &mut egui::Ui) {
     crate::__run_scene(ctx, ui, "recorded", |_, _| {
         let left = LEFT.get();
@@ -341,7 +334,6 @@ fn panics(ctx: &mut crate::SceneCtx<'_>, ui: &mut egui::Ui) {
     });
 }
 
-#[cfg(not(target_vendor = "apple"))]
 #[test]
 fn a_shot_that_fails_for_what_its_play_left_says_which_recording_it_also_lost() {
     LEFT.set(u32::MAX);
@@ -359,7 +351,6 @@ fn a_shot_that_fails_for_what_its_play_left_says_which_recording_it_also_lost() 
     assert_eq!(lost.lost_videos.len(), 1, "{:?}", lost.lost_videos);
 }
 
-#[cfg(not(target_vendor = "apple"))]
 #[test]
 fn a_shot_that_fails_as_it_is_recorded_leaves_no_recording() {
     LEFT.set(u32::MAX);
@@ -378,7 +369,6 @@ fn a_shot_that_fails_as_it_is_recorded_leaves_no_recording() {
     }
 }
 
-#[cfg(not(target_vendor = "apple"))]
 #[test]
 fn a_shot_with_no_recording_left_is_spared_its_frames() {
     LEFT.set(u32::MAX);
@@ -430,7 +420,6 @@ fn a_video_whose_encoder_failed_renders_no_more() {
     assert!(why.contains("No space left"), "{why}");
 }
 
-#[cfg(not(target_vendor = "apple"))]
 #[test]
 fn a_recording_is_reported_where_it_landed() {
     let dir = Utf8PathBuf::from_path_buf(std::env::temp_dir())
@@ -442,7 +431,6 @@ fn a_recording_is_reported_where_it_landed() {
     assert!(path.is_some_and(|path| !path.contains("..")), "{report:#}");
 }
 
-#[cfg(not(target_vendor = "apple"))]
 #[test]
 fn two_recordings_of_one_shot_are_the_same_bytes() {
     let scenes = manifest(clock_bar);

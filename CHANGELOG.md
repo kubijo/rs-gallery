@@ -41,6 +41,8 @@ Upgrading from 0.16: [docs/MIGRATING.md](docs/MIGRATING.md#from-016).
 - **`gallery::mix`** mixes two colours in OKLCh, so a blend between hues stays as vivid as its ends.
 - **Errors read as miette reports**, the source a failure points at highlighted.
 - **A panicking scene fails only itself**, in the window, a capture or a test.
+- **Glow captures on macOS**: `Renderer::Glow` shots, plays and recordings render through CGL, where they reported there
+  was no headless glow capture; `with-software-gl` pins Apple's software renderer as it pins llvmpipe on Linux.
 - **Fixed**: slider steps of `1e-5` or less snapped to whole numbers; recipes refused a reversed range; a knob sharing
   its label with a group or button was out of a recipe's reach; captures cut off windows and popups; the Actions panel
   heard nothing from a scenes dylib; an `Icon` drew its hidden paths; on Wayland, Ctrl+C left a covered window running

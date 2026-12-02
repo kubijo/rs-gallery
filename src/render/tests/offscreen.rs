@@ -6,7 +6,6 @@ use super::*;
 /// Different sizes as well as different colours, since one target would also
 /// have been reallocated between the two and left the first image reading
 /// a texture of the wrong shape.
-#[cfg(not(target_vendor = "apple"))]
 #[test]
 fn each_offscreen_call_in_a_scene_keeps_its_own_target() {
     fn two(ctx: &mut crate::SceneCtx<'_>, ui: &mut egui::Ui) {
@@ -88,7 +87,6 @@ fn each_offscreen_call_in_a_scene_keeps_its_own_target() {
 
 /// A context per shot leaves a scene's cached GL objects dead
 /// from the second shot on — [`SharedCapture`] has the mechanism.
-#[cfg(not(target_vendor = "apple"))]
 #[test]
 fn every_shot_in_a_run_draws_even_when_the_scene_caches_against_the_context() {
     /// Distinctive enough that no other texture in the context is this wide by chance.
@@ -131,8 +129,7 @@ fn every_shot_in_a_run_draws_even_when_the_scene_caches_against_the_context() {
             //
             // SAFETY: querying a name a dead context issued is the failure under test;
             // the driver reports it rather than trapping.
-            let ours =
-                unsafe { gl.get_texture_level_parameter_i32(texture, 0, glow::TEXTURE_WIDTH) };
+            let ours = unsafe { width_of(&gl, texture) };
             // SAFETY: the target's framebuffer is bound for the duration of this closure.
             unsafe {
                 let shade = if ours == WIDE { 1.0 } else { 0.0 };
@@ -209,7 +206,6 @@ fn every_shot_in_a_run_draws_even_when_the_scene_caches_against_the_context() {
 /// The marker is asymmetric top to bottom, a flip being the failure here and a symmetric
 /// marker passing upside down. The texture is allocated half again as tall as it is shown,
 /// so a crop taken off the wrong end shows the empty half instead.
-#[cfg(not(target_vendor = "apple"))]
 #[test]
 fn an_adopted_texture_stages_upright_with_its_slack_hidden() {
     /// The whole texture; the bottom third is left blank as slack.
@@ -349,7 +345,6 @@ fn an_adopted_texture_stages_upright_with_its_slack_hidden() {
 ///
 /// Both halves are asserted because a trap is only useful stated alongside its remedy
 /// — the identity case alone reads as "it just works".
-#[cfg(not(target_vendor = "apple"))]
 #[test]
 fn an_offscreen_decodes_what_is_written_unless_the_scene_encodes_it() {
     /// Away from both ends, where a stray decode moves the value a long way.
@@ -452,7 +447,6 @@ fn an_offscreen_decodes_what_is_written_unless_the_scene_encodes_it() {
 /// The pixels a shot writes have to be the ones its overrides produced, for content drawn
 /// through `offscreen` as much as for egui's own — otherwise a scene drawn
 /// entirely in GL captures its declared defaults whatever the recipe says.
-#[cfg(not(target_vendor = "apple"))]
 #[test]
 fn a_shot_override_reaches_the_pixels_an_offscreen_scene_draws() {
     fn tinted(ctx: &mut crate::SceneCtx<'_>, ui: &mut egui::Ui) {
@@ -541,7 +535,6 @@ fn a_shot_override_reaches_the_pixels_an_offscreen_scene_draws() {
 /// A staged image is a call site like any other: its own slot, in the order the scene makes it,
 /// leaving the bare call after it on the slot it already had. The caption reports the image,
 /// which for a fitted stage is the response's own rect.
-#[cfg(not(target_vendor = "apple"))]
 #[test]
 fn a_staged_image_takes_a_slot_of_its_own_and_is_captioned_by_its_size() {
     thread_local! {
@@ -570,7 +563,6 @@ fn a_staged_image_takes_a_slot_of_its_own_and_is_captioned_by_its_size() {
 
 /// Folding a stage away has to skip the GL, not draw it somewhere nobody looks — and the target
 /// stays put, so unfolding does not rebuild it or shift the call sites after it.
-#[cfg(not(target_vendor = "apple"))]
 #[test]
 fn a_folded_stage_costs_no_gl_and_keeps_its_target() {
     use egui_kittest::kittest::Queryable as _;
@@ -602,7 +594,6 @@ fn a_folded_stage_costs_no_gl_and_keeps_its_target() {
 /// A scene may make fewer calls on a later frame — one behind a toggle — and the targets
 /// it stops asking for are kept for when it asks again, rather than freed under
 /// a `TextureId` eframe gives no way to release.
-#[cfg(not(target_vendor = "apple"))]
 #[test]
 fn a_scene_that_stops_staging_an_image_keeps_the_target_for_its_return() {
     thread_local! {
@@ -675,7 +666,6 @@ fn a_scene_that_stops_staging_an_image_keeps_the_target_for_its_return() {
 /// and keep it, and one built against a context since torn down draws nothing.
 ///
 /// The loader is an `Arc` per capture, so its identity is what says whether the context held.
-#[cfg(not(target_vendor = "apple"))]
 #[test]
 fn a_regrown_capture_keeps_the_gl_the_scene_cached_against() {
     thread_local! {

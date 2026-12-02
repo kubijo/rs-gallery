@@ -20,7 +20,9 @@ pub(crate) const MIN_WIDTH: f32 =
     ITEM + TITLE_ICON_SIZE + TITLE_ICON_GAP + TITLE_LEAST + INSET + TYPE_SCALE_W + ITEM + ACTIONS_W;
 /// The least a window is, in points.
 pub(crate) const MIN_SIZE: egui::Vec2 = egui::vec2(MIN_WIDTH, 4.0 * TITLE_BAR_H);
+#[cfg(any(test, not(target_os = "macos")))]
 const EDGE_W: f32 = 6.0;
+#[cfg(any(test, not(target_os = "macos")))]
 const CORNER_W: f32 = 12.0;
 const DOUBLE_CLICK_DELAY: f64 = 0.3;
 const DOUBLE_CLICK_DISTANCE: f32 = 6.0;
@@ -508,6 +510,7 @@ fn controls_rect(bounds: egui::Rect) -> egui::Rect {
     )
 }
 
+#[cfg(any(test, not(target_os = "macos")))]
 fn resize_target(
     bounds: egui::Rect,
     pointer: egui::Pos2,
@@ -519,6 +522,7 @@ fn resize_target(
     Some(target)
 }
 
+#[cfg(any(test, not(target_os = "macos")))]
 fn edge_resize_target(
     bounds: egui::Rect,
     pointer: egui::Pos2,

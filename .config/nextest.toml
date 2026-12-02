@@ -1,0 +1,7 @@
+# Apple's software GL now and then renders a pixel a shade off while other processes render with it
+# at the same time; alone, it renders the same every run. The tests that want the same bytes twice
+# run alone there, so what they check stays exact.
+[[profile.default.overrides]]
+platform = 'cfg(target_vendor = "apple")'
+filter = 'test(/write_the_same_bytes|are_the_same_bytes|writes_the_same_bytes_twice|captures_the_same_whether_or_not/)'
+threads-required = "num-test-threads"

@@ -1,5 +1,6 @@
-//! Headless capture on the glow backend, following glutin's `egl_device` example: a GL context off an
-//! EGL device, with no window and no display server.
+//! Headless capture on the glow backend: a GL context with no window and no display server.
+//! Off an EGL device, following glutin's `egl_device` example, and on Apple, which has no EGL,
+//! off CGL (`cgl`).
 //!
 //! egui_kittest ships a wgpu renderer only, so without this a `Renderer::Glow` scene would capture
 //! `SceneCtx::offscreen`'s hint instead of the component.
@@ -10,6 +11,7 @@ use eframe::{
     egui_glow,
     glow::{self, HasContext as _},
 };
+#[cfg(not(target_vendor = "apple"))]
 use glutin::{
     api::egl::{device::Device, display::Display},
     config::{Api, ConfigSurfaceTypes, ConfigTemplateBuilder},
@@ -18,7 +20,12 @@ use glutin::{
     surface::{PbufferSurface, SurfaceAttributesBuilder},
 };
 
+#[cfg(target_vendor = "apple")]
+use self::cgl::Context;
 use crate::diagnostic::Diagnostic;
+
+#[cfg(target_vendor = "apple")]
+mod cgl;
 
 /// A glow renderer for [`egui_kittest`], holding the GL context it paints with.
 ///
@@ -37,6 +44,7 @@ pub(crate) struct GlowCapture {
 /// The context and everything it borrows from, in drop order.
 /// Held but never read — it is current on this thread,
 /// and dropping it unbinds the GL every other field here depends on.
+#[cfg(not(target_vendor = "apple"))]
 struct Context {
     _current: glutin::api::egl::context::PossiblyCurrentContext,
     /// `None` when the driver took a surfaceless context, which most do.
@@ -52,6 +60,7 @@ struct Context {
 /// `dri_get_drm_device_info`), before any display exists to set a quieter one, so neither
 /// `EGL_LOG_LEVEL` nor anything else reaches it. What else is written meanwhile waits,
 /// if it is through the lock of this copy of std, or is lost too, as a panic's message is.
+#[cfg(not(target_vendor = "apple"))]
 struct MutedStderr {
     #[cfg(unix)]
     saved: Option<std::os::fd::OwnedFd>,
@@ -60,6 +69,7 @@ struct MutedStderr {
     _alone: std::io::StderrLock<'static>,
 }
 
+#[cfg(not(target_vendor = "apple"))]
 impl MutedStderr {
     /// Muted where it can be; a failure leaves stderr as it was, noise and all.
     fn new() -> Self {
@@ -86,6 +96,7 @@ impl MutedStderr {
     }
 }
 
+#[cfg(not(target_vendor = "apple"))]
 impl Drop for MutedStderr {
     fn drop(&mut self) {
         #[cfg(unix)]
@@ -96,6 +107,52 @@ impl Drop for MutedStderr {
     }
 }
 
+impl GlowCapture {
+    /// The painter this capture draws through, for the app to register textures with.
+    pub(crate) fn painter(&self) -> Rc<RefCell<egui_glow::Painter>> {
+        self.painter.clone()
+    }
+
+    /// A capture over `context`, just made current on this thread, with GL loaded through `loader`.
+    fn over(
+        context: Context,
+        loader: crate::GlLoader,
+        wanted: Option<&str>,
+    ) -> Result<Self, String> {
+        // SAFETY: the context is current on this thread, and `loader` resolves against it.
+        let gl =
+            Arc::new(unsafe { glow::Context::from_loader_function_cstr(|symbol| loader(symbol)) });
+        // SAFETY: the context is current on this thread.
+        // This is the ceiling both uploaded panel textures
+        // and the sheet framebuffer have to stay under.
+        let max_texture_dimension_2d = unsafe { gl.get_parameter_i32(glow::MAX_TEXTURE_SIZE) };
+        let max_texture_dimension_2d = u32::try_from(max_texture_dimension_2d)
+            .ok()
+            .filter(|limit| *limit > 0)
+            .ok_or_else(|| "GL_MAX_TEXTURE_SIZE did not report a positive limit".to_owned())?;
+        // Before the painter, which compiles shaders a rejected device would only throw away.
+        if let Some(wanted) = wanted {
+            // SAFETY: the context is current on this thread.
+            let renderer = unsafe { gl.get_parameter_string(glow::RENDERER) };
+            if !renderer.to_lowercase().contains(&wanted.to_lowercase()) {
+                return Err(format!("renders with {renderer}"));
+            }
+        }
+        let painter = egui_glow::Painter::new(gl.clone(), "", None, false)
+            .map_err(|e| format!("painter: {e}"))?;
+
+        Ok(Self {
+            gl,
+            max_texture_dimension_2d,
+            loader,
+            painter: Rc::new(RefCell::new(painter)),
+            target: None,
+            _context: context,
+        })
+    }
+}
+
+#[cfg(not(target_vendor = "apple"))]
 impl GlowCapture {
     /// Build a GL context off the first EGL device that yields one, and a painter over it.
     ///
@@ -133,11 +190,6 @@ impl GlowCapture {
         )
     }
 
-    /// The painter this capture draws through, for the app to register textures with.
-    pub(crate) fn painter(&self) -> Rc<RefCell<egui_glow::Painter>> {
-        self.painter.clone()
-    }
-
     fn on_device(device: &Device, wanted: Option<&str>) -> Result<Self, String> {
         let display = Self::open(device)?;
         let config = Self::config(&display, ConfigSurfaceTypes::empty())?;
@@ -158,40 +210,12 @@ impl GlowCapture {
             let display = display.clone();
             Arc::new(move |symbol: &std::ffi::CStr| display.get_proc_address(symbol))
         };
-        // SAFETY: the context is current on this thread, and `loader` resolves against its display.
-        let gl =
-            Arc::new(unsafe { glow::Context::from_loader_function_cstr(|symbol| loader(symbol)) });
-        // SAFETY: the context is current on this thread.
-        // This is the ceiling both uploaded panel textures
-        // and the sheet framebuffer have to stay under.
-        let max_texture_dimension_2d = unsafe { gl.get_parameter_i32(glow::MAX_TEXTURE_SIZE) };
-        let max_texture_dimension_2d = u32::try_from(max_texture_dimension_2d)
-            .ok()
-            .filter(|limit| *limit > 0)
-            .ok_or_else(|| "GL_MAX_TEXTURE_SIZE did not report a positive limit".to_owned())?;
-        // Before the painter, which compiles shaders a rejected device would only throw away.
-        if let Some(wanted) = wanted {
-            // SAFETY: the context is current on this thread.
-            let renderer = unsafe { gl.get_parameter_string(glow::RENDERER) };
-            if !renderer.to_lowercase().contains(&wanted.to_lowercase()) {
-                return Err(format!("renders with {renderer}"));
-            }
-        }
-        let painter = egui_glow::Painter::new(gl.clone(), "", None, false)
-            .map_err(|e| format!("painter: {e}"))?;
-
-        Ok(Self {
-            gl,
-            max_texture_dimension_2d,
-            loader,
-            painter: Rc::new(RefCell::new(painter)),
-            target: None,
-            _context: Context {
-                _current: context,
-                _surface: surface,
-                _display: display,
-            },
-        })
+        let context = Context {
+            _current: context,
+            _surface: surface,
+            _display: display,
+        };
+        Self::over(context, loader, wanted)
     }
 
     /// A display over one EGL device — the platform that needs no window system.
@@ -527,7 +551,7 @@ impl Framebuffer {
 mod tests {
     use super::*;
 
-    #[cfg(unix)]
+    #[cfg(all(unix, not(target_vendor = "apple")))]
     #[test]
     fn threads_that_mute_stderr_together_leave_it_as_it_was() {
         use std::{
@@ -560,7 +584,7 @@ mod tests {
         assert_eq!(after, before);
     }
 
-    #[cfg(unix)]
+    #[cfg(all(unix, not(target_vendor = "apple")))]
     #[test]
     fn what_another_thread_writes_waits_until_stderr_is_back() {
         use std::{io::Write as _, sync::mpsc, time::Duration};
@@ -632,8 +656,8 @@ mod tests {
     }
 
     #[test]
-    fn a_headless_context_comes_off_an_egl_device_and_draws() {
-        let capture = GlowCapture::new().expect("an EGL device offers a headless GL context");
+    fn a_headless_context_comes_off_the_platform_gl_and_draws() {
+        let capture = GlowCapture::new().expect("the platform offers a headless GL context");
         assert_eq!(
             capture.max_texture_dimension_2d,
             // SAFETY: `new` left its context current on this thread.
@@ -652,6 +676,7 @@ mod tests {
     /// No driver here refuses, so the binding is exercised directly
     /// — otherwise the branch would only ever run on someone else's
     /// machine, which is where a rotted one would be found.
+    #[cfg(not(target_vendor = "apple"))]
     #[test]
     fn a_pbuffer_binds_a_context_for_drivers_that_refuse_surfaceless() {
         let devices: Vec<Device> = Device::query_devices().expect("EGL devices").collect();
@@ -675,5 +700,22 @@ mod tests {
             }
         }
         panic!("no EGL device could back a pbuffer: {}", tried.join("; "));
+    }
+
+    /// Every renderer CGL offers draws, the software one included,
+    /// which is the one a reference image is taken on.
+    #[cfg(target_vendor = "apple")]
+    #[test]
+    fn each_cgl_renderer_gives_a_context_that_draws() {
+        let loader = cgl::loader().expect("the OpenGL framework");
+        for (name, renderer) in cgl::RENDERERS {
+            let _context = cgl::context(renderer).unwrap_or_else(|e| panic!("{name}: {e}"));
+            // SAFETY: `context` made its context current on this thread.
+            let gl = unsafe { glow::Context::from_loader_function_cstr(|symbol| loader(symbol)) };
+            assert!(
+                is_the_cleared_colour(unsafe { draws(&gl) }),
+                "the {name} renderer draws and reads back"
+            );
+        }
     }
 }
