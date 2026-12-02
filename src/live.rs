@@ -59,9 +59,9 @@ struct Shared {
     /// they would drag on under the user's pointer.
     release: Vec<egui::Event>,
     log: Vec<Entry>,
-    /// How many of the window's frames each of a play's takes,
-    /// for a reader to follow it; none and one are both as fast
-    /// as it goes. Kept from one run to the next.
+    /// How many times over each of a play's frames takes its
+    /// 60th of a second, for a reader to follow it; none and one
+    /// are both full speed. Kept from one run to the next.
     slow: u32,
 }
 
@@ -154,6 +154,10 @@ struct Drawn {
     canvas: Option<egui::Rect>,
     scene: HashSet<accesskit::NodeId>,
     pixels_per_point: f32,
+    /// The window's clock at this frame, in seconds.
+    time: f64,
+    /// How long the window's frames take, in seconds.
+    frame_time: f64,
 }
 
 impl Bridge {
@@ -290,21 +294,30 @@ impl Bridge {
         self.lock().life.running()
     }
 
-    /// How many of the window's frames each of the play's takes now:
-    /// the reader's pace, but for a replay on its way to a step.
+    /// How many times over each of the play's frames takes its 60th of a second now:
+    /// the reader's pace, but 1 for a replay on its way to a step.
     fn pace(&self) -> u32 {
         let shared = self.lock();
         shared.course.pace(shared.slow)
     }
 
-    /// How many of the window's frames each
-    /// of a play's takes, 1 as fast as it goes.
+    /// How much of the window's clock each of the play's frames takes now, in seconds:
+    /// [`PLAY_FRAME_SECONDS`](crate::play::PLAY_FRAME_SECONDS) times the pace. `None` on
+    /// a replay's way to a step, which goes as fast as the window draws.
+    fn span(&self) -> Option<f64> {
+        let shared = self.lock();
+        let seconds = f64::from(crate::play::PLAY_FRAME_SECONDS);
+        (!shared.course.fast()).then(|| f64::from(shared.course.pace(shared.slow)) * seconds)
+    }
+
+    /// How many times over each of a play's frames
+    /// takes its 60th of a second, 1 at full speed.
     pub(crate) fn slowed(&self) -> u32 {
         self.lock().slow.max(1)
     }
 
-    /// Have each of a play's frames take `by`
-    /// of the window's, from its next one on.
+    /// Have each of a play's frames take its 60th
+    /// of a second `by` times over, from its next one on.
     pub(crate) fn slow(&self, by: u32) {
         self.lock().slow = by;
     }
@@ -1158,10 +1171,19 @@ impl egui::Plugin for LivePlugin {
             canvas: shared.canvas,
             scene: shared.scene.clone(),
             pixels_per_point: ctx.pixels_per_point(),
+            time: ctx.input(|input| input.time),
+            frame_time: f64::from(ctx.input(|input| input.stable_dt)),
         }));
         drop(shared);
         self.bridge.0.1.notify_all();
     }
+}
+
+/// Whether a play's frame has taken its `span` of the window's clock, having `covered` that much
+/// to the start of the window's next frame, its frames `frame_time` long: to the frame that
+/// starts nearest the span, so a display a little off 60 Hz still draws one frame for each.
+fn spanned(covered: f64, span: f64, frame_time: f64) -> bool {
+    covered >= span - frame_time / 2.0
 }
 
 /// What a running play leaves the user.
@@ -1406,15 +1428,26 @@ impl LiveDriver {
             }
         };
         (self.held, self.pointer, self.modifiers) = after;
+        // The window draws frames with nothing of the play's in them after each of its own,
+        // until the play's frame has taken its span of the window's clock: one frame of a
+        // 60 Hz display's, two of a 120 Hz one's, and that many more slowed. Measured against
+        // the span as it is now, as a reader may change the pace as the play goes, and to the
+        // frame that would start nearest it. Each is taken in turn, as a frame's tree is told
+        // by what changed since the last.
+        let began = drawn.time;
+        // Until the window's next frame, which starts the play's next one if no idle comes first.
+        let mut frame_time = drawn.frame_time;
+        let mut covered = frame_time;
         self.take(drawn)?;
-        // Slowed, the window draws frames with nothing of the play's in them after each of its own.
-        // Counted against the pace as it is now: a reader may change it as the play goes.
-        // Each is taken in turn, as a frame's tree is told by what changed since the last.
-        let mut took = 1;
-        while took < self.bridge.pace() {
+        while let Some(span) = self.bridge.span() {
+            if spanned(covered, span, frame_time) {
+                break;
+            }
             let idle = self.bridge.frame(Vec::new(), false);
-            self.take(idle.map_err(|_| STOPPED.to_owned())?)?;
-            took += 1;
+            let idle = idle.map_err(|_| STOPPED.to_owned())?;
+            frame_time = idle.frame_time;
+            covered = idle.time - began + frame_time;
+            self.take(idle)?;
         }
         Ok(())
     }
@@ -1691,6 +1724,34 @@ impl PlayDriver for LiveDriver {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The window's frames a play's frame takes on a display drawing `hz` a second, slowed `slow` times.
+    fn window_frames(hz: f64, slow: f64) -> u32 {
+        let frame_time = 1.0 / hz;
+        let span = slow * f64::from(crate::play::PLAY_FRAME_SECONDS);
+        let mut frames = 1;
+        while !spanned(f64::from(frames) * frame_time, span, frame_time) {
+            frames += 1;
+        }
+        frames
+    }
+
+    #[test]
+    fn a_plays_frame_takes_a_60th_of_a_second_of_any_display() {
+        for (hz, slow, frames) in [
+            (60.0, 1.0, 1),
+            (59.94, 1.0, 1),
+            (120.0, 1.0, 2),
+            (144.0, 1.0, 2),
+            (240.0, 1.0, 4),
+            (30.0, 1.0, 1),
+            (60.0, 8.0, 8),
+            (120.0, 8.0, 16),
+            (144.0, 2.0, 5),
+        ] {
+            assert_eq!(window_frames(hz, slow), frames, "{hz} Hz at 1/{slow}");
+        }
+    }
 
     const CANVAS: egui::Rect =
         egui::Rect::from_min_max(egui::pos2(100.0, 100.0), egui::pos2(300.0, 300.0));

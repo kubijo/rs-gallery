@@ -808,7 +808,11 @@ pub(crate) struct PlayRun {
     pub(crate) failure: Option<PlayError>,
 }
 
-/// How long gestures and [`Play::wait_for`] wait, in frames.
+/// How much of a scene's clock one of a play's frames is: a 60th of a second, headless and live
+/// alike, so a wait counted in frames is the same stretch of the scene's time wherever it runs.
+/// A recording's frames are its own, at the rate it records.
+pub const PLAY_FRAME_SECONDS: f32 = 1.0 / 60.0;
+/// How long gestures and [`Play::wait_for`] wait, in frames: a second of the scene's clock.
 pub const DEFAULT_WAIT_FRAMES: u32 = 60;
 /// The default [`Pace`]'s pointer moves between a drag's press and release.
 pub const DRAG_FRAMES: u32 = 10;

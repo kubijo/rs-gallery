@@ -8,7 +8,7 @@ use super::globals::Globals;
 scene_meta! { title: "Plays / Form" }
 
 /// How long a save takes, in the scene's own clock.
-const SAVE_SECONDS: f64 = 1.0;
+const SAVE_SECONDS: f64 = 0.5;
 
 #[scene(default)]
 fn form(ctx: &mut SceneCtx, ui: &mut Ui, globals: &Globals) {
@@ -55,7 +55,8 @@ fn saves_after_a_moment(p: &mut Play) -> PlayResult {
     // A bare string is a label; `By` narrows when that is ambiguous.
     p.click(By::button().label("Save"))?;
     p.step("the save lands", |p| {
-        // Waits until the save is done, a second of the scene's clock away.
+        // Waits until the save is done, half a second of the scene's clock away:
+        // within a play's wait of 60 frames, a second of it.
         p.expect("Saved Ada").to_exist()?;
         p.expect("Saving…").to_be_absent()
     })

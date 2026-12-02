@@ -239,18 +239,23 @@ type Shell = egui_kittest::Harness<'static, Gallery<Counter>>;
 
 /// The window over the counter with its plays, the scene selected.
 fn shell(plays: Vec<PlayEntry>) -> Shell {
+    // A window's 60 Hz rather than kittest's quarter-second steps,
+    // which let a play's press and release drift past egui's click window
+    // once a scene draws two passes a frame.
+    shell_at(plays, counts, 60.0)
+}
+
+/// The window over `scene` with its plays, the scene selected, on a display drawing `hz` frames a second.
+fn shell_at(plays: Vec<PlayEntry>, scene: fn(&mut SceneCtx<'_>, &mut egui::Ui), hz: f32) -> Shell {
     let gallery = Gallery::new(
-        Counter(plays, SceneRevision::INITIAL, counts),
+        Counter(plays, SceneRevision::INITIAL, scene),
         Settings::new(Renderer::Wgpu),
         None,
         None,
     );
-    // A window's 60 Hz rather than kittest's quarter-second steps,
-    // which let a play's press and release drift past egui's click window
-    // once a scene draws two passes a frame.
     let mut harness = egui_kittest::Harness::builder()
         .with_size(egui::vec2(1000.0, 700.0))
-        .with_step_dt(1.0 / 60.0)
+        .with_step_dt(1.0 / hz)
         .build_eframe(|_| gallery);
     harness.run_steps(2);
     harness
@@ -1135,6 +1140,34 @@ fn a_slowed_play_draws_its_own_frames_over_more_of_the_windows_and_clicks_as_it_
             slowed_windows >= u64::from(slow) * windows,
             "over {slow} times the window's frames and more, with its rests: \
              {slowed_windows} against {windows}"
+        );
+    }
+}
+
+fn saves(p: &mut Play<'_>) -> PlayResult {
+    p.click("Save")?;
+    p.expect("Saved").to_exist()
+}
+
+/// The idle frames a play's frame takes on a faster display, end to end. A harness steps the
+/// window the moment it is asked, so frames the panel asks for land between the play's and
+/// pad them; how many of the window's a play's frame takes is held exactly by
+/// `live::tests::a_plays_frame_takes_a_60th_of_a_second_of_any_display`.
+#[test]
+fn a_wait_is_a_second_of_the_scenes_clock_on_a_display_of_any_rate() {
+    for hz in [60.0, 120.0] {
+        let mut harness = shell_at(
+            vec![entry("saves", saves)],
+            crate::test_support::saves_after::<900>,
+            hz,
+        );
+        harness.state_mut().state.plays.run(KEY, "saves");
+        until_over(&mut harness);
+        let finished = harness.state().state.plays.finished().expect("over");
+        assert!(
+            finished.failure.is_none(),
+            "a save 0.9 s off lands within the wait at {hz} Hz: {:?}",
+            finished.failure.as_ref().map(play::PlayError::reason)
         );
     }
 }

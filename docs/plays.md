@@ -26,7 +26,9 @@ A play runs in three places: a [capture](#capturing-a-play), which keeps the pic
 A bare string is a label; `By` narrows by role, a label fragment or a value when that alone is ambiguous, and
 `By::button()`, `slider()`, `checkbox()`, `combo_box()` and `text_input()` start from a role. A gesture waits, a frame
 at a time, for exactly one widget to match, and fails naming what was on screen if none does; `set_wait_frames` sets how
-long.
+long, 60 frames by default. A play's frame is a 60th of a second of the scene's clock (`PLAY_FRAME_SECONDS`), headless
+and in the window alike, so the default wait is a second of it wherever the play runs; a recording's frames are its own,
+at the rate it records.
 
 | Call                   | Does                                                             |
 | ---------------------- | ---------------------------------------------------------------- |
@@ -159,15 +161,16 @@ The steps ahead are listed dimmed, as the play's longest run so far logged them.
 before it and Step. Resume, Step, a pause or a stop on the way there end the errand.
 
 A play is over in a second or two, too fast to follow, so the section's header has a slider to slow it by, its speed
-shown on hover: at a half, a quarter or an eighth each of the play's frames takes that many of the window's, and the
-play rests before each gesture and at each step's end. Its clicks stay clicks, and it draws the frames it would at full
-speed. A click on the speed it reads, or a double click on the slider, goes back to full speed. The pace can be changed
-while a play is paused, or from the popped-out window as it goes. It is the window's alone and lasts as long as the
-window is open: a test, a capture and a recording run as they always did.
+shown on hover: at a half, a quarter or an eighth each of the play's frames takes two, four or eight times as long, and
+the play rests before each gesture and at each step's end. Its clicks stay clicks, and it draws the frames it would at
+full speed. A click on the speed it reads, or a double click on the slider, goes back to full speed. The pace can be
+changed while a play is paused, or from the popped-out window as it goes. It is the window's alone and lasts as long as
+the window is open: a test, a capture and a recording run as they always did.
 
-A live run is for watching and debugging; the headless run's verdict is the one that counts. Live frames follow the
-display, so a scene that depends on time can differ, and a screenshot or tree check is skipped, showing its committed
-reference instead.
+A live run is for watching and debugging; the headless run's verdict is the one that counts. At full speed a play's
+frame takes a 60th of a second of the window's clock on any display, as many of its frames as that is, so a scene that
+keeps time sees what it does headless. Slowed, the scene's clock still runs at its own speed, so a wait that runs out at
+full speed may not slowed. A screenshot or tree check is skipped, showing its committed reference instead.
 
 ## Known limits
 

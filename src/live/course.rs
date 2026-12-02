@@ -127,13 +127,15 @@ impl Course {
         }
     }
 
-    /// How many of the window's frames each of the play's takes now:
-    /// the reader's pace `slow`, but for a replay on its way to a step.
+    /// Whether this is a replay on its way to a step, at full speed whatever the pace.
+    pub(super) fn fast(&self) -> bool {
+        matches!(self.until, Some(Until { fast: true, .. }))
+    }
+
+    /// How many times over each of the play's frames takes its 60th of a second now:
+    /// the reader's pace `slow`, but 1 for a replay on its way to a step.
     pub(super) fn pace(&self, slow: u32) -> u32 {
-        match self.until {
-            Some(Until { fast: true, .. }) => 1,
-            _ => slow.max(1),
-        }
+        if self.fast() { 1 } else { slow.max(1) }
     }
 
     pub(super) fn mark(&self) -> Mark {

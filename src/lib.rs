@@ -107,7 +107,8 @@ pub use play::__in_scenes_dylib;
 pub use play::__run_play;
 pub use play::{
     By, Canvas, DEFAULT_WAIT_FRAMES, DRAG_FRAMES, Expect, ExpectCanvas, Expected, Found, Numeric,
-    Pace, Play, PlayEntry, PlayError, PlayResult, SCROLL_FRAMES, SceneKey, Screenshot, Subject,
+    PLAY_FRAME_SECONDS, Pace, Play, PlayEntry, PlayError, PlayResult, SCROLL_FRAMES, SceneKey,
+    Screenshot, Subject,
 };
 pub use theme::mix;
 
@@ -2550,6 +2551,27 @@ pub(crate) mod test_support {
             default,
             order: u32::MAX,
             source: "",
+        }
+    }
+
+    /// A save that lands `MS` milliseconds of the scene's clock after Save is clicked.
+    pub(crate) fn saves_after<const MS: u64>(_: &mut SceneCtx<'_>, ui: &mut egui::Ui) {
+        let id = ui.make_persistent_id("saving-since");
+        let now = ui.input(|input| input.time);
+        let mut since = ui.data_mut(|data| data.get_temp::<f64>(id));
+        if ui.button("Save").clicked() {
+            since = Some(now);
+        }
+        if let Some(since) = since {
+            #[expect(clippy::cast_precision_loss, reason = "a delay of milliseconds")]
+            let due = MS as f64 / 1000.0;
+            if now - since < due {
+                ui.label("Saving");
+                ui.ctx().request_repaint();
+            } else {
+                ui.label("Saved");
+            }
+            ui.data_mut(|data| data.insert_temp(id, since));
         }
     }
 

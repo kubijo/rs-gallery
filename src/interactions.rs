@@ -264,8 +264,8 @@ impl Interactions {
         self.bridge.running()
     }
 
-    /// How many of the window's frames each of
-    /// a play's takes, 1 as fast as it goes.
+    /// How many times over each of a play's frames
+    /// takes its 60th of a second, 1 at full speed.
     ///
     /// The reader's for as long as the window is open:
     /// a test or a capture knows nothing of it.
@@ -484,7 +484,7 @@ pub(crate) enum Move {
 }
 
 /// The paces a reader picks from for a play on the canvas, slowest first:
-/// how many of the window's frames each of the play's takes, and what that is called.
+/// how many times over each of the play's frames takes its 60th of a second, and what that is called.
 /// None slower: at 8 a double click's two presses are still under egui's 0.3 s apart.
 const PACES: [(u32, &str); 4] = [(8, "1/8"), (4, "1/4"), (2, "1/2"), (1, "1×")];
 
