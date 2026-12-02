@@ -1483,7 +1483,7 @@ impl<S: SceneSource> eframe::App for Gallery<S> {
         }
     }
 
-    /// Only what [`Self::save`] writes is kept between runs:
+    /// Only what [`save`](eframe::App::save) writes is kept between runs:
     /// panels and windows open as the catalog sets them.
     fn persist_egui_memory(&self) -> bool {
         false
