@@ -142,8 +142,8 @@ pub(crate) mod size {
     /// A row with room to breathe,
     /// for a short list of what is acted on.
     pub(crate) const ROOMY_ROW: f32 = 32.0;
-    /// The corners of a control.
-    pub(crate) const CONTROL_RADIUS: u8 = 3;
+    /// The corners of a control: square, where ArtCraft's Pro rounds them by 3.
+    pub(crate) const CONTROL_RADIUS: u8 = 0;
     /// A panel title's type size.
     pub(crate) const TITLE_TEXT: f32 = 13.0;
     /// The window's title's type size, in its title bar.

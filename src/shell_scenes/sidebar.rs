@@ -53,6 +53,52 @@ fn tree(ctx: &mut SceneCtx, ui: &mut Ui) {
     }
 }
 
+/// What the sidebar shows when its filter matches no scene.
+#[scene("nothing matches")]
+fn nothing_matches(ctx: &mut SceneCtx, ui: &mut Ui) {
+    let filter = ctx.text("filter", "asdfasd").get();
+    shell_stage(ctx, ui, egui::vec2(260.0, 120.0), |ui| {
+        ui.painter()
+            .rect_filled(ui.max_rect(), 0.0, crate::theme::surface::PANEL);
+        egui::Frame::NONE
+            .inner_margin(crate::theme::space::PANEL)
+            .show(ui, |ui| crate::no_scene_matches(ui, &filter));
+    });
+}
+
+/// The search field on a panel: idle with its shortcut showing, holding a query, and focused.
+#[scene]
+fn search(ctx: &mut SceneCtx, ui: &mut Ui) {
+    let query = ctx.text("query", "dial").get();
+    ICONS.with(|icons| {
+        shell_stage(ctx, ui, egui::vec2(260.0, 128.0), |ui| {
+            ui.painter()
+                .rect_filled(ui.max_rect(), 0.0, crate::theme::surface::PANEL);
+            ui.spacing_mut().item_spacing.y = crate::theme::space::ITEM;
+            ui.add_space(crate::theme::space::ITEM);
+            for (at, (text, focused)) in
+                [("", false), (query.as_str(), false), (query.as_str(), true)]
+                    .into_iter()
+                    .enumerate()
+            {
+                let id = ui.id().with(("shell-scenes-search", at));
+                if focused {
+                    ui.memory_mut(|memory| memory.request_focus(id));
+                }
+                let mut text = text.to_owned();
+                crate::chrome::search_field(
+                    ui,
+                    &mut text,
+                    id,
+                    "Filter scenes",
+                    &icons.search,
+                    crate::FOCUS_FILTER,
+                );
+            }
+        });
+    });
+}
+
 /// Scenes to hang the tree off. Nothing draws them — the sidebar only ever reads their names.
 fn posed() -> Vec<SceneEntry> {
     fn nothing(_: &mut SceneCtx, _: &mut Ui) {}
