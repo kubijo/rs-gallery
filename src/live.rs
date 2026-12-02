@@ -63,6 +63,14 @@ struct Shared {
     /// 60th of a second, for a reader to follow it; none and one
     /// are both full speed. Kept from one run to the next.
     slow: u32,
+    /// Each frame the play drew this run, by its number, with that of the last frame
+    /// drawn in its span if it was paced: for a test to measure the pace by.
+    #[cfg(test)]
+    drew: Vec<(u64, Option<u64>)>,
+    /// The window's clock at each frame it drew for this run, by number: kept apart
+    /// from the frame it hands the play, for a test to measure the pace by what was drawn.
+    #[cfg(test)]
+    drawn_at: HashMap<u64, f64>,
 }
 
 /// Where the bridge's play is in its life.
@@ -344,6 +352,30 @@ impl Bridge {
     pub(crate) fn log(&self) -> Vec<Entry> {
         self.lock().log.clone()
     }
+
+    /// Each frame the running or last run drew, with its span if it was paced; `None` for one
+    /// drawn as fast as the window goes, as a replay's on its way to a step.
+    #[cfg(test)]
+    pub(crate) fn spans(&self) -> Vec<Option<Span>> {
+        let shared = self.lock();
+        let at = |frame| shared.drawn_at[&frame];
+        let span = |(own, last): &(u64, Option<u64>)| {
+            last.map(|last| Span {
+                to_last: at(last) - at(*own),
+                idle: last - own,
+            })
+        };
+        shared.drew.iter().map(span).collect()
+    }
+
+    /// The play's frame `own` is drawn, its span up to frame `last` if it was paced: kept for a test.
+    #[cfg(test)]
+    fn drew(&self, own: u64, last: Option<u64>) {
+        self.lock().drew.push((own, last));
+    }
+
+    #[cfg(not(test))]
+    fn drew(&self, _: u64, _: Option<u64>) {}
 
     pub(crate) fn clear_log(&self) {
         self.lock().log.clear();
@@ -1162,6 +1194,8 @@ impl egui::Plugin for LivePlugin {
         {
             return;
         }
+        #[cfg(test)]
+        shared.drawn_at.insert(frame, ctx.input(|input| input.time));
         let refused = shared.refused.take();
         shared.handshake = Handshake::Drawn(Box::new(Drawn {
             frame,
@@ -1177,6 +1211,17 @@ impl egui::Plugin for LivePlugin {
         drop(shared);
         self.bridge.0.1.notify_all();
     }
+}
+
+/// A paced frame's span, as the window drew it: for a test to measure the pace by.
+#[cfg(test)]
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Span {
+    /// The window's clock from the frame to the last drawn in its span:
+    /// a window's frame short of all it took.
+    pub(crate) to_last: f64,
+    /// The idle frames drawn in it, the play asking for no other meanwhile.
+    pub(crate) idle: u64,
 }
 
 /// Whether a play's frame has taken its `span` of the window's clock, having `covered` that much
@@ -1438,17 +1483,24 @@ impl LiveDriver {
         // Until the window's next frame, which starts the play's next one if no idle comes first.
         let mut frame_time = drawn.frame_time;
         let mut covered = frame_time;
+        // This frame and the last drawn in its span, for a test to measure it by.
+        let own = drawn.frame;
+        let mut last = own;
         self.take(drawn)?;
+        let mut paced = false;
         while let Some(span) = self.bridge.span() {
             if spanned(covered, span, frame_time) {
+                paced = true;
                 break;
             }
             let idle = self.bridge.frame(Vec::new(), false);
             let idle = idle.map_err(|_| STOPPED.to_owned())?;
             frame_time = idle.frame_time;
+            last = idle.frame;
             covered = idle.time - began + frame_time;
             self.take(idle)?;
         }
+        self.bridge.drew(own, paced.then_some(last));
         Ok(())
     }
 
