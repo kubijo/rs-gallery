@@ -330,7 +330,6 @@ fn a_recipe_value_is_reasserted_over_a_scenes_own_write() {
 
 /// The precedence rule end to end: a scene nudging its own knob every frame
 /// loses to the recipe, in the pixels and in the store a listing reads.
-#[cfg(not(target_vendor = "apple"))]
 #[test]
 fn a_recipe_outlives_a_scene_writing_its_own_knob() {
     fn self_nudging(ctx: &mut crate::SceneCtx<'_>, _ui: &mut egui::Ui) {
@@ -372,7 +371,6 @@ fn a_recipe_outlives_a_scene_writing_its_own_knob() {
 
 /// A scene correcting its own knob every frame fights a recipe holding it elsewhere,
 /// and each write would ask for a frame, so the shot would never settle.
-#[cfg(not(target_vendor = "apple"))]
 #[test]
 fn a_scene_correcting_a_recipe_held_knob_still_settles_on_the_recipe() {
     thread_local! {
@@ -423,7 +421,6 @@ fn a_scene_correcting_a_recipe_held_knob_still_settles_on_the_recipe() {
 
 /// A range that follows another knob is last frame's when the recipe applies,
 /// so a value past it waits for the range to catch up, and fails only if it never does.
-#[cfg(not(target_vendor = "apple"))]
 #[test]
 fn a_recipe_value_waits_for_a_range_that_follows_another_knob() {
     fn dependent(ctx: &mut crate::SceneCtx<'_>, _ui: &mut egui::Ui) {
@@ -545,7 +542,6 @@ fn a_recipe_value_waits_for_an_option_or_knob_another_knob_brings() {
 
 /// A value past its range that the recipe then hides must not pass for one that landed,
 /// and a misspelt key in the same recipe is reported first.
-#[cfg(not(target_vendor = "apple"))]
 #[test]
 fn a_recipe_value_that_never_lands_fails_even_once_hidden_and_after_a_typo() {
     fn shown(ctx: &mut crate::SceneCtx<'_>, _ui: &mut egui::Ui) {
@@ -591,7 +587,6 @@ fn a_recipe_value_that_never_lands_fails_even_once_hidden_and_after_a_typo() {
 
 /// While `x` is hidden, the key `x` reads as a regex that lands on `max`;
 /// once `x` shows, the key moving to it fails rather than leaving `max` set as well.
-#[cfg(not(target_vendor = "apple"))]
 #[test]
 fn a_recipe_key_that_moves_to_another_knob_fails() {
     fn shadowed(ctx: &mut crate::SceneCtx<'_>, _ui: &mut egui::Ui) {

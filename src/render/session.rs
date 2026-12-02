@@ -26,7 +26,6 @@ pub(crate) fn open<A: eframe::App + 'static>(
     session.validate_target(size, scale)?;
     let builder = builder(size, scale);
     let (painter, builder) = match session {
-        #[cfg(not(target_vendor = "apple"))]
         Session::Glow(capture) => (
             Some(capture.painter()),
             builder.renderer(Cursorless(capture.clone())),
@@ -58,7 +57,6 @@ pub(crate) fn open_apart<A: eframe::App + 'static>(
     session.validate_target(size, scale)?;
     let builder = builder(size, scale);
     let builder = match session {
-        #[cfg(not(target_vendor = "apple"))]
         Session::Glow(capture) => builder.renderer(Cursorless(capture.with_own_painter()?)),
         Session::Wgpu(capture) => builder.renderer(Cursorless(capture.renderer()?)),
     };
@@ -123,7 +121,6 @@ fn builder<A>(size: egui::Vec2, scale: f32) -> egui_kittest::HarnessBuilder<A> {
 /// A type rather than a convention, because [`SharedCapture`] is only correct
 /// when one of it covers the whole run — its own docs have why.
 pub(crate) enum Session {
-    #[cfg(not(target_vendor = "apple"))]
     Glow(SharedCapture),
     Wgpu(Box<WgpuCapture>),
 }
@@ -196,13 +193,7 @@ impl Session {
     /// When glow is configured and the platform has no headless GL to give.
     pub(crate) fn open(renderer: Renderer) -> Result<Self, Diagnostic> {
         match renderer {
-            #[cfg(not(target_vendor = "apple"))]
             Renderer::Glow => Ok(Self::Glow(SharedCapture::new()?)),
-            #[cfg(target_vendor = "apple")]
-            Renderer::Glow => Err(
-                Diagnostic::new("this platform has no headless glow capture")
-                    .hint("configure `Renderer::Wgpu`, whose capture needs no GL context"),
-            ),
             Renderer::Wgpu => Ok(Self::Wgpu(Box::new(WgpuCapture::new()?))),
         }
     }
@@ -210,7 +201,6 @@ impl Session {
     /// What a reference taken under this session is named for.
     pub(crate) fn renderer_name(&self) -> &'static str {
         match self {
-            #[cfg(not(target_vendor = "apple"))]
             Self::Glow(_) => crate::Renderer::Glow.name(),
             Self::Wgpu(_) => crate::Renderer::Wgpu.name(),
         }
@@ -219,7 +209,6 @@ impl Session {
     /// The largest 2D texture/render-target side enabled on this run's actual backend.
     pub(crate) fn max_texture_dimension_2d(&self) -> u32 {
         match self {
-            #[cfg(not(target_vendor = "apple"))]
             Self::Glow(capture) => capture.max_texture_dimension_2d(),
             Self::Wgpu(capture) => capture.max_texture_dimension_2d,
         }

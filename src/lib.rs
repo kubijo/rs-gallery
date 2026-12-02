@@ -52,10 +52,6 @@ mod context;
 mod diagnostic;
 mod fonts;
 mod globals;
-// glutin builds its EGL backend everywhere but Apple, where the platform GL API is CGL.
-// A headless capture there would need a different context entirely; until one exists,
-// `Renderer::Glow` captures report that rather than failing to compile.
-#[cfg(not(target_vendor = "apple"))]
 mod glow_capture;
 mod handle;
 mod hot;

@@ -18,7 +18,6 @@ use indoc::formatdoc;
 
 use eframe::{egui_glow, glow};
 
-#[cfg(not(target_vendor = "apple"))]
 use crate::glow_capture::SharedCapture;
 
 use crate::{
@@ -633,7 +632,7 @@ pub(crate) fn check_shot(
 
 /// [`check_shot`], with the play's log and the warnings: what a test of it reads.
 /// The shot must have an `out`, which a passing play's log comes back with.
-#[cfg(all(test, not(target_vendor = "apple")))]
+#[cfg(test)]
 pub(crate) fn judged_shot(
     manifest: &Manifest,
     plays: &[PlayEntry],

@@ -58,13 +58,30 @@ fn slider(label: &str) -> KnobState {
 }
 
 /// The GL for a test's shots, as a run opens one.
-#[cfg(not(target_vendor = "apple"))]
 fn glow() -> Session {
     Session::open(Renderer::Glow).expect("a headless glow session")
 }
 
+/// The width of `texture`'s base level, through a binding rather than the direct-state call,
+/// which is GL 4.5 and past what macOS offers. A name the context never issued fails to bind,
+/// so it reads as the unbound texture's width, 0, never as another texture's.
+///
+/// # Safety
+/// `gl` must be the live, current context.
+unsafe fn width_of(gl: &eframe::glow::Context, texture: eframe::glow::NativeTexture) -> i32 {
+    use eframe::glow::{self, HasContext as _};
+    // SAFETY: the context is current (fn contract), and its binding is put back as found.
+    unsafe {
+        let bound = gl.get_parameter_texture(glow::TEXTURE_BINDING_2D);
+        gl.bind_texture(glow::TEXTURE_2D, None);
+        gl.bind_texture(glow::TEXTURE_2D, Some(texture));
+        let width = gl.get_tex_level_parameter_i32(glow::TEXTURE_2D, 0, glow::TEXTURE_WIDTH);
+        gl.bind_texture(glow::TEXTURE_2D, bound);
+        width
+    }
+}
+
 /// One scene, drawn as a shot would draw it, with the harness left open to poke at.
-#[cfg(not(target_vendor = "apple"))]
 fn staged_harness(
     render: fn(&mut crate::SceneCtx<'_>, &mut egui::Ui),
     name: &'static str,
@@ -249,7 +266,7 @@ fn caches_between_shots(ctx: &mut crate::SceneCtx<'_>, ui: &mut egui::Ui) {
         //
         // SAFETY: querying a name a dead context issued is the failure this guards;
         // the driver reports it rather than trapping.
-        let ours = unsafe { gl.get_texture_level_parameter_i32(texture, 0, glow::TEXTURE_WIDTH) };
+        let ours = unsafe { width_of(&gl, texture) };
         // SAFETY: the target's framebuffer is bound for the duration of this closure.
         unsafe {
             let green = f32::from(u8::from(ours == WIDE));

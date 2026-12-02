@@ -10,7 +10,6 @@ use super::*;
 /// a software rasteriser.
 ///
 /// `UPDATE_SNAPSHOTS=1` takes an intended change.
-#[cfg(not(target_vendor = "apple"))]
 #[test]
 fn the_reference_images_match_what_the_recipe_renders() {
     let out = Utf8PathBuf::from_path_buf(std::env::temp_dir())

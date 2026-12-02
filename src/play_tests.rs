@@ -1,7 +1,5 @@
 //! Plays, run through a capture the way `--play` and a recipe's `play =` run them.
 
-#![cfg(not(target_vendor = "apple"))]
-
 use camino::{Utf8Path, Utf8PathBuf};
 
 use crate::{
@@ -19,7 +17,10 @@ mod screenshots;
 
 /// A fresh directory of this test's own.
 fn scratch(name: &str) -> Utf8PathBuf {
-    let dir = Utf8PathBuf::from_path_buf(std::env::temp_dir())
+    // Canonical, as the paths reported are: macOS's temp dir
+    // is under a `/var` that links to `/private/var`.
+    let temp = std::env::temp_dir().canonicalize().expect("the temp dir");
+    let dir = Utf8PathBuf::from_path_buf(temp)
         .expect("a UTF-8 temp dir")
         .join("gallery-play")
         .join(name);

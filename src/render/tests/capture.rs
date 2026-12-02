@@ -8,7 +8,6 @@ use super::*;
 /// than from the clock, and the scene here reads them so a wall-clock
 /// frame time shows up as a difference between two runs rather than
 /// as anything a reader would notice in one.
-#[cfg(not(target_vendor = "apple"))]
 #[test]
 fn two_runs_of_one_recipe_write_the_same_bytes() {
     fn clock_watching(ctx: &mut crate::SceneCtx<'_>, ui: &mut egui::Ui) {
@@ -279,7 +278,6 @@ fn a_settling_shot_stops_when_the_scene_goes_quiet_rather_than_at_the_frame_coun
 
 /// A canvas scrolls, so a scene bigger than the size asked for used to come back cropped to it —
 /// losing, at the least, the margin that shows where the stage ends.
-#[cfg(not(target_vendor = "apple"))]
 #[test]
 fn a_scene_too_big_for_the_size_asked_for_is_captured_whole() {
     let asked = egui::vec2(120.0, 80.0);
@@ -329,7 +327,6 @@ fn a_scene_too_big_for_the_size_asked_for_is_captured_whole() {
     );
 }
 
-#[cfg(not(target_vendor = "apple"))]
 #[test]
 fn a_tall_capture_keeps_its_full_png_and_uploads_a_smaller_sheet_panel() {
     fn tall(ctx: &mut crate::SceneCtx<'_>, ui: &mut egui::Ui) {
@@ -420,7 +417,6 @@ fn a_tall_capture_keeps_its_full_png_and_uploads_a_smaller_sheet_panel() {
 
 /// A roomy `size` keeps a scrolling canvas from cutting the scene off,
 /// so the slack it leaves around the drawing is not worth writing out.
-#[cfg(not(target_vendor = "apple"))]
 #[test]
 fn a_shot_is_cropped_to_what_it_drew_unless_trim_is_off() {
     let dir = Utf8PathBuf::from_path_buf(std::env::temp_dir())
@@ -764,7 +760,6 @@ fn a_scale_takes_the_same_layout_to_more_pixels_and_leaves_device_pixels_alone()
 /// — the stage had taken the canvas, so there was no canvas left under it.
 ///
 /// The bottom row of the picture is the thing that says whether it still does.
-#[cfg(not(target_vendor = "apple"))]
 #[test]
 fn a_capture_ends_in_canvas_under_a_fixed_scrolling_stage() {
     fn scrolling_box(ctx: &mut crate::SceneCtx<'_>, ui: &mut egui::Ui) {
@@ -834,7 +829,6 @@ fn a_capture_ends_in_canvas_under_a_fixed_scrolling_stage() {
 }
 
 /// A scene that panics fails its own shot, naming its line, and the run goes on to report it.
-#[cfg(not(target_vendor = "apple"))]
 #[test]
 fn a_panicking_scene_fails_its_shot_naming_the_line_that_panicked() {
     fn boom(ctx: &mut crate::SceneCtx<'_>, _: &mut egui::Ui) {
