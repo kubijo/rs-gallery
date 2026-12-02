@@ -241,6 +241,9 @@ fn title_bar_inner(
     }
 }
 
+/// How wide the window's border is, laid inside the window over its panels.
+pub(crate) const BORDER: f32 = 1.0;
+
 /// Paint an inside stroke above every panel to separate overlapping windows.
 fn outer_border(ctx: &egui::Context) {
     let layer = egui::LayerId::new(
@@ -250,7 +253,7 @@ fn outer_border(ctx: &egui::Context) {
     ctx.layer_painter(layer).rect_stroke(
         ctx.viewport_rect(),
         0.0,
-        egui::Stroke::new(1.0, theme::line::DIVIDER),
+        egui::Stroke::new(BORDER, theme::line::DIVIDER),
         egui::StrokeKind::Inside,
     );
 }

@@ -444,6 +444,87 @@ pub(crate) fn tinted_icon_button<'a>(
     shown.response
 }
 
+/// A search field across the whole of its row: sunk, square, its loupe inside at a panel's inset,
+/// and the shortcut that focuses it at its end while it isn't focused.
+pub(crate) fn search_field(
+    ui: &mut egui::Ui,
+    text: &mut String,
+    id: egui::Id,
+    hint: &str,
+    loupe: &crate::svg::Icon,
+    shortcut: egui::KeyboardShortcut,
+) -> egui::Response {
+    let focused = ui.memory(|memory| memory.has_focus(id));
+    let loupe_id = id.with("loupe");
+    let mut field = egui::TextEdit::singleline(text)
+        .id(id)
+        .hint_text(hint.to_owned())
+        .prefix(egui::Atom::custom(loupe_id, egui::Vec2::splat(size::GLYPH)))
+        .frame(
+            egui::Frame::NONE
+                .fill(surface::SUNKEN)
+                .inner_margin(egui::Margin::symmetric(space::INSET as i8, 0)),
+        )
+        .min_size(egui::vec2(0.0, size::ROOMY_ROW))
+        .vertical_align(egui::Align::Center)
+        .desired_width(f32::INFINITY);
+    if !focused {
+        let is_mac = ui.ctx().os() == egui::os::OperatingSystem::Mac;
+        let keys = shortcut.format(&egui::ModifierNames::NAMES, is_mac);
+        field = field.suffix(egui::RichText::new(keys).small().color(text::FAINT));
+    }
+    let shown = ui
+        .scope(|ui| {
+            ui.spacing_mut().icon_spacing = space::ITEM;
+            field.show(ui)
+        })
+        .inner;
+    let ink = if focused { text::NORMAL } else { text::FAINT };
+    if let Some(at) = shown.response.rect(loupe_id) {
+        loupe.paint(ui.painter(), at, ink);
+    }
+    let response = shown.response.response;
+    // Inside what shows of it: a field across a panel at the window's edge
+    // runs under the window's border, which would cover its own edge there.
+    let inside_border = ui.ctx().viewport_rect().shrink(crate::window::BORDER);
+    let shown = response
+        .rect
+        .intersect(ui.clip_rect())
+        .intersect(inside_border);
+    let edge = if focused {
+        theme::accent::FOCUS
+    } else {
+        line::CONTROL_EDGE
+    };
+    ui.painter().rect_stroke(
+        shown,
+        0.0,
+        egui::Stroke::new(1.0, edge),
+        egui::StrokeKind::Inside,
+    );
+    response
+}
+
+/// `add` drawing egui's own fields, a text edit or a slider's value, as fields:
+/// a control's edge at rest, the focus colour while one holds focus.
+/// Buttons take their edge from the same stroke, so it is set only here.
+pub(crate) fn field<R>(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
+    ui.scope(|ui| {
+        let visuals = ui.visuals_mut();
+        let widgets = &mut visuals.widgets;
+        for look in [
+            &mut widgets.inactive,
+            &mut widgets.hovered,
+            &mut widgets.active,
+        ] {
+            look.bg_stroke = egui::Stroke::new(1.0, line::CONTROL_EDGE);
+        }
+        visuals.selection.stroke = egui::Stroke::new(1.0, theme::accent::FOCUS);
+        add(ui)
+    })
+    .inner
+}
+
 /// How a row of a list stands, which is all its fill says.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum RowState {

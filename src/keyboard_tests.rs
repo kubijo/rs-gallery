@@ -276,6 +276,31 @@ fn unclaimed_tabs_cycle_both_ways_even_with_a_button_focused() {
 }
 
 #[test]
+fn a_filter_matching_nothing_says_so_and_clears_back_to_the_field() {
+    let mut harness = shell();
+    harness.state_mut().state.filter = "zzzz".to_owned();
+    harness.run();
+    assert!(
+        harness
+            .query_by_label_contains("No scene matches “zzzz”")
+            .is_some(),
+        "the empty tree says the filter emptied it"
+    );
+    click(&mut harness, "Clear filter");
+    assert!(harness.state().state.filter.is_empty());
+    assert_eq!(
+        harness.ctx.memory(|m| m.focused()),
+        Some(crate::filter_id()),
+        "and leaves the field focused to type again"
+    );
+    assert!(
+        harness
+            .query_by_label_contains("No scene matches")
+            .is_none()
+    );
+}
+
+#[test]
 fn text_fields_traverse_and_code_editor_indents_without_switching_scenes() {
     let mut harness = shell();
     click(&mut harness, "Capture keys");

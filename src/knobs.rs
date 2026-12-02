@@ -276,7 +276,7 @@ fn render_knob(ui: &mut egui::Ui, knob: &mut KnobState) -> bool {
         }
         KnobState::Text { label, value } => {
             let label = ui.label(label.as_str());
-            ui.text_edit_singleline(value)
+            crate::chrome::field(ui, |ui| ui.text_edit_singleline(value))
                 .labelled_by(label.id)
                 .changed()
         }
@@ -294,7 +294,7 @@ fn render_knob(ui: &mut egui::Ui, knob: &mut KnobState) -> bool {
                     .step_by(f64::from(*step))
                     .fixed_decimals(step_decimals(*step));
             }
-            let slider = ui.add(widget);
+            let slider = crate::chrome::field(ui, |ui| ui.add(widget));
             // Over the track only: the value beside it keeps the cursor egui gives a drag value.
             let plain = ui.ctx().output(|output| output.cursor_icon) == egui::CursorIcon::Default;
             if slider.hovered() && plain {

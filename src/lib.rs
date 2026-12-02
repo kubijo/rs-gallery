@@ -978,28 +978,28 @@ impl<S: SceneSource> eframe::App for Gallery<S> {
                         self.state.show_scenes = false;
                     }
                     let pad = theme::space::INSET as i8;
-                    // The first row's own room sits between the field and its text, so the field
-                    // keeps less under it than over it; nor any item spacing before the tree.
                     ui.spacing_mut().item_spacing.y = 0.0;
-                    egui::Frame::NONE
-                        .inner_margin(egui::Margin {
-                            left: pad,
-                            right: pad,
-                            top: theme::space::ITEM as i8,
-                            bottom: theme::space::INLINE as i8,
-                        })
-                        .show(ui, |ui| {
-                            ui.horizontal(|ui| {
-                                icons.search.show(ui, theme::size::ICON, theme::text::FAINT);
-                                ui.add(
-                                    egui::TextEdit::singleline(&mut self.state.filter)
-                                        .id(filter_id())
-                                        .hint_text("filter")
-                                        .desired_width(f32::INFINITY),
-                                );
-                            });
-                        });
+                    chrome::search_field(
+                        ui,
+                        &mut self.state.filter,
+                        filter_id(),
+                        "Filter scenes",
+                        &icons.search,
+                        FOCUS_FILTER,
+                    );
                     let filter = self.state.filter.clone();
+                    let mut shown = Vec::new();
+                    visible_scenes(&tree, &manifest.scenes, &filter, false, &mut shown);
+                    if !filter.is_empty() && shown.is_empty() {
+                        egui::Frame::NONE
+                            .inner_margin(theme::space::PANEL)
+                            .show(ui, |ui| {
+                                if no_scene_matches(ui, &filter) {
+                                    self.state.filter.clear();
+                                    ui.memory_mut(|memory| memory.request_focus(filter_id()));
+                                }
+                            });
+                    }
                     let sidebar = Sidebar {
                         scenes: &manifest.scenes,
                         icons,
@@ -1915,6 +1915,16 @@ fn render_node(
     }
 }
 
+/// What the sidebar says in place of a tree its filter left nothing of:
+/// that the filter did it, and a way back. Whether the reader asked to clear the filter.
+fn no_scene_matches(ui: &mut egui::Ui, filter: &str) -> bool {
+    ui.spacing_mut().item_spacing.y = theme::space::ITEM;
+    ui.weak(format!("No scene matches “{filter}”."));
+    ui.button("Clear filter")
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .clicked()
+}
+
 /// A play's name as the shell shows it, read as a sentence: its function's words.
 /// Reports, recipes and the command line keep the function's name, which is what names the play.
 pub(crate) fn play_title(name: &str) -> String {
@@ -1934,9 +1944,12 @@ fn filter_id() -> egui::Id {
     egui::Id::new("gallery-filter")
 }
 
+const FOCUS_FILTER: egui::KeyboardShortcut =
+    egui::KeyboardShortcut::new(egui::Modifiers::COMMAND, egui::Key::F);
+
 /// Global commands run before layout so panel toggles and filter focus apply immediately.
 fn handle_shortcuts(ctx: &egui::Context, state: &mut ShellState) {
-    if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::F)) {
+    if ctx.input_mut(|i| i.consume_shortcut(&FOCUS_FILTER)) {
         ctx.memory_mut(|m| m.request_focus(filter_id()));
     }
     if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::B)) {
