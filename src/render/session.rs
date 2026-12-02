@@ -108,6 +108,8 @@ fn builder<A>(size: egui::Vec2, scale: f32) -> egui_kittest::HarnessBuilder<A> {
     egui_kittest::Harness::builder()
         .with_size(size)
         .with_pixels_per_point(scale)
+        // A frame is a play's frame of the scene's clock, as it is in a window.
+        .with_step_dt(crate::play::PLAY_FRAME_SECONDS)
         // The predictable options a snapshot wants
         //  - software texture filtering
         //  - no dithering

@@ -2564,6 +2564,32 @@ fn a_recording_draws_gallerys_cursor_on_the_pointer_and_its_pressed_one_on_a_pre
     }
 }
 
+/// Headless as in a window, a play's frame is a 60th of a second of the scene's clock,
+/// so the default wait of 60 frames is a second of it.
+#[test]
+fn a_wait_headless_is_a_second_of_the_scenes_clock() {
+    fn saves(p: &mut Play<'_>) -> PlayResult {
+        p.click("Save")?;
+        p.expect("Saved").to_exist()
+    }
+    let verdict = |scene: fn(&mut SceneCtx<'_>, &mut egui::Ui), name: &str| {
+        let (manifest, plays) = catalog(scene, &[("saves", saves)]);
+        let dir = scratch(name);
+        let shot = shot(
+            "plays::scene",
+            &dir.join("shot.png"),
+            "saves",
+            Trace::Failing,
+        );
+        capture(&manifest, &plays, shot, None).map_err(|failure| failure.plain())
+    };
+    verdict(crate::test_support::saves_after::<900>, "saves-within")
+        .expect("0.9 s lands within the wait");
+    let late = verdict(crate::test_support::saves_after::<1_200>, "saves-late")
+        .expect_err("1.2 s is past it");
+    assert!(late.contains("\"Saved\" exists"), "{late}");
+}
+
 #[test]
 fn a_recording_too_large_for_its_format_is_not_made_and_says_so() {
     fn wide(_: &mut SceneCtx<'_>, ui: &mut egui::Ui) {
