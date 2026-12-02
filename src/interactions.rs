@@ -11,7 +11,7 @@ use crate::{
     KnobState, PlayEntry,
     chrome::{Bar, IconCell, RowFill, RowState, TextCell, hairline_across, row_text},
     context::Pin,
-    live::{Bridge, Control},
+    live::{Bridge, Control, Standing},
     play::{
         PlayRun, Unlanded,
         log::{AttachmentKind, Entry, Outcome, What},
@@ -38,10 +38,7 @@ pub(crate) struct Interactions {
     /// its scene's key and its name.
     selected: Option<(String, &'static str)>,
     /// Run [`Self::last`] once the play running now has stopped.
-    pending: bool,
-    /// The step the pending run goes to and pauses
-    /// at the end of, by its place in the log.
-    seek: Option<usize>,
+    rerun: Option<Rerun>,
     /// The longest log a run of [`Self::last`] has left:
     /// what lies ahead of a run not that far yet.
     outline: Vec<Entry>,
@@ -59,6 +56,13 @@ pub(crate) struct Interactions {
     references: HashMap<Utf8PathBuf, Shown>,
     /// A scene to give fresh knobs and memory on the next frame.
     reset: Option<String>,
+}
+
+/// A run of [`Interactions::last`] waiting for the play running now to stop.
+#[derive(Clone, Copy)]
+struct Rerun {
+    /// The step it goes to and pauses at the end of, by its place in the log.
+    seek: Option<usize>,
 }
 
 impl Interactions {
@@ -85,7 +89,7 @@ impl Interactions {
         // New code may log other steps.
         self.outline.clear();
         if replay && self.last.is_some() {
-            self.restart();
+            self.restart(self.rerun.and_then(|rerun| rerun.seek));
         }
     }
 
@@ -133,8 +137,7 @@ impl Interactions {
         }
         self.last = play;
         self.selected = None;
-        self.seek = None;
-        self.restart();
+        self.restart(None);
     }
 
     /// Have the play last run stand paused at the end of the step
@@ -151,16 +154,14 @@ impl Interactions {
             return;
         }
         if self.last.is_some() {
-            self.seek = Some(entry);
-            self.restart();
+            self.restart(Some(entry));
         }
     }
 
     /// The run is over and gone, and nothing is left to run again.
     fn forget(&mut self) {
         self.last = None;
-        self.pending = false;
-        self.seek = None;
+        self.rerun = None;
         self.outline.clear();
         self.finished = None;
         self.bridge.clear_log();
@@ -189,16 +190,16 @@ impl Interactions {
         self.selected = Some((key.to_owned(), name));
     }
 
-    fn restart(&mut self) {
+    /// Stop the play running now and run [`Self::last`] once it has,
+    /// to the end of the step at `seek` in its log when given.
+    fn restart(&mut self, seek: Option<usize>) {
         self.bridge.control(Control::Stop);
-        self.pending = true;
+        self.rerun = Some(Rerun { seek });
     }
 
     /// The play running now, as far as it has got.
     pub(crate) fn playing(&self) -> Option<Playing> {
-        if !self.running() {
-            return None;
-        }
+        let standing = self.bridge.standing()?;
         let (_, name) = self.last.as_ref()?;
         let log = self.log();
         let steps = log.iter().filter(|entry| entry.step_path().is_some());
@@ -211,8 +212,7 @@ impl Interactions {
                 .map(str::to_owned),
             done: steps.filter(|entry| entry.outcome.is_some()).count(),
             frames: log.iter().map(|entry| entry.frames.end).max().unwrap_or(0),
-            paused: self.paused(),
-            pausing: self.bridge.pausing(),
+            standing,
         })
     }
 
@@ -331,19 +331,18 @@ impl Interactions {
         let last = self.last.clone()?;
         if shown != Some(last.0.as_str()) {
             self.bridge.control(Control::Stop);
-            self.pending = false;
-            self.seek = None;
+            self.rerun = None;
             return None;
         }
-        if !self.pending || self.bridge.running() {
+        if self.bridge.running() {
             return None;
         }
-        self.pending = false;
+        let rerun = self.rerun.take()?;
         let entry = *self.of_scene(&last.0).find(|play| play.name == last.1)?;
         self.finished = None;
         *self.generations.entry(last.0.clone()).or_default() += 1;
         self.ledger = Some(Ledger::new(Overrides::default()));
-        self.bridge.start(ctx, entry, renderer, self.seek.take());
+        self.bridge.start(ctx, entry, renderer, rerun.seek);
         Some(last.0)
     }
 
@@ -403,9 +402,7 @@ pub(crate) struct Playing {
     /// Steps over so far.
     pub(crate) done: usize,
     pub(crate) frames: u32,
-    pub(crate) paused: bool,
-    /// A pause is asked for, and the play finishes its gesture first.
-    pub(crate) pausing: bool,
+    pub(crate) standing: Standing,
 }
 
 /// What a play holds while it runs.
@@ -431,15 +428,15 @@ pub(crate) fn render_playing(
 
 fn playing_bar(ui: &mut egui::Ui, plays: &mut Interactions, playing: &Playing, icons: &Icons) {
     let ink = |words: String| egui::RichText::new(words).color(text::ON_FILL);
-    let (icon, verb) = match (playing.paused, playing.pausing) {
-        (true, _) => (&icons.pause, "Paused"),
-        (false, true) => (&icons.pause, "Pausing"),
-        (false, false) => (&icons.play, "Playing"),
+    let (icon, verb) = match playing.standing {
+        Standing::Paused => (&icons.pause, "Paused"),
+        Standing::Pausing => (&icons.pause, "Pausing"),
+        Standing::Playing => (&icons.play, "Playing"),
     };
     icon.show(ui, ICON, text::ON_FILL);
     ui.label(ink(format!("{verb} {}", crate::play_title(playing.name))));
     crate::chrome::separator(ui, line::SEPARATOR_ON_FILL);
-    if playing.paused {
+    if playing.standing == Standing::Paused {
         ui.scope(|ui| {
             ui.spacing_mut().item_spacing.x = 0.0;
             let cell = |text, icon| TextCell::new(text).icon(icon).on_fill().inset(space::ITEM);
@@ -773,9 +770,10 @@ fn render_run(
         });
         return;
     }
-    let running = plays.running();
-    let paused = plays.paused();
-    let title = status(running, paused, plays.bridge.pausing(), plays.finished());
+    let standing = plays.bridge.standing();
+    let running = standing.is_some();
+    let paused = standing == Some(Standing::Paused);
+    let title = status(standing, plays.finished());
     // The window's pointer is the play's while it goes on; another window's is its own.
     let reachable = paused || placement == Placement::Apart;
     // From the bar's end: the last of each row first.
@@ -1013,16 +1011,16 @@ fn show_reference(ui: &mut egui::Ui, shown: &mut HashMap<Utf8PathBuf, Shown>, pa
 }
 
 /// Where the run is: going, paused, or what it came to.
-fn status(running: bool, paused: bool, pausing: bool, finished: Option<&PlayRun>) -> String {
-    match (running, paused, finished) {
-        (true, true, _) => "Paused".to_owned(),
-        (true, false, _) if pausing => "Pausing at its gesture's end…".to_owned(),
-        (true, false, _) => "Running…".to_owned(),
-        (false, _, Some(run)) if run.failure.is_some() => {
+fn status(standing: Option<Standing>, finished: Option<&PlayRun>) -> String {
+    match (standing, finished) {
+        (Some(Standing::Paused), _) => "Paused".to_owned(),
+        (Some(Standing::Pausing), _) => "Pausing at its gesture's end…".to_owned(),
+        (Some(Standing::Playing), _) => "Running…".to_owned(),
+        (None, Some(run)) if run.failure.is_some() => {
             format!("Failed after {} frames", run.frames)
         }
-        (false, _, Some(run)) => format!("Passed in {} frames", run.frames),
-        (false, _, None) => "Starting…".to_owned(),
+        (None, Some(run)) => format!("Passed in {} frames", run.frames),
+        (None, None) => "Starting…".to_owned(),
     }
 }
 

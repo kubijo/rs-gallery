@@ -1556,6 +1556,66 @@ fn a_run_cell_takes_a_click_at_its_edge_in_a_list_too_long_to_show() {
     until_over(&mut harness);
 }
 
+/// Replay a finished run to its first step, then Step: parked, the scene, the step's log entry
+/// and the count of steps done all already say the second step ran, at `pace`.
+fn a_step_parks_with_its_step_logged_over_at(pace: u32) {
+    let mut harness = shell(vec![entry("counts_in_three_steps", counts_in_three_steps)]);
+    harness.state().state.plays.slow(pace);
+    harness
+        .state_mut()
+        .state
+        .plays
+        .run(KEY, "counts_in_three_steps");
+    until_over(&mut harness);
+    harness.run_steps(2);
+    harness.get_by_label("count to 1").click();
+    until(&mut harness, |harness| {
+        harness.state().state.plays.paused() && steps_done(harness) == 1
+    });
+    assert!(
+        harness.query_by_label("1 clicked").is_some(),
+        "replayed to the step clicked"
+    );
+
+    harness.state().state.plays.step();
+    until(&mut harness, |harness| {
+        harness.state().state.plays.paused() && harness.query_by_label("2 clicked").is_some()
+    });
+    let plays = &harness.state().state.plays;
+    let log = plays.log();
+    let second = log
+        .iter()
+        .find(|entry| entry.step_path() == Some("count to 2"))
+        .expect("the second step logged");
+    assert_eq!(
+        second.outcome,
+        Some(play::log::Outcome::Passed),
+        "at {pace}×: parked after the step, not in its middle"
+    );
+    assert!(
+        !second.frames.is_empty(),
+        "at {pace}×: the step's frames counted"
+    );
+    let playing = plays.playing().expect("still running, parked");
+    assert_eq!(
+        playing.done, 2,
+        "at {pace}×: the count of steps done moved on"
+    );
+    assert_eq!(playing.step, None, "at {pace}×: no step still going");
+    harness.state().state.plays.stop();
+    until_over(&mut harness);
+}
+
+#[test]
+fn a_step_at_full_speed_parks_with_its_step_logged_over() {
+    a_step_parks_with_its_step_logged_over_at(1);
+}
+
+#[test]
+fn a_step_slowed_parks_with_its_step_logged_over() {
+    a_step_parks_with_its_step_logged_over_at(8);
+}
+
 #[test]
 fn a_banner_cell_under_the_pointer_brightens_the_accent_rather_than_greying_it() {
     let mut harness = shell(vec![entry("counts_in_three_steps", counts_in_three_steps)]);
@@ -2387,10 +2447,20 @@ fn counts_then_checks_outside_steps(p: &mut Play<'_>) -> PlayResult {
 
 #[test]
 fn a_step_stops_right_after_a_gesture_outside_any_step() {
+    a_step_stops_right_after_a_gesture_outside_any_step_at(1);
+}
+
+#[test]
+fn a_step_slowed_stops_right_after_a_gesture_outside_any_step() {
+    a_step_stops_right_after_a_gesture_outside_any_step_at(8);
+}
+
+fn a_step_stops_right_after_a_gesture_outside_any_step_at(pace: u32) {
     let mut harness = shell(vec![entry(
         "counts_then_checks_outside_steps",
         counts_then_checks_outside_steps,
     )]);
+    harness.state().state.plays.slow(pace);
     harness
         .state_mut()
         .state
@@ -2409,8 +2479,126 @@ fn a_step_stops_right_after_a_gesture_outside_any_step() {
         .iter()
         .filter(|entry| entry.outcome.is_some())
         .count();
-    assert_eq!(ended, 1, "the click, not the check after it");
+    assert_eq!(
+        ended, 1,
+        "at {pace}×: the click logged as over, not the check after it"
+    );
+    assert!(
+        harness.query_by_label("1 clicked").is_some(),
+        "at {pace}×: and the scene shows it"
+    );
     harness.state().state.plays.stop();
+}
+
+fn counts_in_a_step_of_steps(p: &mut Play<'_>) -> PlayResult {
+    p.step("count twice", |p| {
+        p.step("count once", |p| {
+            p.click("Count")?;
+            p.expect("1 clicked").to_exist()
+        })?;
+        p.step("count again", |p| {
+            p.click("Count")?;
+            p.expect("2 clicked").to_exist()
+        })
+    })
+}
+
+#[test]
+fn a_step_slowed_stops_at_each_inner_steps_end_logged_over() {
+    let mut harness = shell(vec![entry(
+        "counts_in_a_step_of_steps",
+        counts_in_a_step_of_steps,
+    )]);
+    harness.state().state.plays.slow(8);
+    harness
+        .state_mut()
+        .state
+        .plays
+        .run(KEY, "counts_in_a_step_of_steps");
+    until(&mut harness, |harness| {
+        harness.state().state.plays.running()
+    });
+    // Each Step parks at the next step's end, the inner ones among them, with that step logged.
+    for (steps, ended, clicked) in [
+        (1, "count twice › count once", "1 clicked"),
+        (2, "count twice › count again", "2 clicked"),
+        (3, "count twice", "2 clicked"),
+    ] {
+        harness.state().state.plays.step();
+        until(&mut harness, |harness| harness.state().state.plays.paused());
+        let log = harness.state().state.plays.log();
+        let step = log
+            .iter()
+            .find(|entry| entry.step_path() == Some(ended))
+            .expect("the step logged");
+        assert_eq!(
+            step.outcome,
+            Some(play::log::Outcome::Passed),
+            "parked after `{ended}`, not in it"
+        );
+        assert_eq!(steps_done(&harness), steps, "after `{ended}`");
+        assert!(
+            harness.query_by_label(clicked).is_some(),
+            "after `{ended}`, the scene shows {clicked}"
+        );
+    }
+    harness.state().state.plays.stop();
+    until_over(&mut harness);
+}
+
+#[test]
+fn a_pause_during_a_steps_rest_parks_with_it_over_and_a_step_from_there_runs_the_next() {
+    let mut harness = shell(vec![entry("counts_in_three_steps", counts_in_three_steps)]);
+    harness.state().state.plays.slow(8);
+    harness
+        .state_mut()
+        .state
+        .plays
+        .run(KEY, "counts_in_three_steps");
+    // Its check passed, the first step's body is over: the play rests after it.
+    until(&mut harness, |harness| {
+        harness
+            .state()
+            .state
+            .plays
+            .log()
+            .iter()
+            .any(|entry| matches!(entry.what, play::log::What::Check(_)) && entry.outcome.is_some())
+    });
+    harness.state().state.plays.pause();
+    until(&mut harness, |harness| harness.state().state.plays.paused());
+    let log = harness.state().state.plays.log();
+    let first = log
+        .iter()
+        .find(|entry| entry.step_path() == Some("count to 1"))
+        .expect("the first step logged");
+    assert_eq!(
+        first.outcome,
+        Some(play::log::Outcome::Passed),
+        "parked in the rest after the step, with the step over"
+    );
+    let playing = harness.state().state.plays.playing().expect("parked");
+    assert_eq!(playing.done, 1, "and counted");
+    assert_eq!(playing.step, None, "no step still going");
+
+    harness.state().state.plays.step();
+    until(&mut harness, |harness| harness.state().state.plays.paused());
+    let log = harness.state().state.plays.log();
+    let second = log
+        .iter()
+        .find(|entry| entry.step_path() == Some("count to 2"));
+    assert_eq!(
+        second.and_then(|entry| entry.outcome),
+        Some(play::log::Outcome::Passed),
+        "a Step from the rest runs the next step, not out the rest of the one over"
+    );
+    assert_eq!(steps_done(&harness), 2, "and counts it");
+    assert!(
+        harness.query_by_label("2 clicked").is_some(),
+        "the scene shows it"
+    );
+    harness.state().state.plays.stop();
+    until_over(&mut harness);
 }
 
 fn idles(p: &mut Play<'_>) -> PlayResult {

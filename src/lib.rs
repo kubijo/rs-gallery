@@ -628,12 +628,8 @@ pub struct Gallery<S: SceneSource> {
     watcher: Option<SceneWatcher>,
     /// Set by SIGINT, SIGTERM, or SIGHUP; observed on the event-loop thread.
     shutdown: Option<Shutdown>,
-    /// The GL proc-address loader, `Some` under [`Renderer::Glow`]
-    /// — handed to scenes as [`SceneCtx::gl_loader`].
-    gl_loader: Option<GlLoader>,
-    /// gallery's own glow context, `Some` under [`Renderer::Glow`]
-    /// — used for [`SceneCtx::offscreen`]'s FBO bookkeeping (internal; never in the scene API).
-    gl: Option<Arc<eframe::glow::Context>>,
+    /// `Some` under [`Renderer::Glow`].
+    glow: Option<Glow>,
     globals: Option<GlobalState>,
     globals_error: Option<String>,
     /// What the catalog multiplies prose's type by.
@@ -659,6 +655,16 @@ pub(crate) fn reader_storage(id: &str) -> Option<std::path::PathBuf> {
         return None;
     }
     Some(eframe::storage_dir("gallery-readers")?.join(format!("{catalog}.ron")))
+}
+
+/// What the glow backend hands the shell.
+#[derive(Clone)]
+struct Glow {
+    /// The GL proc-address loader, handed to scenes as [`SceneCtx::gl_loader`].
+    loader: GlLoader,
+    /// gallery's own context, for [`SceneCtx::offscreen`]'s FBO bookkeeping;
+    /// never in the scene API.
+    gl: Arc<eframe::glow::Context>,
 }
 
 impl<S: SceneSource> Gallery<S> {
@@ -690,8 +696,7 @@ impl<S: SceneSource> Gallery<S> {
             hot: None,
             watcher: None,
             shutdown: None,
-            gl_loader,
-            gl,
+            glow: gl_loader.zip(gl).map(|(loader, gl)| Glow { loader, gl }),
             globals: None,
             globals_error: None,
             prose_scale: render::DEFAULT_PROSE_SCALE,
@@ -800,8 +805,7 @@ impl<S: SceneSource> eframe::App for Gallery<S> {
             was.take_back(ui.ctx(), focused);
         }
         let frame_start = Instant::now();
-        let gl_loader = self.gl_loader.clone();
-        let gl = self.gl.clone();
+        let glow = self.glow.clone();
         self.source.before_frame(ui.ctx());
         let revision = self.source.scene_revision();
         let globals = self.source.globals();
@@ -1309,17 +1313,12 @@ impl<S: SceneSource> eframe::App for Gallery<S> {
                         state,
                         targets: passes,
                     });
-                    let gl_deps = match (gl_loader.clone(), gl.as_deref()) {
-                        (Some(loader), Some(gl)) => Some(GlDeps {
-                            loader,
-                            gl,
-                            register: Box::new(|texture| {
-                                frame.register_native_glow_texture(texture)
-                            }),
-                            targets,
-                        }),
-                        _ => None,
-                    };
+                    let gl_deps = glow.as_ref().map(|glow| GlDeps {
+                        loader: glow.loader.clone(),
+                        gl: &glow.gl,
+                        register: Box::new(|texture| frame.register_native_glow_texture(texture)),
+                        targets,
+                    });
                     let globals = self.globals.as_ref();
                     let mut global_writes = Vec::new();
                     let run = self.state.plays.generation(key);
