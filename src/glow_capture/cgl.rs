@@ -72,7 +72,7 @@ impl GlowCapture {
     /// # Errors
     /// When no renderer produces a usable context. The message lists what was tried.
     pub(crate) fn new() -> Result<Self, Diagnostic> {
-        let wanted = std::env::var("GALLERY_CAPTURE_RENDERER").ok();
+        let wanted = super::pinned();
         let loader = loader().map_err(|e| {
             Diagnostic::new(format!("no OpenGL framework to render with: {e}"))
                 .hint("configure `Renderer::Wgpu`, whose capture needs no GL context")
