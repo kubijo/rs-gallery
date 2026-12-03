@@ -21,8 +21,9 @@ record backend='wgpu' format='mp4' scene='orbit' rate='60:2':
         --render .tmp/record/{{ backend }}/{{ scene }}.png --record {{ rate }} --record-format {{ format }}
 
 # Record the studio tour, its input shown, and the checks tour, each in every video format, on both backends.
+# On the software GL, where femtovg's glow draws whatever drivers the machine has.
 recordings:
-    @scripts/demo-recordings.sh
+    @just in-shell with-software-gl scripts/demo-recordings.sh
 
 # Browse the shell's own components — every state of the chrome gallery draws around a scene.
 shell-scenes *args:
