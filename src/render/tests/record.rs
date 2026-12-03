@@ -43,8 +43,7 @@ fn recorded(
     fps: u16,
     seconds: f32,
 ) -> (Utf8PathBuf, serde_json::Value) {
-    let dir = Utf8PathBuf::from_path_buf(std::env::temp_dir())
-        .expect("a UTF-8 temp dir")
+    let dir = crate::test_support::temp_dir()
         .join("gallery-record")
         .join(name);
     _ = std::fs::remove_dir_all(&dir);
@@ -422,9 +421,7 @@ fn a_video_whose_encoder_failed_renders_no_more() {
 
 #[test]
 fn a_recording_is_reported_where_it_landed() {
-    let dir = Utf8PathBuf::from_path_buf(std::env::temp_dir())
-        .expect("a UTF-8 temp dir")
-        .join("gallery-record/landed/there");
+    let dir = crate::test_support::temp_dir().join("gallery-record/landed/there");
     std::fs::create_dir_all(&dir).expect("made");
     let (_, report) = recorded("landed/there/../../landed", &manifest(still), 10, 0.1);
     let path = report["shots"][0]["videos"][0]["path"].as_str();

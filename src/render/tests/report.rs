@@ -370,9 +370,7 @@ fn a_run_reports_what_it_wrote_and_whether_each_shot_settled() {
         }],
         groups: Vec::new(),
     };
-    let dir = Utf8PathBuf::from_path_buf(std::env::temp_dir())
-        .expect("a UTF-8 temp dir")
-        .join("gallery-report");
+    let dir = crate::test_support::temp_dir().join("gallery-report");
     let report = dir.join("capture.json");
     let capture = Capture {
         shots: vec![Shot {
@@ -444,9 +442,7 @@ fn a_run_that_fails_partway_reports_what_it_managed_and_what_stopped_it() {
         }],
         groups: Vec::new(),
     };
-    let dir = Utf8PathBuf::from_path_buf(std::env::temp_dir())
-        .expect("a UTF-8 temp dir")
-        .join("gallery-partial");
+    let dir = crate::test_support::temp_dir().join("gallery-partial");
     let report = dir.join("capture.json");
     let shot = |name: &str, knobs: Overrides| Shot {
         scene: "plain".to_owned(),
@@ -517,9 +513,7 @@ fn a_report_names_the_sheet_it_gathered() {
         }],
         groups: Vec::new(),
     };
-    let dir = Utf8PathBuf::from_path_buf(std::env::temp_dir())
-        .expect("a UTF-8 temp dir")
-        .join("gallery-sheet-report");
+    let dir = crate::test_support::temp_dir().join("gallery-sheet-report");
     let report = dir.join("capture.json");
     let shot = |name: &str| Shot {
         scene: "plain".to_owned(),

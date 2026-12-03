@@ -903,21 +903,45 @@ fn sanitize(stem: &str) -> String {
 mod tests {
     use super::*;
 
-    /// A scratch tree of `files`, each written with enough to be a plausible scene.
-    fn tree(name: &str, files: &[&str]) -> Utf8PathBuf {
+    /// A scratch tree of `files`, each written with enough to be a plausible scene, removed once
+    /// dropped. Named for this process too, so two test runs at once each write their own.
+    fn tree(name: &str, files: &[&str]) -> Tree {
         // Canonical, as the paths found are: macOS's temp dir
         // is under a `/var` that links to `/private/var`.
         let temp = env::temp_dir().canonicalize().expect("the temp dir");
         let root = Utf8PathBuf::from_path_buf(temp)
             .expect("a UTF-8 temp dir")
-            .join(format!("gallery-build-{name}"));
+            .join(format!("gallery-build-{name}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
         for file in files {
             let path = root.join(file);
             fs::create_dir_all(path.parent().expect("a parent")).expect("scratch dir");
             fs::write(&path, "// scene").expect("write scene");
         }
-        root
+        Tree(root)
+    }
+
+    /// Where [`tree`] wrote, until dropped.
+    struct Tree(Utf8PathBuf);
+
+    impl std::ops::Deref for Tree {
+        type Target = Utf8PathBuf;
+
+        fn deref(&self) -> &Utf8PathBuf {
+            &self.0
+        }
+    }
+
+    impl std::fmt::Display for Tree {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            self.0.fmt(f)
+        }
+    }
+
+    impl Drop for Tree {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
     }
 
     #[test]

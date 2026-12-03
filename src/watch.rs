@@ -896,11 +896,9 @@ mod tests {
 
     use super::*;
 
-    /// A scratch tree of `files`, as `gallery-build`'s own tests build one.
+    /// A scratch tree of `files`, much as `gallery-build`'s own tests build one.
     fn tree(name: &str, files: &[&str]) -> Utf8PathBuf {
-        let root = Utf8PathBuf::from_path_buf(std::env::temp_dir())
-            .expect("a UTF-8 temp dir")
-            .join(format!("gallery-watch-{name}"));
+        let root = crate::test_support::temp_dir().join(format!("gallery-watch-{name}"));
         let _ = fs::remove_dir_all(&root);
         for file in files {
             let path = root.join(file);

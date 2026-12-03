@@ -126,9 +126,7 @@ fn a_generated_recipe_reads_back_as_the_state_it_was_generated_from() {
     ];
     let generated = capture_template(&scene, &declared, egui::vec2(320.0, 200.0), 2.0);
 
-    let dir = Utf8PathBuf::from_path_buf(std::env::temp_dir())
-        .expect("a UTF-8 temp dir")
-        .join("gallery-recipe-round-trip");
+    let dir = crate::test_support::temp_dir().join("gallery-recipe-round-trip");
     std::fs::create_dir_all(&dir).expect("scratch dir");
     let path = dir.join("capture.toml");
     std::fs::write(&path, &generated).expect("write recipe");
@@ -173,9 +171,7 @@ fn a_generated_recipe_reads_back_as_the_state_it_was_generated_from() {
 
 #[test]
 fn recipe_globals_inherit_from_the_root_and_a_shot_wins() {
-    let dir = Utf8PathBuf::from_path_buf(std::env::temp_dir())
-        .expect("a UTF-8 temp dir")
-        .join("gallery-global-recipe");
+    let dir = crate::test_support::temp_dir().join("gallery-global-recipe");
     std::fs::create_dir_all(&dir).expect("scratch dir");
     let path = dir.join("capture.toml");
     std::fs::write(
@@ -287,9 +283,7 @@ fn recipe_with(
     out: Option<&str>,
     defaults: &RecordDefaults,
 ) -> Result<Capture, Diagnostic> {
-    let dir = Utf8PathBuf::from_path_buf(std::env::temp_dir())
-        .expect("a UTF-8 temp dir")
-        .join(format!("gallery-recipe-{name}"));
+    let dir = crate::test_support::temp_dir().join(format!("gallery-recipe-{name}"));
     std::fs::create_dir_all(&dir).expect("scratch dir");
     let path = dir.join("capture.toml");
     std::fs::write(&path, text).expect("write recipe");
@@ -399,9 +393,7 @@ fn a_catalogs_render_table_fills_what_neither_recipe_nor_shot_sets() {
         let mut recipe = toml::toml! { out = "r" };
         recipe.extend(root);
         recipe.insert("shot".to_owned(), vec![toml::Value::from(shot)].into());
-        let dir = Utf8PathBuf::from_path_buf(std::env::temp_dir())
-            .expect("a UTF-8 temp dir")
-            .join(format!("gallery-recipe-{name}"));
+        let dir = crate::test_support::temp_dir().join(format!("gallery-recipe-{name}"));
         std::fs::create_dir_all(&dir).expect("scratch dir");
         let path = dir.join("capture.toml");
         std::fs::write(&path, toml::to_string(&recipe).expect("TOML")).expect("written");

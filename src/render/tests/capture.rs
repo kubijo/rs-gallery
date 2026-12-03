@@ -34,9 +34,7 @@ fn two_runs_of_one_recipe_write_the_same_bytes() {
         }],
         groups: Vec::new(),
     };
-    let dir = Utf8PathBuf::from_path_buf(std::env::temp_dir())
-        .expect("a UTF-8 temp dir")
-        .join("gallery-determinism");
+    let dir = crate::test_support::temp_dir().join("gallery-determinism");
     let run = |name: &str| {
         let out = dir.join(format!("{name}.png"));
         let capture = Capture {
@@ -122,9 +120,7 @@ fn a_shot_captures_the_same_whether_or_not_another_scene_ran_first() {
         scenes: vec![scene("neighbour"), scene("subject")],
         groups: Vec::new(),
     };
-    let dir = Utf8PathBuf::from_path_buf(std::env::temp_dir())
-        .expect("a UTF-8 temp dir")
-        .join("gallery-scene-ids");
+    let dir = crate::test_support::temp_dir().join("gallery-scene-ids");
     let shot = |scene: &str, out: &Utf8PathBuf| Shot {
         scene: scene.to_owned(),
         out: Some(out.clone()),
@@ -281,8 +277,7 @@ fn a_settling_shot_stops_when_the_scene_goes_quiet_rather_than_at_the_frame_coun
 #[test]
 fn a_scene_too_big_for_the_size_asked_for_is_captured_whole() {
     let asked = egui::vec2(120.0, 80.0);
-    let out = Utf8PathBuf::from_path_buf(std::env::temp_dir())
-        .expect("a UTF-8 temp dir")
+    let out = crate::test_support::temp_dir()
         .join("gallery-overflow")
         .join("stage-forms.png");
     let capture = Capture {
@@ -419,9 +414,7 @@ fn a_tall_capture_keeps_its_full_png_and_uploads_a_smaller_sheet_panel() {
 /// so the slack it leaves around the drawing is not worth writing out.
 #[test]
 fn a_shot_is_cropped_to_what_it_drew_unless_trim_is_off() {
-    let dir = Utf8PathBuf::from_path_buf(std::env::temp_dir())
-        .expect("a UTF-8 temp dir")
-        .join("gallery-trim");
+    let dir = crate::test_support::temp_dir().join("gallery-trim");
     let shot = |name: &str, trim: bool| Shot {
         scene: "documented-stage".to_owned(),
         out: Some(dir.join(format!("{name}.png"))),
@@ -493,8 +486,7 @@ fn wgpu_shot(
 ) -> image::RgbaImage {
     use crate::SceneSource as _;
 
-    let out = Utf8PathBuf::from_path_buf(std::env::temp_dir())
-        .expect("a UTF-8 temp dir")
+    let out = crate::test_support::temp_dir()
         .join("gallery-wgpu")
         .join(format!("{}-at-{scale}.png", slug(scene)));
     let capture = Capture {
@@ -784,8 +776,7 @@ fn a_capture_ends_in_canvas_under_a_fixed_scrolling_stage() {
         }],
         groups: Vec::new(),
     };
-    let out = Utf8PathBuf::from_path_buf(std::env::temp_dir())
-        .expect("a UTF-8 temp dir")
+    let out = crate::test_support::temp_dir()
         .join("gallery-margin")
         .join("scrolling-box.png");
     let capture = Capture {
@@ -854,11 +845,7 @@ fn a_panicking_scene_fails_its_shot_naming_the_line_that_panicked() {
     let capture = Capture {
         shots: vec![Shot {
             scene: "boom".to_owned(),
-            out: Some(
-                Utf8PathBuf::from_path_buf(std::env::temp_dir())
-                    .expect("a UTF-8 temp dir")
-                    .join("gallery-scene-panic/boom.png"),
-            ),
+            out: Some(crate::test_support::temp_dir().join("gallery-scene-panic/boom.png")),
             size: egui::vec2(120.0, 60.0),
             knobs: Overrides::default(),
             globals: Overrides::default(),

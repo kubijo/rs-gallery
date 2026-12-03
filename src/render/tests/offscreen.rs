@@ -34,8 +34,7 @@ fn each_offscreen_call_in_a_scene_keeps_its_own_target() {
         }],
         groups: Vec::new(),
     };
-    let out = Utf8PathBuf::from_path_buf(std::env::temp_dir())
-        .expect("a UTF-8 temp dir")
+    let out = crate::test_support::temp_dir()
         .join("gallery-two-images")
         .join("two.png");
     let capture = Capture {
@@ -149,9 +148,7 @@ fn every_shot_in_a_run_draws_even_when_the_scene_caches_against_the_context() {
         }],
         groups: Vec::new(),
     };
-    let dir = Utf8PathBuf::from_path_buf(std::env::temp_dir())
-        .expect("a UTF-8 temp dir")
-        .join("gallery-every-shot");
+    let dir = crate::test_support::temp_dir().join("gallery-every-shot");
     let shot = |name: &str| Shot {
         scene: "caching".to_owned(),
         out: Some(dir.join(format!("{name}.png"))),
@@ -291,8 +288,7 @@ fn an_adopted_texture_stages_upright_with_its_slack_hidden() {
         }],
         groups: Vec::new(),
     };
-    let out = Utf8PathBuf::from_path_buf(std::env::temp_dir())
-        .expect("a UTF-8 temp dir")
+    let out = crate::test_support::temp_dir()
         .join("gallery-adopted")
         .join("adopted.png");
     let capture = Capture {
@@ -382,8 +378,7 @@ fn an_offscreen_decodes_what_is_written_unless_the_scene_encodes_it() {
         }],
         groups: Vec::new(),
     };
-    let out = Utf8PathBuf::from_path_buf(std::env::temp_dir())
-        .expect("a UTF-8 temp dir")
+    let out = crate::test_support::temp_dir()
         .join("gallery-srgb")
         .join("flat.png");
     let capture = Capture {
@@ -476,9 +471,7 @@ fn a_shot_override_reaches_the_pixels_an_offscreen_scene_draws() {
         }],
         groups: Vec::new(),
     };
-    let dir = Utf8PathBuf::from_path_buf(std::env::temp_dir())
-        .expect("a UTF-8 temp dir")
-        .join("gallery-offscreen-override");
+    let dir = crate::test_support::temp_dir().join("gallery-offscreen-override");
     let shot = |name: &str, knobs: Overrides| Shot {
         scene: "tinted".to_owned(),
         out: Some(dir.join(format!("{name}.png"))),
