@@ -297,7 +297,10 @@ fn a_failing_play_keeps_its_video_and_the_panel_points_at_it() {
         let panel = outcome.expect_err("it counts to one");
         let video = dir.join(format!("out/plays/greets/video.{name}.mp4"));
         assert!(
-            panel.contains(&format!("the play is recorded in {video}")),
+            panel.contains(&format!(
+                "the play is recorded in {}",
+                crate::style::relative(&video)
+            )),
             "{panel}"
         );
         let drawn = log.last().expect("a check").frames.end;

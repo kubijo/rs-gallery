@@ -2619,7 +2619,10 @@ fn a_recording_too_large_for_its_format_is_not_made_and_says_so() {
     let apng = dir.join("shot.apng");
     assert!(!crate::video::decode(&apng).1.is_empty(), "it is recorded");
     assert!(
-        failure.contains(&format!("the play is recorded in {apng}")),
+        failure.contains(&format!(
+            "the play is recorded in {}",
+            crate::style::relative(&apng)
+        )),
         "{failure}"
     );
 }

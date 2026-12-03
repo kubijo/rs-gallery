@@ -2588,8 +2588,8 @@ pub(crate) mod test_support {
         }
     }
 
-    /// A directory of this test process's own under the temp dir, where its tests write. Two
-    /// test runs at once on one machine would otherwise clear and overwrite each other's files.
+    /// A directory of this test process's own under `GALLERY_TEST_DIR` or the temp dir's
+    /// `gallery-tests`, so two test runs at once never clear each other's files.
     ///
     /// Canonical, as the paths reported are: macOS's temp dir is under a `/var` that links to
     /// `/private/var`. Those left by processes that exited and began over an hour ago are cleared
@@ -2603,22 +2603,30 @@ pub(crate) mod test_support {
         /// exits, however it exits.
         static OWN: std::sync::LazyLock<(camino::Utf8PathBuf, std::fs::File)> =
             std::sync::LazyLock::new(|| {
-                let temp = std::env::temp_dir().canonicalize().expect("the temp dir");
-                let all = camino::Utf8PathBuf::from_path_buf(temp)
-                    .expect("a UTF-8 temp dir")
-                    .join("gallery-tests");
+                let all = std::env::var_os("GALLERY_TEST_DIR").map_or_else(
+                    || std::env::temp_dir().join("gallery-tests"),
+                    std::path::PathBuf::from,
+                );
                 std::fs::create_dir_all(&all).expect("the test processes' directory");
+                let all = camino::Utf8PathBuf::from_path_buf(
+                    all.canonicalize().expect("the test processes' directory"),
+                )
+                .expect("a UTF-8 test processes' directory");
+                let old = |path: &std::path::Path| {
+                    std::fs::metadata(path)
+                        .and_then(|made| made.modified())
+                        .is_ok_and(|at| at.elapsed().is_ok_and(|age| age > KEPT))
+                };
                 for left in std::fs::read_dir(&all).into_iter().flatten().flatten() {
-                    // One with no lock is still being made, or its process died making it.
-                    let Ok(lock) = std::fs::File::open(left.path().join(LOCK)) else {
-                        continue;
+                    let dir = left.path();
+                    let lock = dir.join(LOCK);
+                    let gone = match std::fs::File::open(&lock) {
+                        Ok(held) => old(&lock) && held.try_lock().is_ok(),
+                        // Being made, or its process died making it.
+                        Err(_) => old(&dir),
                     };
-                    let old = lock
-                        .metadata()
-                        .and_then(|lock| lock.modified())
-                        .is_ok_and(|at| at.elapsed().is_ok_and(|age| age > KEPT));
-                    if old && lock.try_lock().is_ok() {
-                        _ = std::fs::remove_dir_all(left.path());
+                    if gone {
+                        _ = std::fs::remove_dir_all(&dir);
                     }
                 }
                 let dir = tempfile::Builder::new()
