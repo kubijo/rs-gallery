@@ -354,7 +354,7 @@ impl Bridge {
     }
 
     /// Each frame the running or last run drew, with its span if it was paced; `None` for one
-    /// drawn as fast as the window goes, as a replay's on its way to a step.
+    /// drawn as fast as the window goes, as a replay's on its way to a step, or cut short.
     #[cfg(test)]
     pub(crate) fn spans(&self) -> Vec<Option<Span>> {
         let shared = self.lock();
@@ -1231,6 +1231,43 @@ fn spanned(covered: f64, span: f64, frame_time: f64) -> bool {
     covered >= span - frame_time / 2.0
 }
 
+/// How much of the window's clock a play's frame has taken so far.
+struct Pacing {
+    /// The window's clock at the play's frame.
+    began: f64,
+    /// How long the window's frames take, as its last one told.
+    frame_time: f64,
+    /// The window's clock from the play's frame to the start
+    /// of the window's next, which starts the play's next one
+    /// if no idle frame comes first.
+    covered: f64,
+    /// The last frame drawn in the span, for a test.
+    last: u64,
+}
+
+impl Pacing {
+    fn new(drawn: &Drawn) -> Self {
+        Self {
+            began: drawn.time,
+            frame_time: drawn.frame_time,
+            covered: drawn.frame_time,
+            last: drawn.frame,
+        }
+    }
+
+    fn spanned(&self, span: f64) -> bool {
+        spanned(self.covered, span, self.frame_time)
+    }
+
+    /// An idle frame drawn in the span, read off the window's clock rather than counted:
+    /// the window draws frames of its own between the play's.
+    fn idle(&mut self, drawn: &Drawn) {
+        self.frame_time = drawn.frame_time;
+        self.last = drawn.frame;
+        self.covered = drawn.time - self.began + self.frame_time;
+    }
+}
+
 /// What a running play leaves the user.
 struct Lock {
     canvas: Option<egui::Rect>,
@@ -1473,35 +1510,31 @@ impl LiveDriver {
             }
         };
         (self.held, self.pointer, self.modifiers) = after;
-        // The window draws frames with nothing of the play's in them after each of its own,
-        // until the play's frame has taken its span of the window's clock: one frame of a
-        // 60 Hz display's, two of a 120 Hz one's, and that many more slowed. Measured against
-        // the span as it is now, as a reader may change the pace as the play goes, and to the
-        // frame that would start nearest it. Each is taken in turn, as a frame's tree is told
-        // by what changed since the last.
-        let began = drawn.time;
-        // Until the window's next frame, which starts the play's next one if no idle comes first.
-        let mut frame_time = drawn.frame_time;
-        let mut covered = frame_time;
-        // This frame and the last drawn in its span, for a test to measure it by.
         let own = drawn.frame;
-        let mut last = own;
-        self.take(drawn)?;
-        let mut paced = false;
+        let mut pacing = Pacing::new(&drawn);
+        let paced = self.take(drawn).and_then(|()| self.pace(&mut pacing));
+        // However the span ended: the frame was drawn.
+        self.bridge
+            .drew(own, matches!(paced, Ok(true)).then_some(pacing.last));
+        paced.map(drop)
+    }
+
+    /// Draw idle frames until the play's frame has taken its span of the window's clock:
+    /// one frame at 60 Hz, two at 120 Hz, more slowed. The span is read anew each frame,
+    /// as a reader may change the pace, and ends at the frame starting nearest it.
+    /// Each is taken in turn, as a frame's tree is told by what changed since the last.
+    /// Whether it was paced: a replay on its way to a step is not.
+    fn pace(&mut self, pacing: &mut Pacing) -> Result<bool, String> {
         while let Some(span) = self.bridge.span() {
-            if spanned(covered, span, frame_time) {
-                paced = true;
-                break;
+            if pacing.spanned(span) {
+                return Ok(true);
             }
             let idle = self.bridge.frame(Vec::new(), false);
             let idle = idle.map_err(|_| STOPPED.to_owned())?;
-            frame_time = idle.frame_time;
-            last = idle.frame;
-            covered = idle.time - began + frame_time;
+            pacing.idle(&idle);
             self.take(idle)?;
         }
-        self.bridge.drew(own, paced.then_some(last));
-        Ok(())
+        Ok(false)
     }
 
     /// Take what a frame came to as where the play now stands.
@@ -1802,6 +1835,40 @@ mod tests {
             (144.0, 2.0, 5),
         ] {
             assert_eq!(window_frames(hz, slow), frames, "{hz} Hz at 1/{slow}");
+        }
+    }
+
+    /// The window's frame `frame`, drawn at `time` on a 60 Hz display.
+    fn drawn_at(frame: u64, time: f64) -> Drawn {
+        Drawn {
+            frame,
+            refused: None,
+            tree: None,
+            sight: Sight::default(),
+            canvas: None,
+            scene: HashSet::new(),
+            pixels_per_point: 1.0,
+            time,
+            frame_time: 1.0 / 60.0,
+        }
+    }
+
+    #[test]
+    fn a_plays_frame_is_paced_by_the_windows_clock_not_by_the_frames_it_sees() {
+        let span = 8.0 * f64::from(crate::play::PLAY_FRAME_SECONDS);
+        // Idle frames on every window frame, then every other: the window draws its own between.
+        for (apart, idle_frames) in [(1, 7), (2, 4)] {
+            let mut pacing = Pacing::new(&drawn_at(0, 0.0));
+            let mut idle: u32 = 0;
+            while !pacing.spanned(span) {
+                idle += 1;
+                let at = f64::from(apart * idle) / 60.0;
+                pacing.idle(&drawn_at(u64::from(idle), at));
+            }
+            assert_eq!(
+                idle, idle_frames,
+                "1/8 speed, an idle frame every {apart} of the window's"
+            );
         }
     }
 
