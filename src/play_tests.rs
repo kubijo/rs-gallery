@@ -1093,7 +1093,7 @@ fn a_play_writes_the_same_bytes_twice() {
         std::fs::read(&out).expect("the capture")
     };
     assert!(
-        run("same-once") == run("same-twice"),
+        crate::glow_capture::unpinned(|| run("same-once") == run("same-twice")),
         "two runs of one play differ"
     );
 }
@@ -2707,7 +2707,10 @@ fn record_play(
     let report = dir.join("capture.json");
     let mut recorded = shot("plays::scene", &dir.join("shot.png"), name, trace);
     recorded.record = Some(record);
-    _ = capture(&manifest, &plays, recorded, Some(report.clone()));
+    // Unpinned: a test compares two such recordings by their bytes.
+    _ = crate::glow_capture::unpinned(|| {
+        capture(&manifest, &plays, recorded, Some(report.clone()))
+    });
     let json = serde_json::from_slice(&std::fs::read(&report).expect("the report")).expect("JSON");
     (dir.join("shot.apng"), json)
 }

@@ -62,7 +62,7 @@ fn two_runs_of_one_recipe_write_the_same_bytes() {
         std::fs::read(&out).expect("the capture was written")
     };
 
-    let (once, twice) = (run("once"), run("twice"));
+    let (once, twice) = crate::glow_capture::unpinned(|| (run("once"), run("twice")));
     assert_eq!(
         once,
         twice,
@@ -153,14 +153,16 @@ fn a_shot_captures_the_same_whether_or_not_another_scene_ran_first() {
 
     let after = dir.join("after.png");
     let alone = dir.join("alone.png");
-    let following = run(
-        vec![
-            shot("neighbour", &dir.join("neighbour.png")),
-            shot("subject", &after),
-        ],
-        &after,
-    );
-    let by_itself = run(vec![shot("subject", &alone)], &alone);
+    let (following, by_itself) = crate::glow_capture::unpinned(|| {
+        let following = run(
+            vec![
+                shot("neighbour", &dir.join("neighbour.png")),
+                shot("subject", &after),
+            ],
+            &after,
+        );
+        (following, run(vec![shot("subject", &alone)], &alone))
+    });
 
     assert_eq!(
         following,

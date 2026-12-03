@@ -126,14 +126,17 @@ fn judge_filmed(
         dir: Some(dir.join("refs")),
         ..snapshots
     };
-    let (outcome, log, _) = judged_shot(
-        &manifest,
-        &plays,
-        Renderer::Glow,
-        &greeting_shot(dir),
-        &snapshots,
-        films,
-    );
+    // Unpinned: the references here are taken in the test, not committed.
+    let (outcome, log, _) = crate::glow_capture::unpinned(|| {
+        judged_shot(
+            &manifest,
+            &plays,
+            Renderer::Glow,
+            &greeting_shot(dir),
+            &snapshots,
+            films,
+        )
+    });
     let (check, frames, logged) = log
         .into_iter()
         .rev()

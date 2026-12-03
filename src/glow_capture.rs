@@ -27,6 +27,45 @@ use crate::diagnostic::Diagnostic;
 #[cfg(target_vendor = "apple")]
 mod cgl;
 
+/// The renderer `GALLERY_CAPTURE_RENDERER` names for a capture to take, if any; in a test on a
+/// Mac, none inside `unpinned`.
+fn pinned() -> Option<String> {
+    #[cfg(all(test, target_vendor = "apple"))]
+    if UNPINNED.get() {
+        return None;
+    }
+    std::env::var("GALLERY_CAPTURE_RENDERER").ok()
+}
+
+#[cfg(all(test, target_vendor = "apple"))]
+thread_local! {
+    static UNPINNED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// `run`, with captures on this thread taking the first renderer that works whatever
+/// `GALLERY_CAPTURE_RENDERER` names: on a Mac, the GPU. For a test that compares a capture with
+/// another rather than with a committed reference, so needs the renderer to draw the same twice,
+/// not to draw as every machine does. Apple's software renderer draws a pixel a shade apart now and
+/// then while the CPU is oversubscribed, as under another test run; llvmpipe does not, and stays
+/// pinned.
+#[cfg(test)]
+pub(crate) fn unpinned<T>(run: impl FnOnce() -> T) -> T {
+    #[cfg(target_vendor = "apple")]
+    {
+        /// What was asked before, back however `run` ends.
+        struct Restore(bool);
+        impl Drop for Restore {
+            fn drop(&mut self) {
+                UNPINNED.set(self.0);
+            }
+        }
+        let _restore = Restore(UNPINNED.replace(true));
+        run()
+    }
+    #[cfg(not(target_vendor = "apple"))]
+    run()
+}
+
 /// A glow renderer for [`egui_kittest`], holding the GL context it paints with.
 ///
 /// The painter is shared with the app being captured, because a scene's `ctx.offscreen(...)`
@@ -174,7 +213,7 @@ impl GlowCapture {
 
         // Two machines only agree on a rendered image if they rasterise it the same way, so the
         // reference tests pin a software renderer through this (`nix/test.nix`).
-        let wanted = std::env::var("GALLERY_CAPTURE_RENDERER").ok();
+        let wanted = pinned();
         let mut tried = Vec::new();
         for device in &devices {
             let name = device.name().unwrap_or("<unnamed device>").to_owned();
@@ -670,6 +709,24 @@ mod tests {
             is_the_cleared_colour(unsafe { draws(&capture.gl) }),
             "the context renders and reads back"
         );
+    }
+
+    /// Unpinned, a test's capture on a Mac takes the GPU, which draws the same twice
+    /// however oversubscribed the CPU is; pinned, the renderer named.
+    #[cfg(target_vendor = "apple")]
+    #[test]
+    fn an_unpinned_capture_takes_the_gpu_and_a_pinned_one_the_renderer_named() {
+        let renderer = || {
+            let capture = GlowCapture::new().expect("a headless GL context");
+            // SAFETY: `new` left its context current on this thread.
+            unsafe { capture.gl.get_parameter_string(glow::RENDERER) }
+        };
+        let own = unpinned(renderer);
+        assert!(!own.contains("Software"), "unpinned, renders with {own}");
+        if let Ok(pinned) = std::env::var("GALLERY_CAPTURE_RENDERER") {
+            let named = renderer();
+            assert!(named.contains(&pinned), "pinned, renders with {named}");
+        }
     }
 
     /// The fallback for drivers that refuse a surfaceless context.

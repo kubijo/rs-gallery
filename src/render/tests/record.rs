@@ -77,8 +77,11 @@ fn recorded(
         sheet: None,
         report: Some(report.clone()),
     };
-    render(manifest, Renderer::Glow, &|_: &egui::Context| {}, &capture)
-        .unwrap_or_else(|failure| panic!("{}", failure.plain()));
+    // Unpinned: a test compares recordings, or frames of one, by their bytes.
+    crate::glow_capture::unpinned(|| {
+        render(manifest, Renderer::Glow, &|_: &egui::Context| {}, &capture)
+    })
+    .unwrap_or_else(|failure| panic!("{}", failure.plain()));
     let json = serde_json::from_slice(&std::fs::read(&report).expect("the report")).expect("JSON");
     (out, json)
 }
