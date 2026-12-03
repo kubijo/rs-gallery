@@ -5,6 +5,8 @@ so a minor release may carry a breaking change.
 
 ## [Unreleased]
 
+## [0.17.0] - 2026-12-03
+
 Upgrading from 0.16: [docs/MIGRATING.md](docs/MIGRATING.md#from-016).
 
 - **Breaking: knob accessors return a `Knob<T>` handle** to `get` and `set`; the `ctx.set_*` writers are gone and
