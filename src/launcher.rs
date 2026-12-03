@@ -1292,12 +1292,8 @@ Language = "English"
 
     #[test]
     fn hot_watch_reaches_every_transitive_local_path_dependency_and_explicit_path() {
-        // Canonical, as cargo reports package directories: macOS's
-        // temp dir is under a `/var` that links to `/private/var`.
-        let temp = std::env::temp_dir().canonicalize().expect("the temp dir");
-        let root = Utf8PathBuf::from_path_buf(temp)
-            .expect("a UTF-8 temp dir")
-            .join("gallery-local-dependencies");
+        // Canonical, as cargo reports package directories.
+        let root = crate::test_support::temp_dir().join("gallery-local-dependencies");
         let _ = fs::remove_dir_all(&root);
         let app = root.join("gallery");
         let feature = root.join("feature");

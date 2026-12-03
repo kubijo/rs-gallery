@@ -2575,6 +2575,55 @@ pub(crate) mod test_support {
         }
     }
 
+    /// A directory of this test process's own under the temp dir, where its tests write. Two
+    /// test runs at once on one machine would otherwise clear and overwrite each other's files.
+    ///
+    /// Canonical, as the paths reported are: macOS's temp dir is under a `/var` that links to
+    /// `/private/var`. Those left by processes that exited and began over an hour ago are cleared
+    /// on the way; a failed test's files stay a while to look at.
+    pub(crate) fn temp_dir() -> camino::Utf8PathBuf {
+        /// What tells a directory's process still runs.
+        const LOCK: &str = "lock";
+        /// How long a directory stays once its process began.
+        const KEPT: std::time::Duration = std::time::Duration::from_secs(60 * 60);
+        /// The directory, and the lock on it that tells it is in use: held until the process
+        /// exits, however it exits.
+        static OWN: std::sync::LazyLock<(camino::Utf8PathBuf, std::fs::File)> =
+            std::sync::LazyLock::new(|| {
+                let temp = std::env::temp_dir().canonicalize().expect("the temp dir");
+                let all = camino::Utf8PathBuf::from_path_buf(temp)
+                    .expect("a UTF-8 temp dir")
+                    .join("gallery-tests");
+                std::fs::create_dir_all(&all).expect("the test processes' directory");
+                for left in std::fs::read_dir(&all).into_iter().flatten().flatten() {
+                    // One with no lock is still being made, or its process died making it.
+                    let Ok(lock) = std::fs::File::open(left.path().join(LOCK)) else {
+                        continue;
+                    };
+                    let old = lock
+                        .metadata()
+                        .and_then(|lock| lock.modified())
+                        .is_ok_and(|at| at.elapsed().is_ok_and(|age| age > KEPT));
+                    if old && lock.try_lock().is_ok() {
+                        _ = std::fs::remove_dir_all(left.path());
+                    }
+                }
+                let dir = tempfile::Builder::new()
+                    .prefix("")
+                    .tempdir_in(&all)
+                    .expect("a directory of this process's own")
+                    .keep();
+                // Locked before it is in place, so no other process ever finds it unlocked.
+                let staged = dir.join("lock-staged");
+                let lock = std::fs::File::create(&staged).expect("a lock");
+                lock.lock().expect("locked");
+                std::fs::rename(&staged, dir.join(LOCK)).expect("in place");
+                let dir = camino::Utf8PathBuf::from_path_buf(dir).expect("a UTF-8 directory");
+                (dir, lock)
+            });
+        OWN.0.clone()
+    }
+
     pub(crate) fn ordered(name: &'static str, order: u32) -> SceneEntry {
         SceneEntry {
             order,

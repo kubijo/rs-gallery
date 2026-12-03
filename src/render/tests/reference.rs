@@ -12,9 +12,7 @@ use super::*;
 /// `UPDATE_SNAPSHOTS=1` takes an intended change.
 #[test]
 fn the_reference_images_match_what_the_recipe_renders() {
-    let out = Utf8PathBuf::from_path_buf(std::env::temp_dir())
-        .expect("a UTF-8 temp dir")
-        .join("gallery-reference");
+    let out = crate::test_support::temp_dir().join("gallery-reference");
     let recipe = Utf8Path::new("tests/reference.toml");
     let capture =
         read_recipe(recipe, Some(&out), &Defaults::default()).expect("the reference recipe");

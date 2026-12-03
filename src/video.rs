@@ -1533,8 +1533,7 @@ mod tests {
 
     /// A fresh path in a directory of this test's own.
     fn scratch(name: &str) -> Utf8PathBuf {
-        let dir = Utf8PathBuf::from_path_buf(std::env::temp_dir())
-            .expect("a UTF-8 temp dir")
+        let dir = crate::test_support::temp_dir()
             .join("gallery-video")
             .join(name);
         _ = std::fs::remove_dir_all(&dir);

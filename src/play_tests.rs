@@ -17,11 +17,8 @@ mod screenshots;
 
 /// A fresh directory of this test's own.
 fn scratch(name: &str) -> Utf8PathBuf {
-    // Canonical, as the paths reported are: macOS's temp dir
-    // is under a `/var` that links to `/private/var`.
-    let temp = std::env::temp_dir().canonicalize().expect("the temp dir");
-    let dir = Utf8PathBuf::from_path_buf(temp)
-        .expect("a UTF-8 temp dir")
+    // Canonical, as the paths reported are.
+    let dir = crate::test_support::temp_dir()
         .join("gallery-play")
         .join(name);
     _ = std::fs::remove_dir_all(&dir);
