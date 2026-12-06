@@ -474,7 +474,8 @@ pub(crate) fn state(ctx: &egui::Context, fallback_title: &str) -> (String, bool)
     })
 }
 
-/// Give a decorationless window compositor-managed resize handles.
+/// Give a decorationless window compositor-managed
+/// resize handles, and a grip in its corner.
 #[cfg(not(target_os = "macos"))]
 pub(crate) fn resize(ctx: &egui::Context) {
     let unavailable = ctx.input(|input| {
@@ -483,11 +484,14 @@ pub(crate) fn resize(ctx: &egui::Context) {
     if unavailable {
         return;
     }
-    let Some(pointer) = ctx.pointer_hover_pos() else {
-        return;
-    };
     let bounds = ctx.viewport_rect();
-    let Some((direction, cursor)) = resize_target(bounds, pointer) else {
+    let target = ctx
+        .pointer_hover_pos()
+        .and_then(|pointer| resize_target(bounds, pointer));
+    let on_corner =
+        target.is_some_and(|(direction, _)| direction == egui::ResizeDirection::SouthEast);
+    corner_grip(ctx, on_corner);
+    let Some((direction, cursor)) = target else {
         return;
     };
     ctx.set_cursor_icon(cursor);
@@ -496,7 +500,40 @@ pub(crate) fn resize(ctx: &egui::Context) {
     }
 }
 
-/// Cocoa retains native borderless resize handling; its programmatic drag-resize API is unsupported.
+/// Diagonal hatching in the window's bottom-right corner,
+/// over every panel, as egui marks a resizable window's corner;
+/// `lit` while the pointer is on that corner.
+#[cfg(any(test, not(target_os = "macos")))]
+fn corner_grip(ctx: &egui::Context, lit: bool) {
+    /// How far each hatch reaches up and left from the corner they share,
+    /// and how far that corner sits in from the border.
+    const HATCHES: [f32; 3] = [2.0, 6.0, 10.0];
+    const INSET: f32 = 2.0;
+    let layer = egui::LayerId::new(
+        egui::Order::Foreground,
+        egui::Id::new((ctx.viewport_id(), "gallery-window-grip")),
+    );
+    let color = if lit {
+        theme::text::FAINT
+    } else {
+        theme::line::CONTROL_EDGE
+    };
+    let stroke = egui::Stroke::new(1.0, color);
+    let corner = ctx.viewport_rect().max - egui::Vec2::splat(BORDER + INSET);
+    let painter = ctx.layer_painter(layer);
+    for reach in HATCHES {
+        painter.line_segment(
+            [
+                corner - egui::vec2(reach, 0.0),
+                corner - egui::vec2(0.0, reach),
+            ],
+            stroke,
+        );
+    }
+}
+
+/// Cocoa retains native borderless resize handling;
+/// its programmatic drag-resize API is unsupported.
 #[cfg(target_os = "macos")]
 pub(crate) fn resize(_ctx: &egui::Context) {}
 
@@ -981,6 +1018,48 @@ mod tests {
 
         assert!(paints(&harness, theme::surface::TITLE_BAR));
         assert!(paints_border(&harness, theme::line::DIVIDER));
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    #[test]
+    fn a_resizable_window_marks_its_corner_and_lights_it_under_the_pointer() {
+        fn hatches(harness: &egui_kittest::Harness<'_>, color: egui::Color32) -> usize {
+            harness
+                .output()
+                .shapes
+                .iter()
+                .filter(|shape| {
+                    matches!(&shape.shape, egui::Shape::LineSegment { stroke, .. }
+                        if stroke.color == color)
+                })
+                .count()
+        }
+
+        let mut harness = egui_kittest::Harness::new_ui(|ui| resize(ui.ctx()));
+        harness.step();
+        assert_eq!(hatches(&harness, theme::line::CONTROL_EDGE), 3);
+
+        let corner = harness.ctx.viewport_rect().max - egui::Vec2::splat(2.0);
+        harness.hover_at(corner);
+        harness.step();
+        assert_eq!(
+            hatches(&harness, theme::text::FAINT),
+            3,
+            "lit on the corner"
+        );
+
+        harness
+            .input_mut()
+            .viewports
+            .entry(egui::ViewportId::ROOT)
+            .or_default()
+            .maximized = Some(true);
+        harness.step();
+        assert_eq!(
+            hatches(&harness, theme::line::CONTROL_EDGE) + hatches(&harness, theme::text::FAINT),
+            0,
+            "none where the window can't be resized"
+        );
     }
 
     fn paints_border(harness: &egui_kittest::Harness<'_>, color: egui::Color32) -> bool {
