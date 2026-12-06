@@ -1877,6 +1877,7 @@ fn only_a_reader_who_chose_has_a_choice_kept_and_only_where_it_is_remembered() {
 #[test]
 fn the_section_pops_out_into_a_window_of_its_own_and_comes_back() {
     let mut harness = shell(vec![entry("counts_once", counts_once)]);
+    let docked = harness.get_by_label("Pop out").rect().top();
     harness.get_by_label("Pop out").click();
     harness.run_steps(2);
     assert!(harness.query_by_label("in a window of its own").is_some());
@@ -1893,6 +1894,72 @@ fn the_section_pops_out_into_a_window_of_its_own_and_comes_back() {
     harness.run_steps(2);
     assert!(harness.query_by_label("in a window of its own").is_none());
     assert!(harness.query_by_label("Counts once").is_some());
+    assert_eq!(
+        harness.get_by_label("Pop out").rect().top(),
+        docked,
+        "back at the height it left at, not its stand-in's one bar"
+    );
+}
+
+#[test]
+fn a_play_named_longer_than_the_list_is_wide_wraps_in_a_taller_row() {
+    const LONG: &str = "counts_once_in_a_play_named_at_far_greater_length_than_the_list_is_wide";
+    let mut harness = shell(vec![
+        entry("counts_once", counts_once),
+        entry(LONG, counts_once),
+    ]);
+    harness.run_steps(2);
+    let short = harness.get_by_label("Counts once").rect();
+    let long = harness.get_by_label(&crate::play_title(LONG)).rect();
+    assert!(
+        long.height() > short.height(),
+        "every line of its name: {long:?} against {short:?}"
+    );
+    let ink = harness
+        .output()
+        .shapes
+        .iter()
+        .filter_map(|clipped| match &clipped.shape {
+            egui::Shape::Text(text) if text.galley.job.text.starts_with("Counts once in") => {
+                Some(text.visual_bounding_rect())
+            }
+            _ => None,
+        })
+        .next()
+        .expect("the long name painted");
+    assert!(
+        long.contains_rect(ink),
+        "inside its row: {ink:?} in {long:?}"
+    );
+}
+
+#[test]
+fn the_list_of_plays_widens_by_its_edge() {
+    let mut harness = shell(vec![entry("counts_once", counts_once)]);
+    let row = harness.get_by_label("Counts once").rect();
+    let edge = egui::pos2(row.right() + 1.0, row.center().y);
+    let to = edge + egui::vec2(80.0, 0.0);
+    let button = |pos, pressed| egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    };
+    harness.hover_at(edge);
+    harness.step();
+    harness.event(button(edge, true));
+    harness.step();
+    harness.event(egui::Event::PointerMoved(to));
+    harness.step();
+    harness.event(button(to, false));
+    harness.run_steps(2);
+    let widened = harness.get_by_label("Counts once").rect();
+    assert!(
+        widened.width() > row.width() + 40.0,
+        "{} after a drag of 80 from {}",
+        widened.width(),
+        row.width()
+    );
 }
 
 #[test]

@@ -1253,31 +1253,36 @@ impl<S: SceneSource> eframe::App for Gallery<S> {
                     }
                 }
 
-                if let Some((key, title)) = &with_plays {
+                if with_plays.is_some() && self.state.plays_apart {
+                    // A panel of its own: under the docked one's id, its one bar
+                    // would be the height the section docks back at.
+                    egui::Panel::bottom("gallery-interactions-apart")
+                        .frame(egui::Frame::NONE.fill(theme::surface::PANEL))
+                        .resizable(false)
+                        .show(ui, |ui| {
+                            let running = self.state.plays.running();
+                            chrome::Bar::titled("Interactions")
+                                .note("in a window of its own")
+                                .flush_end()
+                                .show(ui, |ui| {
+                                    let placed = ui.add_enabled_ui(!running, |ui| {
+                                        interactions::placing(
+                                            ui,
+                                            interactions::Placement::Apart,
+                                            &self.icons,
+                                        )
+                                    });
+                                    if placed.inner {
+                                        self.state.plays_apart = false;
+                                    }
+                                });
+                        });
+                } else if let Some((key, title)) = &with_plays {
                     egui::Panel::bottom("gallery-interactions")
                         .frame(egui::Frame::NONE.fill(theme::surface::PANEL))
-                        .resizable(!self.state.plays_apart && sized)
+                        .resizable(sized)
                         .default_size(250.0)
                         .show(ui, |ui| {
-                            if self.state.plays_apart {
-                                let running = self.state.plays.running();
-                                chrome::Bar::titled("Interactions")
-                                    .note("in a window of its own")
-                                    .flush_end()
-                                    .show(ui, |ui| {
-                                        let placed = ui.add_enabled_ui(!running, |ui| {
-                                            interactions::placing(
-                                                ui,
-                                                interactions::Placement::Apart,
-                                                &self.icons,
-                                            )
-                                        });
-                                        if placed.inner {
-                                            self.state.plays_apart = false;
-                                        }
-                                    });
-                                return;
-                            }
                             let moved = interactions::render_interactions(
                                 ui,
                                 &mut self.state.plays,

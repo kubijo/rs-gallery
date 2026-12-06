@@ -113,18 +113,22 @@ fn source_view(ctx: &mut SceneCtx, ui: &mut Ui) {
 fn interactions(ctx: &mut SceneCtx, ui: &mut Ui) {
     const KEY: &str = "shell_scenes::panels::interactions";
     let plays = || {
-        ["tours_the_board", "adds_a_card"]
-            .map(|name| PlayEntry {
-                scene: gallery::SceneKey {
-                    module_path: "shell_scenes::panels",
-                    name: "interactions",
-                },
-                name,
+        [
+            "tours_the_board",
+            "adds_a_card",
+            "moves_a_card_to_done_and_back_with_its_checklist_kept",
+        ]
+        .map(|name| PlayEntry {
+            scene: gallery::SceneKey {
                 module_path: "shell_scenes::panels",
-                file: file!(),
-                run: |_| Ok(()),
-            })
-            .to_vec()
+                name: "interactions",
+            },
+            name,
+            module_path: "shell_scenes::panels",
+            file: file!(),
+            run: |_| Ok(()),
+        })
+        .to_vec()
     };
     let posed = [
         (Vec::from(&TOUR[..4]), None, false, None),

@@ -138,11 +138,12 @@ start from.
 
 ## Watching a play in the window
 
-A scene with plays shows an Interactions section under its canvas: its plays on the left, where picking one shows it and
-its green button runs it on the live canvas from a fresh scene (knobs at their defaults, and the widgets the scene draws
-in its own `Ui` with no memory; state kept under a global id, such as an `egui::Window`'s, carries over), the running
-one marked orange in its place, and the run on the right. Its log fills in as it goes, the same tree the terminal shows,
-and a failure says why, in which step, from which line, with what was on screen.
+A scene with plays shows an Interactions section under its canvas: its plays on the left, in a list widened by its edge,
+where picking one shows it and its green button runs it on the live canvas from a fresh scene (knobs at their defaults,
+and the widgets the scene draws in its own `Ui` with no memory; state kept under a global id, such as an
+`egui::Window`'s, carries over), the running one marked orange in its place, and the run on the right. Its log fills in
+as it goes, the same tree the terminal shows, and a failure says why, in which step, from which line, with what was on
+screen.
 
 While a play runs, the window is the play's: the scene's header turns orange in place of its toggles and names the play,
 its step and its progress; the canvas is outlined; the play's pointer is drawn where it is, as a recording draws it,

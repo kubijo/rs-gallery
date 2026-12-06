@@ -9,7 +9,9 @@ use camino::{Utf8Path, Utf8PathBuf};
 
 use crate::{
     KnobState, PlayEntry,
-    chrome::{Bar, IconCell, RowFill, RowState, TextCell, hairline_across, row_text},
+    chrome::{
+        Bar, IconCell, RowFill, RowState, TextCell, hairline_across, paint_row_text, row_text,
+    },
     context::Pin,
     live::{Bridge, Control, Standing},
     play::{
@@ -576,9 +578,11 @@ pub(crate) fn render_interactions(
             pace(ui, plays, icons);
         });
     // A gutter parts the list from the run beside it, as between any two panels.
+    let widest = (ui.available_width() / 2.0).max(PLAYS_LIST_LEAST_W);
     egui::Panel::left(ui.id().with("gallery-plays"))
-        .resizable(false)
-        .exact_size(PLAYS_LIST_W)
+        .resizable(true)
+        .default_size(PLAYS_LIST_W)
+        .size_range(PLAYS_LIST_LEAST_W..=widest)
         .frame(egui::Frame::NONE.fill(surface::PANEL))
         .show(ui, |ui| {
             // A bar of its own beside the rows: a floating one lies over each row's run cell
@@ -594,8 +598,11 @@ pub(crate) fn render_interactions(
     moved
 }
 
-/// How wide the list of a scene's plays is, beside its run.
+/// How wide the list of a scene's plays starts, beside its run.
+/// Dragged, it takes at most half the section.
 const PLAYS_LIST_W: f32 = 210.0;
+/// The least the list can be dragged to.
+const PLAYS_LIST_LEAST_W: f32 = 140.0;
 
 /// The scene's plays: a row picks one to look at, its green button runs it.
 fn render_plays(ui: &mut egui::Ui, plays: &mut Interactions, key: &str, icons: &Icons) {
@@ -609,7 +616,16 @@ fn render_plays(ui: &mut egui::Ui, plays: &mut Interactions, key: &str, icons: &
     for (at, name) in names.into_iter().enumerate() {
         let selected = Some(name) == shown;
         let title = crate::play_title(name);
-        let height = size::ROOMY_ROW;
+        // The run cell's width at the row's end, and the name wrapped
+        // in what is left of the row, which grows to hold every line of it.
+        let side = size::ROOMY_ROW;
+        let words = egui::WidgetText::from(title.as_str()).into_galley(
+            ui,
+            Some(egui::TextWrapMode::Wrap),
+            ui.available_width() - side - 2.0 * INSET,
+            egui::TextStyle::Button,
+        );
+        let height = (words.size().y + 2.0 * space::ITEM).max(size::ROOMY_ROW);
         // A point more than the row, for the rule under it:
         // the row's fill and its button end over the rule, not on it.
         let (taken, picked) = ui.allocate_exact_size(
@@ -639,28 +655,20 @@ fn render_plays(ui: &mut egui::Ui, plays: &mut Interactions, key: &str, icons: &
         };
         RowFill::reserve(ui).paint(ui, row, RowState::of(selected, over, striped));
         hairline_across(ui, taken.x_range(), row.bottom(), line::DIVIDER);
-        // The row's own end: as tall as the row, as wide
-        // as that, and square at its corners.
-        let side = height;
+        // The row's own end: as tall as the row, and square at its corners.
         let run_at = {
             use egui::emath::GuiRounding as _;
             let left = (row.right() - side).round_to_pixels(ui.pixels_per_point());
             egui::Rect::from_min_max(egui::pos2(left, row.top()), row.max)
         };
-        let cut = row_text(
+        paint_row_text(
             ui,
-            title.as_str(),
-            egui::Rangef::new(row.left() + INSET, run_at.left() - INSET),
+            &words,
+            row.left() + INSET,
             row.center().y,
             egui::TextStyle::Button,
             visuals.text_color(),
-        )
-        .elided;
-        let picked = if cut {
-            picked.on_hover_text(&title)
-        } else {
-            picked
-        };
+        );
         let wanted = over || picked.has_focus();
         if picked.clicked() {
             plays.select(key, name);
@@ -759,7 +767,9 @@ fn render_run(
         });
         return;
     };
-    let cell = |text, icon| TextCell::new(text).icon(icon);
+    // Set closer than a bar's own cells, as on the playing banner:
+    // four of them would leave the run's standing little room.
+    let cell = |text, icon| TextCell::new(text).icon(icon).inset(space::ITEM);
     if plays.current(key) != Some(name) {
         Bar::titled("Not run yet").flush_end().show(ui, |ui| {
             if cell("Run", &icons.play)

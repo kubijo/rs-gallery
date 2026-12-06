@@ -593,12 +593,25 @@ pub(crate) fn row_text(
         across.span(),
         style.clone(),
     );
+    paint_row_text(ui, &galley, across.min, middle, style, ink);
+    galley
+}
+
+/// A `galley` its caller laid out, painted from `left`
+/// and centred on `middle` as [`row_text`] centres.
+pub(crate) fn paint_row_text(
+    ui: &egui::Ui,
+    galley: &std::sync::Arc<egui::Galley>,
+    left: f32,
+    middle: f32,
+    style: egui::TextStyle,
+    ink: egui::Color32,
+) {
     let at = egui::pos2(
-        across.min,
+        left,
         middle - galley.size().y / 2.0 - small_letters_sink(ui, style),
     );
     ui.painter().galley(at, galley.clone(), ink);
-    galley
 }
 
 /// How far under the middle of its line a small letter of `style` stands: what text set by hand
