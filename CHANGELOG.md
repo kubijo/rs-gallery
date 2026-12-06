@@ -10,6 +10,8 @@ so a minor release may carry a breaking change.
 - **Bringing the Interactions section back** under the canvas docks it at the height it left at, not a bar's.
 - **The bring-back button** has its own icon, the pop-out one with its arrow turned inward.
 - **After a shell window is moved or resized**, hovering and its cursors work again without a click first.
+- **A catalog's tests run under Rust 1.100**, whose new build layout had them build the scenes for a profile named
+  `out`.
 
 ## [0.17.0] - 2026-12-03
 

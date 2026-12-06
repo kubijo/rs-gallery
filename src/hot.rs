@@ -44,7 +44,6 @@ pub(crate) fn dylib_file(lib_name: &str) -> String {
 
 /// The directory cargo builds the running executable's
 /// profile into, where the scenes dylib lands.
-/// A test binary sits a level down, in `deps/`.
 ///
 /// # Errors
 /// If the executable path can't be read, has no parent, or is not UTF-8.
@@ -54,11 +53,25 @@ pub(crate) fn profile_dir() -> Result<camino::Utf8PathBuf, Box<dyn std::error::E
     let dir = exe
         .parent()
         .ok_or("current executable has no parent directory")?;
-    Ok(match dir.file_name() {
-        Some("deps") => dir.parent().unwrap_or(dir),
-        _ => dir,
-    }
-    .to_owned())
+    Ok(profile_above(dir).to_owned())
+}
+
+/// The profile directory over `dir`, where cargo put an executable.
+///
+/// A binary sits in the profile directory itself, and a test binary below it:
+/// in `deps/` before Cargo 1.100, in `build/<package>/<hash>/out/` from 1.100.
+/// Cargo calls its build directory's layout unstable, and a running test is told nothing else.
+fn profile_above(dir: &Utf8Path) -> &Utf8Path {
+    let up = |levels| dir.ancestors().nth(levels);
+    let named = |levels, name| up(levels).and_then(Utf8Path::file_name) == Some(name);
+    let profile = if named(0, "deps") {
+        up(1)
+    } else if named(0, "out") && named(3, "build") {
+        up(4)
+    } else {
+        None
+    };
+    profile.unwrap_or(dir)
 }
 
 /// A [`SceneSource`] reading scenes from the dylib the launcher builds: it exports
@@ -303,6 +316,30 @@ mod tests {
             at: SystemTime::UNIX_EPOCH,
             len,
         }
+    }
+
+    #[test]
+    fn a_test_binary_finds_its_profile_in_either_build_layout() {
+        let profile = Utf8Path::new("/work/target/debug");
+        for (dir, why) in [
+            ("/work/target/debug", "a binary sits in its profile"),
+            (
+                "/work/target/debug/deps",
+                "a test binary before Cargo 1.100",
+            ),
+            (
+                "/work/target/debug/build/app/0123456789abcdef/out",
+                "a test binary from Cargo 1.100",
+            ),
+        ] {
+            assert_eq!(profile_above(Utf8Path::new(dir)), profile, "{why}");
+        }
+        let custom = Utf8Path::new("/work/target/out");
+        assert_eq!(
+            profile_above(custom),
+            custom,
+            "a binary built under a profile named `out`"
+        );
     }
 
     #[test]

@@ -109,7 +109,15 @@ impl Fixture {
         Command::new(env!("CARGO"))
             .current_dir(&self.root)
             .args(args)
-            .args(["--offline", "--color", "never", "-vv", "--manifest-path"])
+            .args([
+                "--offline",
+                "--color",
+                "never",
+                "-vv",
+                "--message-format",
+                "json",
+            ])
+            .arg("--manifest-path")
             .arg(self.root.join(package).join("Cargo.toml"))
             .env("CARGO_TARGET_DIR", self.root.join("target"))
             .env("CARGO_BUILD_BUILD_DIR", self.root.join("target"))
@@ -121,9 +129,41 @@ impl Fixture {
             .expect("run Cargo fixture")
     }
 
-    fn rlib(&self) -> PathBuf {
-        self.root.join("target/debug/deps/libreview_widget.rlib")
+    /// The layout before Cargo 1.100, whose one flat `deps/` the warning is for.
+    fn is_flat(&self, rlib: &Path) -> bool {
+        rlib == self.root.join("target/debug/deps/libreview_widget.rlib")
     }
+}
+
+/// The widget rlib a build linked, where Cargo says it put it rather than where its layout had it.
+fn linked_rlib(output: &Output) -> Option<PathBuf> {
+    cargo_metadata::Message::parse_stream(output.stdout.as_slice())
+        .filter_map(Result::ok)
+        .filter_map(|message| match message {
+            cargo_metadata::Message::CompilerArtifact(artifact)
+                if artifact.target.name == "review_widget" =>
+            {
+                Some(artifact.filenames)
+            }
+            _ => None,
+        })
+        .flatten()
+        .find(|file| file.extension() == Some("rlib"))
+        .map(PathBuf::from)
+}
+
+/// What the build script printed is in `output`, so its silence about rlibs and warnings means something.
+fn assert_script_heard(output: &str) {
+    assert!(
+        output.contains("cargo:rerun-if-env-changed=GALLERY_CONFIG"),
+        "{output}"
+    );
+}
+
+fn watches_an_rlib(output: &str) -> bool {
+    output
+        .lines()
+        .any(|line| line.contains("cargo:rerun-if-changed=") && line.ends_with(".rlib"))
 }
 
 impl Drop for Fixture {
@@ -161,15 +201,11 @@ fn assert_fresh(output: &str, package: &str) {
 fn checks_and_disabled_optional_dependencies_stay_fresh_without_an_rlib() {
     let fixture = Fixture::new("missing");
     for (package, mode) in [("scenes", "check"), ("optional", "build")] {
-        let first = success(fixture.cargo(package, &[mode]));
-        assert!(!fixture.rlib().exists());
-        assert!(
-            !first.contains(&format!(
-                "cargo:rerun-if-changed={}",
-                fixture.rlib().display()
-            )),
-            "{first}"
-        );
+        let output = fixture.cargo(package, &[mode]);
+        assert_eq!(linked_rlib(&output), None);
+        let first = success(output);
+        assert_script_heard(&first);
+        assert!(!watches_an_rlib(&first), "{first}");
         assert!(!first.contains("cargo:warning="), "{first}");
         assert_fresh(&success(fixture.cargo(package, &[mode])), package);
     }
@@ -178,8 +214,11 @@ fn checks_and_disabled_optional_dependencies_stay_fresh_without_an_rlib() {
 #[test]
 fn a_cold_build_succeeds_without_warning() {
     let fixture = Fixture::new("cold");
-    let output = success(fixture.cargo("scenes", &["build"]));
-    assert!(fixture.rlib().is_file());
+    let output = fixture.cargo("scenes", &["build"]);
+    let rlib = linked_rlib(&output).expect("the scenes build links the widget's rlib");
+    assert!(rlib.is_file(), "{}", rlib.display());
+    let output = success(output);
+    assert_script_heard(&output);
     assert!(!output.contains("cargo:warning="), "{output}");
 }
 
@@ -189,7 +228,10 @@ fn an_overwrite_warns_but_checks_and_unused_optional_dependencies_do_not() {
     // Warm the scenes' dependency graph, then rerun discovery with an existing rlib.
     // Building the widget as a workspace root can leave a different fingerprint even
     // with the same features, so use the scenes' own build for the one-library baseline.
-    success(fixture.cargo("scenes", &["build"]));
+    let built = fixture.cargo("scenes", &["build"]);
+    let rlib = linked_rlib(&built).expect("the scenes build links the widget's rlib");
+    success(built);
+    let flat = fixture.is_flat(&rlib);
     success(fixture.cargo("widget", &["check", "--features", "scene"]));
     fixture.write(
         "scenes/gallery.toml",
@@ -199,36 +241,39 @@ fn an_overwrite_warns_but_checks_and_unused_optional_dependencies_do_not() {
         "},
     );
     let first = success(fixture.cargo("scenes", &["build"]));
-    assert!(
-        first.contains(&format!(
-            "cargo:rerun-if-changed={}",
-            fixture.rlib().display()
-        )),
-        "{first}"
-    );
+    assert_script_heard(&first);
+    if flat {
+        let watch = format!("cargo:rerun-if-changed={}", rlib.display());
+        assert!(first.contains(&watch), "{first}");
+    } else {
+        assert!(!watches_an_rlib(&first), "{first}");
+    }
     assert!(!first.contains("cargo:warning="), "{first}");
     assert_fresh(&success(fixture.cargo("scenes", &["build"])), "scenes");
 
+    let linked = fs::read(&rlib).unwrap();
     success(fixture.cargo("widget", &["build"]));
-    let overwritten = fixture.cargo("scenes", &["build"]);
-    let text = output_text(&overwritten);
-    assert!(!overwritten.status.success(), "{text}");
-    assert!(text.contains("cannot find function `scene`"), "{text}");
-    assert!(text.contains("cargo:warning=`review-widget`"), "{text}");
-    assert!(text.contains("library builds that may share"), "{text}");
-    assert!(
-        text.contains(&fixture.rlib().display().to_string()),
-        "{text}"
-    );
+    let after = fixture.cargo("scenes", &["build"]);
+    let text = output_text(&after);
+    if flat {
+        assert!(!after.status.success(), "{text}");
+        assert!(text.contains("cannot find function `scene`"), "{text}");
+        assert!(text.contains("cargo:warning=`review-widget`"), "{text}");
+        assert!(text.contains("library builds that may share"), "{text}");
+        assert!(text.contains(&rlib.display().to_string()), "{text}");
+    } else {
+        assert_eq!(
+            fs::read(&rlib).unwrap(),
+            linked,
+            "the widget's own build rewrote the rlib the scenes link"
+        );
+        assert!(after.status.success(), "{text}");
+        assert!(!text.contains("cargo:warning="), "{text}");
+        assert_fresh(&text, "scenes");
+    }
 
     let optional = success(fixture.cargo("optional", &["build"]));
     assert!(!optional.contains("cargo:warning="), "{optional}");
-    assert!(
-        !optional.contains(&format!(
-            "cargo:rerun-if-changed={}",
-            fixture.rlib().display()
-        )),
-        "{optional}"
-    );
+    assert!(!watches_an_rlib(&optional), "{optional}");
     assert_fresh(&success(fixture.cargo("optional", &["build"])), "optional");
 }

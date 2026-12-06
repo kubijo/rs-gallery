@@ -16,3 +16,4 @@ toml = "1"
 
 [dev-dependencies]
 indoc = "2"
+cargo_metadata = "0.23"
