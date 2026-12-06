@@ -1788,6 +1788,107 @@ fn the_interactions_sections_own_controls_show_the_pointer() {
     }
 }
 
+/// What [`gone_while_pressed`] saw: the viewport commands sent
+/// while the button was down, and how many releases egui took
+/// as the pointer came back.
+struct Gone {
+    sent: Vec<egui::ViewportCommand>,
+    releases: usize,
+}
+
+/// The pointer presses at `from`, moves to `to`, and is gone
+/// with no release, as when a compositor that took over a move
+/// or a resize keeps the release.
+///
+/// It comes back at `back`.
+fn gone_while_pressed(
+    harness: &mut Shell,
+    from: egui::Pos2,
+    to: egui::Pos2,
+    back: egui::Pos2,
+) -> Gone {
+    let mut sent = Vec::new();
+    let mut keep_sent = |harness: &Shell| {
+        for output in harness.output().viewport_output.values() {
+            sent.extend(output.commands.iter().cloned());
+        }
+    };
+    harness.hover_at(from);
+    harness.step();
+    harness.event(egui::Event::PointerButton {
+        pos: from,
+        button: egui::PointerButton::Primary,
+        pressed: true,
+        modifiers: egui::Modifiers::NONE,
+    });
+    harness.step();
+    keep_sent(harness);
+    harness.event(egui::Event::PointerMoved(to));
+    harness.step();
+    keep_sent(harness);
+    harness.event(egui::Event::PointerGone);
+    harness.run_steps(2);
+    harness.event(egui::Event::PointerMoved(back));
+    harness.step();
+    let releases = harness.ctx.input(|input| {
+        input
+            .raw
+            .events
+            .iter()
+            .filter(|event| matches!(event, egui::Event::PointerButton { pressed: false, .. }))
+            .count()
+    });
+    harness.step();
+    Gone { sent, releases }
+}
+
+#[test]
+fn a_window_moved_by_its_title_answers_the_pointer_again_without_a_click() {
+    let mut harness = shell(vec![entry("counts_once", counts_once)]);
+    let title = harness.get_by_label("Window title bar").rect().center();
+    let button = harness.get_by_label("Run Counts once").rect().center();
+    let to = title + egui::vec2(40.0, 0.0);
+    let gone = gone_while_pressed(&mut harness, title, to, button);
+    assert!(
+        gone.sent.contains(&egui::ViewportCommand::StartDrag),
+        "{:?}",
+        gone.sent
+    );
+    assert_eq!(gone.releases, 1, "the release the compositor kept, made up");
+    assert_eq!(
+        harness.output().platform_output.cursor_icon,
+        egui::CursorIcon::PointingHand
+    );
+}
+
+#[test]
+fn a_window_resized_by_its_edge_answers_the_pointer_again_without_a_click() {
+    let mut harness = shell(vec![entry("counts_once", counts_once)]);
+    let window = harness.ctx.viewport_rect();
+    let edge = egui::pos2(window.right() - 2.0, window.center().y);
+    let button = harness.get_by_label("Run Counts once").rect().center();
+    let gone = gone_while_pressed(&mut harness, edge, edge, button);
+    let resize = egui::ViewportCommand::BeginResize(egui::ResizeDirection::East);
+    assert!(gone.sent.contains(&resize), "{:?}", gone.sent);
+    assert_eq!(gone.releases, 1, "the release the compositor kept, made up");
+    assert_eq!(
+        harness.output().platform_output.cursor_icon,
+        egui::CursorIcon::PointingHand
+    );
+}
+
+#[test]
+fn a_button_held_out_of_the_window_and_back_is_still_held() {
+    let mut harness = shell(vec![entry("counts_once", counts_once)]);
+    let slider = harness.get_by_label("Play speed 1×").rect().center();
+    let gone = gone_while_pressed(&mut harness, slider, slider, slider);
+    assert_eq!(gone.releases, 0);
+    assert!(
+        harness.ctx.input(|input| input.pointer.primary_down()),
+        "neither a move nor a resize was handed over, so no release is made up"
+    );
+}
+
 #[test]
 fn a_play_runs_at_the_catalogs_scale_whatever_the_reader_chose() {
     let mut harness = shell(vec![entry("counts_in_three_steps", counts_in_three_steps)]);

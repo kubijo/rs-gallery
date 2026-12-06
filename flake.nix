@@ -229,16 +229,31 @@
                 pkgs.cargo-deny
                 pkgs.cargo-generate
                 pythonTools
-                # Kept beside the built environment, to maintain the lockfile it is built from.
+                # Kept beside the built environment,
+                # to maintain the lockfile it is built from.
                 pkgs.uv
-                # The pinned ones, so what a shell or an editor reports is what the gate enforces.
+                # The pinned ones, so what a shell or an editor
+                # reports is what the gate enforces.
                 toolPkgs.ruff
                 toolPkgs.basedpyright
                 (nix-tools.lib.packagesFor pkgs).dirspec
                 pkgs.samply
                 pkgs.binutils
                 pkgs.pkg-config
+                # The demo scripts read their reports with it.
+                pkgs.jq
+                # A ~/.cargo/config.toml may name mold as the linker
+                # (`-fuse-ld=mold`) and sccache as the wrapper, both looked up on PATH;
+                # these keep either from resolving to the host's.
+                pkgs.mold
+                pkgs.sccache
               ];
+              # rustls's aws-lc-sys from its own sources with
+              # this shell's C compiler, never the host's:
+              # unset, it links a system AWS-LC it finds,
+              # and falls back to whatever cmake is on PATH.
+              AWS_LC_SYS_USE_SYSTEM = "0";
+              AWS_LC_SYS_CMAKE_BUILDER = "0";
             }
             # Linux only: macOS links its own frameworks, and wayland/X11 don't evaluate there.
             // lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
