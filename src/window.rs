@@ -400,9 +400,13 @@ pub(crate) fn apply(
         return;
     };
     let command = match action {
-        Action::Drag => egui::ViewportCommand::StartDrag,
+        Action::Drag => {
+            hand_over(ctx, egui::ViewportCommand::StartDrag);
+            return;
+        }
         Action::ShowMenu(position) => {
-            // A discarded layout pass replays the same input; dispatch at most once.
+            // A discarded layout pass replays
+            // the same input; dispatch at most once.
             let key = egui::Id::new((ctx.viewport_id(), "gallery-window-menu-pass"));
             let frame = ctx.cumulative_frame_nr();
             let already_sent = ctx.data_mut(|data| {
@@ -496,7 +500,103 @@ pub(crate) fn resize(ctx: &egui::Context) {
     };
     ctx.set_cursor_icon(cursor);
     if ctx.input(|input| input.pointer.primary_pressed()) {
-        ctx.send_viewport_cmd(egui::ViewportCommand::BeginResize(direction));
+        hand_over(ctx, egui::ViewportCommand::BeginResize(direction));
+    }
+}
+
+/// Send `command`, which gives the window's pointer
+/// to the compositor to move or resize it by.
+///
+/// A compositor may keep the button's release from the window
+/// (KDE Plasma 6: <https://github.com/storytold/photocraft/pull/2205>),
+/// so egui holds the button down after, a drag that hovers nothing else,
+/// until a click: on GNOME too, no hover cursor showed until one.
+///
+/// [`GrabReleased`] makes that release up once the pointer comes back.
+fn hand_over(ctx: &egui::Context, command: egui::ViewportCommand) {
+    ctx.add_plugin(GrabReleased);
+    let key = handed_over(ctx.viewport_id());
+    ctx.data_mut(|data| data.insert_temp(key, Grab::Taken));
+    ctx.send_viewport_cmd(command);
+}
+
+fn handed_over(viewport: egui::ViewportId) -> egui::Id {
+    egui::Id::new((viewport, "gallery-window-handed-over"))
+}
+
+/// Where a pointer handed to the compositor is.
+#[derive(Clone, Copy, PartialEq)]
+enum Grab {
+    Taken,
+    /// It has left the window: the compositor's grab is on.
+    Gone,
+}
+
+/// Makes up the primary release a compositor kept,
+/// before the pointer's first move back into a window
+/// it was [handed over](hand_over) from.
+///
+/// Any primary press or release the window does get ends
+/// the hand-over with nothing made up, so a release
+/// is never doubled into a click.
+///
+/// It waits for the pointer to leave first, so a slider
+/// still held outside the window stays held.
+struct GrabReleased;
+
+impl egui::Plugin for GrabReleased {
+    fn debug_name(&self) -> &'static str {
+        "gallery::GrabReleased"
+    }
+
+    fn input_hook(&mut self, ctx: &egui::Context, input: &mut egui::RawInput) {
+        let key = handed_over(input.viewport_id);
+        let Some(mut grab) = ctx.data(|data| data.get_temp::<Grab>(key)) else {
+            return;
+        };
+        let compositors_own = input.events.iter().any(|event| {
+            matches!(
+                event,
+                egui::Event::PointerButton {
+                    button: egui::PointerButton::Primary,
+                    ..
+                }
+            )
+        });
+        if compositors_own {
+            ctx.data_mut(|data| data.remove::<Grab>(key));
+            return;
+        }
+        let (held, modifiers) = ctx.input_for(input.viewport_id, |state| {
+            (state.pointer.primary_down(), state.modifiers)
+        });
+        let mut back = None;
+        for (at, event) in input.events.iter().enumerate() {
+            match event {
+                egui::Event::PointerGone => grab = Grab::Gone,
+                egui::Event::PointerMoved(pos) if grab == Grab::Gone => {
+                    back = Some((at, *pos));
+                    break;
+                }
+                _ => {}
+            }
+        }
+        let Some((at, pos)) = back else {
+            ctx.data_mut(|data| data.insert_temp(key, grab));
+            return;
+        };
+        ctx.data_mut(|data| data.remove::<Grab>(key));
+        if held {
+            input.events.insert(
+                at,
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers,
+                },
+            );
+        }
     }
 }
 
@@ -1018,6 +1118,59 @@ mod tests {
 
         assert!(paints(&harness, theme::surface::TITLE_BAR));
         assert!(paints_border(&harness, theme::line::DIVIDER));
+    }
+
+    #[test]
+    fn a_release_is_made_up_once_and_never_beside_the_compositors_own() {
+        const AT: egui::Pos2 = egui::pos2(10.0, 10.0);
+        let button = |pressed| egui::Event::PointerButton {
+            pos: AT,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        // Each pass on its own input: the pointer moves in,
+        // presses and is handed over, leaves, and comes
+        // back with `back`.
+        //
+        // How many releases egui took in that last pass.
+        let releases = |back: Vec<egui::Event>| {
+            let ctx = egui::Context::default();
+            let passes = [
+                (vec![egui::Event::PointerMoved(AT)], false),
+                (vec![button(true)], true),
+                (vec![egui::Event::PointerGone], false),
+                (back, false),
+            ];
+            for (events, hands_over) in passes {
+                let input = egui::RawInput {
+                    events,
+                    ..Default::default()
+                };
+                ctx.run_ui(input, |ui| {
+                    if hands_over {
+                        hand_over(ui.ctx(), egui::ViewportCommand::StartDrag);
+                    }
+                })
+                .drop_without_applying_deltas();
+            }
+            ctx.input(|input| {
+                input
+                    .raw
+                    .events
+                    .iter()
+                    .filter(|event| {
+                        matches!(event, egui::Event::PointerButton { pressed: false, .. })
+                    })
+                    .count()
+            })
+        };
+        assert_eq!(releases(vec![egui::Event::PointerMoved(AT)]), 1, "made up");
+        assert_eq!(
+            releases(vec![egui::Event::PointerMoved(AT), button(false)]),
+            1,
+            "the compositor's own, alone"
+        );
     }
 
     #[cfg(not(target_os = "macos"))]
