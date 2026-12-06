@@ -586,11 +586,12 @@ pub fn discover_from_env() {
 
 /// Warns when historical builds suggest a `cdylib` path dependency's rlib may be shared.
 ///
-/// Cargo leaves the hash out of linked output names of a crate that is also a `cdylib`,
+/// Cargo before 1.100 leaves the hash out of linked output names of a crate that is also a `cdylib`,
 /// so each build of it in one target directory writes the same rlib, whatever its features.
 /// Another workspace building it there without the features the scenes enable overwrites it,
 /// and cargo, trusting its fingerprints, links the scenes against that copy:
 /// the error names an item "configured out" of a crate that plainly has it.
+/// From 1.100 each build has a directory of its own, so this finds no `deps/` and says nothing.
 /// This is best effort: Cargo's artifact layout is internal, the dependency may not have
 /// finished building when this script runs, and old fingerprints don't prove a bad overwrite.
 fn warn_on_shared_rlibs() {
