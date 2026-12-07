@@ -6,6 +6,8 @@
 
 use std::collections::HashMap;
 
+use egui::emath::GuiRounding as _;
+
 use crate::Icon;
 
 /// One scene or catalog-global control.
@@ -252,11 +254,48 @@ pub(crate) fn step_decimals(step: f32) -> usize {
         .map_or(0, |(_, fraction)| fraction.len())
 }
 
+/// A knob's label, against its column's right edge
+/// by its control, read as a label as egui's own is,
+/// `sense` over its text.
+///
+/// The cell takes the column's whole width,
+/// so the grid centres it down the row as any cell.
+///
+/// A layout of its own would set the text down before
+/// the grid could, at the row's top: a grid cell's
+/// room runs to the grid's bottom.
+///
+/// Its id is its cell's, which egui numbers in drawing order:
+/// a scene may give two knobs one label.
+fn knob_label(ui: &mut egui::Ui, text: &str, sense: egui::Sense) -> egui::Response {
+    let galley = egui::WidgetText::from(text).into_galley(
+        ui,
+        Some(egui::TextWrapMode::Extend),
+        f32::INFINITY,
+        egui::TextStyle::Body,
+    );
+    let size = galley.size();
+    let width = ui.available_width().max(size.x);
+    // Room only, no widget: the text below is the label's one node.
+    let (cell_id, cell) = ui.allocate_space(egui::vec2(width, size.y));
+    // On the pixel grid, as egui's own widgets are:
+    // a text width's fraction would blur its glyphs.
+    let corner =
+        egui::pos2(cell.right() - size.x, cell.top()).round_to_pixels(ui.pixels_per_point());
+    let at = egui::Rect::from_min_size(corner, size);
+    ui.painter()
+        .galley(at.min, galley, ui.visuals().text_color());
+    let response = ui.interact(at, cell_id, sense);
+    let enabled = ui.is_enabled();
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, enabled, text));
+    response
+}
+
 fn render_knob(ui: &mut egui::Ui, knob: &mut KnobState) -> bool {
     match knob {
         KnobState::Button { label, clicked } => {
-            // The label belongs on the button itself; the empty first cell keeps it aligned with
-            // the widgets of value-carrying knobs without repeating the label beside it.
+            // The label is on the button itself,
+            // so its cell in the label column stays empty.
             ui.label("");
             if ui
                 .button(label.as_str())
@@ -275,7 +314,7 @@ fn render_knob(ui: &mut egui::Ui, knob: &mut KnobState) -> bool {
             false
         }
         KnobState::Text { label, value } => {
-            let label = ui.label(label.as_str());
+            let label = knob_label(ui, label, egui::Sense::hover());
             crate::chrome::field(ui, |ui| ui.text_edit_singleline(value))
                 .labelled_by(label.id)
                 .changed()
@@ -287,7 +326,7 @@ fn render_knob(ui: &mut egui::Ui, knob: &mut KnobState) -> bool {
             max,
             step,
         } => {
-            ui.label(label.as_str());
+            knob_label(ui, label, egui::Sense::hover());
             let mut widget = egui::Slider::new(value, *min..=*max);
             if *step > 0.0 {
                 widget = widget
@@ -295,7 +334,8 @@ fn render_knob(ui: &mut egui::Ui, knob: &mut KnobState) -> bool {
                     .fixed_decimals(step_decimals(*step));
             }
             let slider = crate::chrome::field(ui, |ui| ui.add(widget));
-            // Over the track only: the value beside it keeps the cursor egui gives a drag value.
+            // Over the track only: the value beside it
+            // keeps the cursor egui gives a drag value.
             let plain = ui.ctx().output(|output| output.cursor_icon) == egui::CursorIcon::Default;
             if slider.hovered() && plain {
                 ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
@@ -303,12 +343,7 @@ fn render_knob(ui: &mut egui::Ui, knob: &mut KnobState) -> bool {
             slider.changed()
         }
         KnobState::Toggle { label, value } => {
-            let label = ui
-                .add(
-                    egui::Label::new(label.as_str())
-                        .selectable(false)
-                        .sense(egui::Sense::click()),
-                )
+            let label = knob_label(ui, label, egui::Sense::click())
                 .on_hover_cursor(egui::CursorIcon::PointingHand);
             let checkbox = ui
                 .checkbox(value, "")
@@ -320,7 +355,7 @@ fn render_knob(ui: &mut egui::Ui, knob: &mut KnobState) -> bool {
             label.clicked() || checkbox.changed()
         }
         KnobState::Color { label, value } => {
-            ui.label(label.as_str());
+            knob_label(ui, label, egui::Sense::hover());
             ui.color_edit_button_srgba(value)
                 .on_hover_cursor(egui::CursorIcon::PointingHand)
                 .changed()
@@ -331,7 +366,7 @@ fn render_knob(ui: &mut egui::Ui, knob: &mut KnobState) -> bool {
             options,
             style,
         } => {
-            ui.label(label.as_str());
+            knob_label(ui, label, egui::Sense::hover());
             let mut changed = false;
             match style {
                 ChoiceStyle::Radio => {
@@ -389,7 +424,7 @@ fn render_knob(ui: &mut egui::Ui, knob: &mut KnobState) -> bool {
             options,
             icons,
         } => {
-            ui.label(label.as_str());
+            knob_label(ui, label, egui::Sense::hover());
             let mut changed = false;
             ui.vertical(|ui| {
                 ui.horizontal_wrapped(|ui| {
@@ -411,7 +446,7 @@ fn render_knob(ui: &mut egui::Ui, knob: &mut KnobState) -> bool {
             max_y,
             invert_y,
         } => {
-            ui.label(label.as_str());
+            knob_label(ui, label, egui::Sense::hover());
             render_pad2d(ui, x, y, *min_x, *max_x, *min_y, *max_y, *invert_y)
         }
     }
@@ -634,6 +669,104 @@ mod tests {
                 .0,
             [0, 0, 255, 255]
         );
+    }
+
+    #[test]
+    fn knob_labels_end_at_one_edge_and_a_button_sits_with_the_controls() {
+        use egui_kittest::kittest::Queryable;
+        let knobs = vec![
+            KnobState::Button {
+                label: "Reset".into(),
+                clicked: false,
+            },
+            KnobState::Text {
+                label: "Name".into(),
+                value: String::new(),
+            },
+            KnobState::Toggle {
+                label: "A much longer label".into(),
+                value: false,
+            },
+        ];
+        let mut harness = egui_kittest::Harness::new_ui_state(
+            |ui, knobs| {
+                render_knobs(ui, knobs);
+            },
+            knobs,
+        );
+        harness.run();
+        let label = |text| {
+            harness
+                .get_by_role_and_label(egui::accesskit::Role::Label, text)
+                .rect()
+        };
+        let (short, long) = (label("Name"), label("A much longer label"));
+        assert!(short.width() < long.width(), "the labels differ in length");
+        assert!(
+            (short.right() - long.right()).abs() < 0.5,
+            "right edges {} and {}",
+            short.right(),
+            long.right()
+        );
+        let button = harness
+            .get_by_role_and_label(egui::accesskit::Role::Button, "Reset")
+            .rect();
+        let field = harness.get_by_role(egui::accesskit::Role::TextInput).rect();
+        assert!(
+            (button.left() - field.left()).abs() < 0.5,
+            "the button, reading its knob's name, is in the controls' column: {button:?}, {field:?}"
+        );
+        // By its name alone, which a play's `click` uses: one node has it.
+        harness.get_by_label("Reset").click();
+        harness.run();
+        assert!(matches!(
+            harness.state()[0],
+            KnobState::Button { clicked: true, .. }
+        ));
+    }
+
+    #[test]
+    fn two_knobs_with_one_label_each_answer_to_their_own() {
+        use egui_kittest::kittest::Queryable;
+        let toggle = || KnobState::Toggle {
+            label: "size".into(),
+            value: false,
+        };
+        let mut harness = egui_kittest::Harness::new_ui_state(
+            |ui, knobs| {
+                render_knobs(ui, knobs);
+            },
+            vec![toggle(), toggle()],
+        );
+        harness.run();
+        let mut labels: Vec<egui::Rect> = harness
+            .get_all_by_role_and_label(egui::accesskit::Role::Label, "size")
+            .map(|node| node.rect())
+            .collect();
+        labels.sort_by(|a, b| a.top().total_cmp(&b.top()));
+        assert_eq!(labels.len(), 2, "a label each, not one id between them");
+        for (at, label) in labels.into_iter().enumerate() {
+            harness.hover_at(label.center());
+            for pressed in [true, false] {
+                harness.event(egui::Event::PointerButton {
+                    pos: label.center(),
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                });
+            }
+            harness.run();
+            let on: Vec<bool> = harness
+                .state()
+                .iter()
+                .map(|knob| matches!(knob, KnobState::Toggle { value: true, .. }))
+                .collect();
+            assert_eq!(
+                on,
+                [true, at == 1],
+                "clicking label {at} turns its own toggle on"
+            );
+        }
     }
 
     #[test]

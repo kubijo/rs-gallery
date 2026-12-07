@@ -5,6 +5,7 @@
 //! `pub(crate)`, so what is on screen is the component and not a copy that drifts; behind a
 //! feature because a consumer's sidebar is theirs.
 
+mod canvas;
 mod chrome;
 mod hot;
 mod icons;

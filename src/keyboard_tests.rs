@@ -301,6 +301,31 @@ fn a_filter_matching_nothing_says_so_and_clears_back_to_the_field() {
 }
 
 #[test]
+fn the_filter_clears_from_a_button_inside_it_while_it_holds_text() {
+    let mut harness = shell();
+    assert!(
+        harness.query_by_label("Clear the filter").is_none(),
+        "an empty filter has nothing to clear"
+    );
+    harness.state_mut().state.filter = "other".to_owned();
+    harness.run();
+    let target = harness.get_by_label("Clear the filter").rect();
+    let glyph_and_margin = crate::theme::size::ICON + crate::theme::space::INSET;
+    assert!(
+        target.width() <= glyph_and_margin + 0.5,
+        "the target runs from the glyph to the field's end, none of it over the text: {target:?}"
+    );
+    click(&mut harness, "Clear the filter");
+    assert!(harness.state().state.filter.is_empty());
+    assert_eq!(
+        harness.ctx.memory(|m| m.focused()),
+        Some(crate::filter_id()),
+        "and leaves the field focused to type again"
+    );
+    assert!(harness.query_by_label("Clear the filter").is_none());
+}
+
+#[test]
 fn text_fields_traverse_and_code_editor_indents_without_switching_scenes() {
     let mut harness = shell();
     click(&mut harness, "Capture keys");

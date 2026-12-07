@@ -1,0 +1,26 @@
+[package]
+name = "gallery-shell-scenes"
+version = "0.0.0"
+publish = false
+edition = "2024"
+description = "Gallery's own components as a catalog whose scenes reload: `just demo::shell-scenes`."
+
+[lib]
+path = "lib.rs"
+crate-type = ["dylib"]
+
+[[bin]]
+name = "shell-scenes"
+path = "main.rs"
+
+[dependencies]
+# The scenes are gallery's own, compiled into this dylib's copy of it:
+# editing them, or what they draw, reloads.
+gallery = { path = "..", features = ["shell-scenes"] }
+
+[build-dependencies]
+gallery-build = { path = "../gallery-build" }
+
+# Outside gallery's workspace,
+# so gallery's own tests never build it with the shell scenes in.
+[workspace]

@@ -1,4 +1,5 @@
-# Demos: scaffolded catalogs run against this checkout, and gallery's own chrome. Recipes run from the repo root.
+# Demos: scaffolded catalogs run against this checkout,
+# and gallery's own chrome. Recipes run from the repo root.
 set working-directory := '..'
 
 import 'common.just'
@@ -21,10 +22,10 @@ record backend='wgpu' format='mp4' scene='orbit' rate='60:2':
         --render .tmp/record/{{ backend }}/{{ scene }}.png --record {{ rate }} --record-format {{ format }}
 
 # Record the studio tour, its input shown, and the checks tour, each in every video format, on both backends.
-# On the software GL, where femtovg's glow draws whatever drivers the machine has.
 recordings:
     @just in-shell with-software-gl scripts/demo-recordings.sh
 
 # Browse the shell's own components — every state of the chrome gallery draws around a scene.
 shell-scenes *args:
-    @cargo run --example shell-scenes --features shell-scenes {{ args }}
+    @cp Cargo.lock shell-scenes/Cargo.lock
+    @CARGO_TARGET_DIR="$PWD/.tmp/target/shell-scenes" cargo run --quiet --manifest-path shell-scenes/Cargo.toml -- --hot {{ args }}

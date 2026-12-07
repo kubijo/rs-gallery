@@ -2976,3 +2976,38 @@ fn the_windows_focus_lost_while_a_play_runs_reaches_egui_once_it_is_over() {
     harness.key_press(egui::Key::Escape);
     until(&mut harness, heard);
 }
+
+/// Twice as wide as [`shell`]'s window.
+fn wide(_: &mut SceneCtx<'_>, ui: &mut egui::Ui) {
+    ui.allocate_exact_size(egui::vec2(2000.0, 10.0), egui::Sense::hover());
+}
+
+#[test]
+fn a_scene_wider_than_the_canvas_offers_to_widen_the_window_by_what_it_overflows() {
+    let fits = shell(vec![]);
+    assert!(
+        fits.query_by_label("Fit width").is_none(),
+        "a scene that fits has nothing to offer"
+    );
+
+    let mut harness = shell_at(vec![], wide, SHELL_HZ);
+    harness.get_by_label("Fit width").click();
+    harness.step();
+    let root = &harness.output().viewport_output[&egui::ViewportId::ROOT];
+    let asked = root
+        .commands
+        .iter()
+        .find_map(|command| match command {
+            egui::ViewportCommand::InnerSize(size) => Some(*size),
+            _ => None,
+        })
+        .expect("the click asks for a size");
+    assert_eq!(asked.y, 700.0, "only wider");
+
+    harness.set_size(asked);
+    harness.run();
+    assert!(
+        harness.query_by_label("Fit width").is_none(),
+        "at the size asked for, the scene fits"
+    );
+}

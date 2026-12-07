@@ -80,7 +80,7 @@ impl Kept {
 
 /// A shelf that holds up to `weight`.
 fn shelf<V>(weight: u64) -> Shelf<V> {
-    let cache = quick_cache::unsync::Cache::with_weighter(256, weight, ItsWeight);
+    let cache = quick_cache::unsync::Cache::with_weighter(weight, ItsWeight);
     Shelf(egui::mutex::Mutex::new(cache))
 }
 

@@ -9,6 +9,11 @@ controls panel on the right holds its knobs. The header over the canvas has the 
   95th percentile, with a bar per frame against the 60 and 30 fps budgets. It is a window of its own on its own clock,
   so watching it draws no frame of the shell's. An idle shell draws none either: the numbers hold and say how long.
 - **Debug** turns on egui's debug overlay, in a dev build.
+- **Fit width** shows up while the scene is wider than the canvas, and widens the window by what it overflows. The
+  window grows to the right, never past the monitor's width, and stays where it is: egui knows the monitor's size but
+  not where it sits on the desktop.
+
+The filter clears from the x at its end while it holds text, as Escape clears it from the keyboard.
 
 | Shortcut          | Does                                           |
 | ----------------- | ---------------------------------------------- |

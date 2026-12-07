@@ -1,0 +1,3 @@
+scene_globs = []
+title = "Gallery — shell scenes"
+id = "gallery-shell-scenes"

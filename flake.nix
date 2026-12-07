@@ -191,6 +191,15 @@
                 "cargo clippy --workspace --release --all-targets -- -D warnings"
                 # The forwarded `egui_extras` gates are off by default, so nothing else builds them.
                 "cargo clippy --workspace --all-targets --all-features -- -D warnings"
+                {
+                  # Outside the workspace, so nothing above builds it.
+                  # On the root's lockfile, as `just demo::shell-scenes` runs it.
+                  name = "the shell-scenes catalog";
+                  run = lib.concatStringsSep " && " [
+                    "cp Cargo.lock shell-scenes/Cargo.lock"
+                    "CARGO_TARGET_DIR=\"$PWD/.tmp/target/shell-scenes\" cargo check --quiet --manifest-path shell-scenes/Cargo.toml"
+                  ];
+                }
                 "(cd tools && pytest -q)"
                 {
                   name = "tests under coverage";

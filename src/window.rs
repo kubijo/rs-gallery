@@ -194,7 +194,7 @@ fn title_bar_inner(
         close_rect,
         "gallery-window-close",
         "Close window",
-        &icons.window_close,
+        &icons.close,
         true,
     );
 
@@ -457,7 +457,8 @@ pub(crate) fn shell_window<R>(
             body(ui)
         })
         .inner;
-    // eframe exposes no native window handle to a viewport beside the main one.
+    // eframe exposes no native window handle
+    // to a viewport beside the main one.
     apply(ui.ctx(), action, maximized, |_| {});
     resize(ui.ctx());
     let closed =
@@ -482,10 +483,7 @@ pub(crate) fn state(ctx: &egui::Context, fallback_title: &str) -> (String, bool)
 /// resize handles, and a grip in its corner.
 #[cfg(not(target_os = "macos"))]
 pub(crate) fn resize(ctx: &egui::Context) {
-    let unavailable = ctx.input(|input| {
-        input.viewport().maximized.unwrap_or(false) || input.viewport().fullscreen.unwrap_or(false)
-    });
-    if unavailable {
+    if !sized_by_hand(ctx) {
         return;
     }
     let bounds = ctx.viewport_rect();
@@ -502,6 +500,34 @@ pub(crate) fn resize(ctx: &egui::Context) {
     if ctx.input(|input| input.pointer.primary_pressed()) {
         hand_over(ctx, egui::ViewportCommand::BeginResize(direction));
     }
+}
+
+/// Whether the window has a size of its own to change:
+/// neither maximized nor fullscreen.
+fn sized_by_hand(ctx: &egui::Context) -> bool {
+    ctx.input(|input| {
+        !input.viewport().maximized.unwrap_or(false)
+            && !input.viewport().fullscreen.unwrap_or(false)
+    })
+}
+
+/// The window's inner size `by` points wider,
+/// up to its monitor's width where that is known.
+/// `None` where it can't grow: maximized, fullscreen,
+/// or as wide as the monitor already.
+///
+/// It grows rightwards and is never moved: egui knows the monitor's size
+/// but not where it is on the desktop, so a move could land on another monitor.
+pub(crate) fn widened(ctx: &egui::Context, by: f32) -> Option<egui::Vec2> {
+    if !sized_by_hand(ctx) {
+        return None;
+    }
+    let size = ctx.viewport_rect().size();
+    let widest = ctx
+        .input(|input| input.viewport().monitor_size)
+        .map_or(f32::INFINITY, |monitor| monitor.x);
+    let width = (size.x + by).min(widest);
+    (width > size.x + 0.5).then(|| egui::vec2(width, size.y))
 }
 
 /// Send `command`, which gives the window's pointer
@@ -1212,6 +1238,70 @@ mod tests {
             hatches(&harness, theme::line::CONTROL_EDGE) + hatches(&harness, theme::text::FAINT),
             0,
             "none where the window can't be resized"
+        );
+    }
+
+    #[test]
+    fn a_window_widens_up_to_its_monitor_and_not_while_maximized() {
+        type Widened = (f32, Option<egui::Vec2>);
+        fn set(
+            harness: &mut egui_kittest::Harness<'_, Widened>,
+            by: f32,
+            change: impl FnOnce(&mut egui::ViewportInfo),
+        ) -> Option<egui::Vec2> {
+            change(
+                harness
+                    .input_mut()
+                    .viewports
+                    .entry(egui::ViewportId::ROOT)
+                    .or_default(),
+            );
+            harness.state_mut().0 = by;
+            harness.step();
+            harness.state().1
+        }
+        let mut harness = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(800.0, 600.0))
+            .build_ui_state(
+                |ui, (by, widened_to): &mut Widened| *widened_to = widened(ui.ctx(), *by),
+                (100.0, None),
+            );
+
+        let grown = |width| Some(egui::vec2(width, 600.0));
+        assert_eq!(
+            set(&mut harness, 100.0, |_| {}),
+            grown(900.0),
+            "nothing known"
+        );
+        assert_eq!(
+            set(&mut harness, 100.0, |viewport| {
+                viewport.monitor_size = Some(egui::vec2(850.0, 1000.0));
+            }),
+            grown(850.0),
+            "as wide as the monitor"
+        );
+        assert_eq!(
+            set(&mut harness, 100.0, |viewport| {
+                viewport.monitor_size = Some(egui::vec2(800.0, 1000.0));
+            }),
+            None,
+            "already as wide as the monitor"
+        );
+
+        assert_eq!(
+            set(&mut harness, 1000.0, |viewport| {
+                viewport.monitor_size = Some(egui::vec2(1920.0, 1080.0));
+            }),
+            grown(1800.0),
+            "a wide monitor leaves the whole of the room"
+        );
+        assert_eq!(
+            set(&mut harness, 100.0, |viewport| {
+                viewport.monitor_size = None;
+                viewport.maximized = Some(true);
+            }),
+            None,
+            "maximized"
         );
     }
 
