@@ -2,8 +2,12 @@
 result**
 target/
 
-# Everything generated: builds, coverage, demo scaffolds, profiles, tool caches
+# Everything generated: builds, coverage,
+# demo scaffolds, profiles, tool caches
 .tmp/
+# Copied from the root's on each
+# `just demo::shell-scenes`
+shell-scenes/Cargo.lock
 
 # uv's resolved environment and python caches
 *.pyc
@@ -19,7 +23,8 @@ __pycache__/
 .idea
 .direnv
 
-# What a failing snapshot test leaves beside the reference it disagreed with
+# What a failing snapshot test leaves beside
+# the reference it disagreed with
 tests/snapshots/*.diff.png
 tests/snapshots/*.new.png
 tests/snapshots/*.old.png

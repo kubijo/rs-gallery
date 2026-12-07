@@ -302,7 +302,7 @@ pub struct Icons {
     pub window_minimize: Icon,
     pub window_maximize: Icon,
     pub window_restore: Icon,
-    pub window_close: Icon,
+    pub close: Icon,
     pub play: Icon,
     pub pause: Icon,
     pub stop: Icon,
@@ -317,6 +317,12 @@ pub struct Icons {
     pub pace: Icon,
     pub pop_out: Icon,
     pub bring_back: Icon,
+    pub source: Icon,
+    pub preview: Icon,
+    pub debug: Icon,
+    pub perf: Icon,
+    pub actions: Icon,
+    pub fit_width: Icon,
 }
 
 impl Icons {
@@ -329,7 +335,7 @@ impl Icons {
             window_minimize: Icon::from_svg(include_bytes!("../assets/icons/window-minimize.svg")),
             window_maximize: Icon::from_svg(include_bytes!("../assets/icons/window-maximize.svg")),
             window_restore: Icon::from_svg(include_bytes!("../assets/icons/window-restore.svg")),
-            window_close: Icon::from_svg(include_bytes!("../assets/icons/window-close.svg")),
+            close: Icon::from_svg(include_bytes!("../assets/icons/close.svg")),
             play: Icon::from_svg(include_bytes!("../assets/icons/play-fill.svg")),
             pause: Icon::from_svg(include_bytes!("../assets/icons/pause-fill.svg")),
             stop: Icon::from_svg(include_bytes!("../assets/icons/stop-fill.svg")),
@@ -344,6 +350,12 @@ impl Icons {
             pace: Icon::from_svg(include_bytes!("../assets/icons/pace.svg")),
             pop_out: Icon::from_svg(include_bytes!("../assets/icons/pop-out.svg")),
             bring_back: Icon::from_svg(include_bytes!("../assets/icons/bring-back.svg")),
+            source: Icon::from_svg(include_bytes!("../assets/icons/code.svg")),
+            preview: Icon::from_svg(include_bytes!("../assets/icons/preview.svg")),
+            debug: Icon::from_svg(include_bytes!("../assets/icons/debug.svg")),
+            perf: Icon::from_svg(include_bytes!("../assets/icons/perf.svg")),
+            actions: Icon::from_svg(include_bytes!("../assets/icons/actions.svg")),
+            fit_width: Icon::from_svg(include_bytes!("../assets/icons/fit-width.svg")),
         }
     }
 }
@@ -692,7 +704,10 @@ mod tests {
     #[test]
     fn monochrome_coverage_baseline() {
         // Captured from the unchanged v0.11.0 rasterizer; PNG stores premultiplied coverage bytes.
-        let icon = Icon::from_svg(include_bytes!("../assets/icons/window-close.svg"));
+        // From a fixture, not the shell's close icon, so restyling that icon keeps the baseline.
+        let icon = Icon::from_svg(include_bytes!(
+            "../tests/fixtures/window-close-baseline.svg"
+        ));
         let image = icon
             .svg
             .rasterize([16, 16], false, false, egui::Color32::WHITE);
@@ -710,7 +725,7 @@ mod tests {
         );
         let mut hasher = std::collections::hash_map::DefaultHasher::new();
         use std::hash::{Hash as _, Hasher as _};
-        include_bytes!("../assets/icons/window-close.svg")
+        include_bytes!("../tests/fixtures/window-close-baseline.svg")
             .as_slice()
             .hash(&mut hasher);
         assert_eq!(icon.texture_hash(egui::Color32::RED), hasher.finish());
@@ -726,7 +741,7 @@ mod tests {
             ("window-minimize", &icons.window_minimize),
             ("window-maximize", &icons.window_maximize),
             ("window-restore", &icons.window_restore),
-            ("window-close", &icons.window_close),
+            ("close", &icons.close),
         ] {
             assert!(
                 !icon.svg.paths.is_empty(),
@@ -765,7 +780,7 @@ mod tests {
 
     #[test]
     fn icon_rasterization_is_antialiased_and_painting_stays_inside_its_rect() {
-        let icon = Icon::from_svg(include_bytes!("../assets/icons/window-close.svg"));
+        let icon = Icon::from_svg(include_bytes!("../assets/icons/close.svg"));
         let image = icon
             .svg
             .rasterize([16, 16], false, false, egui::Color32::WHITE);

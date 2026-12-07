@@ -67,6 +67,7 @@ fn nothing_matches(ctx: &mut SceneCtx, ui: &mut Ui) {
 }
 
 /// The search field on a panel: idle with its shortcut showing, holding a query, and focused.
+/// Each keeps what it holds, so typing and its clear button work, till `query` changes it.
 #[scene]
 fn search(ctx: &mut SceneCtx, ui: &mut Ui) {
     let query = ctx.text("query", "dial").get();
@@ -76,7 +77,7 @@ fn search(ctx: &mut SceneCtx, ui: &mut Ui) {
                 .rect_filled(ui.max_rect(), 0.0, crate::theme::surface::PANEL);
             ui.spacing_mut().item_spacing.y = crate::theme::space::ITEM;
             ui.add_space(crate::theme::space::ITEM);
-            for (at, (text, focused)) in
+            for (at, (seed, focused)) in
                 [("", false), (query.as_str(), false), (query.as_str(), true)]
                     .into_iter()
                     .enumerate()
@@ -85,15 +86,21 @@ fn search(ctx: &mut SceneCtx, ui: &mut Ui) {
                 if focused {
                     ui.memory_mut(|memory| memory.request_focus(id));
                 }
-                let mut text = text.to_owned();
+                let kept = id.with("text");
+                let mut text = ui
+                    .data(|data| data.get_temp::<(String, String)>(kept))
+                    .filter(|(from, _)| from == seed)
+                    .map_or_else(|| seed.to_owned(), |(_, text)| text);
                 crate::chrome::search_field(
                     ui,
                     &mut text,
                     id,
                     "Filter scenes",
-                    &icons.search,
+                    "Clear the filter",
+                    icons,
                     crate::FOCUS_FILTER,
                 );
+                ui.data_mut(|data| data.insert_temp(kept, (seed.to_owned(), text)));
             }
         });
     });

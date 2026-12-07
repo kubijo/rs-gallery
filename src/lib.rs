@@ -619,11 +619,20 @@ pub struct Gallery<S: SceneSource> {
     scene_request: Option<String>,
     /// Reveal a changed selection when the sidebar next draws.
     reveal_pending: bool,
-    /// The rebuild cycle to show, `Some` under `--hot`: a run with no watcher says nothing.
+    /// How much wider than the canvas the scene drew last frame,
+    /// for the header drawn above it to offer the room.
+    ///
+    /// Keyed by the scene it was measured on:
+    /// just after a switch, it is the last scene's.
+    canvas_overflow: Option<(String, f32)>,
+    /// The rebuild cycle to show, `Some` under `--hot`:
+    /// a run with no watcher says nothing.
     hot: Option<HotStatus>,
-    /// The hot watcher is stopped before eframe starts tearing its renderers down.
+    /// The hot watcher is stopped before eframe
+    /// starts tearing its renderers down.
     watcher: Option<SceneWatcher>,
-    /// Set by SIGINT, SIGTERM, or SIGHUP; observed on the event-loop thread.
+    /// Set by SIGINT, SIGTERM, or SIGHUP;
+    /// observed on the event-loop thread.
     shutdown: Option<Shutdown>,
     /// `Some` under [`Renderer::Glow`].
     glow: Option<Glow>,
@@ -633,7 +642,8 @@ pub struct Gallery<S: SceneSource> {
     prose_scale: f32,
     /// What its reader set instead, kept between runs.
     prose_choice: Option<f32>,
-    /// Whether the reader's choice is taken from the last run and kept for the next.
+    /// Whether the reader's choice is taken from
+    /// the last run and kept for the next.
     remembers: bool,
     /// The zoom the window's least size was last set at.
     least_at_zoom: f32,
@@ -690,6 +700,7 @@ impl<S: SceneSource> Gallery<S> {
             frames_left: None,
             scene_request: None,
             reveal_pending: false,
+            canvas_overflow: None,
             hot: None,
             watcher: None,
             shutdown: None,
@@ -984,7 +995,8 @@ impl<S: SceneSource> eframe::App for Gallery<S> {
                         &mut self.state.filter,
                         filter_id(),
                         "Filter scenes",
-                        &icons.search,
+                        "Clear the filter",
+                        icons,
                         FOCUS_FILTER,
                     );
                     let filter = self.state.filter.clone();
@@ -1188,6 +1200,12 @@ impl<S: SceneSource> eframe::App for Gallery<S> {
         egui::CentralPanel::default()
             .frame(egui::Frame::NONE.fill(theme::surface::CANVAS))
             .show(ui, |ui| {
+                // Last frame's, which only a canvas drawn again on this one keeps.
+                let last_overflow = self
+                    .canvas_overflow
+                    .take()
+                    .filter(|(measured, _)| key.as_ref() == Some(measured))
+                    .map_or(0.0, |(_, overflow)| overflow);
                 let playing = self.state.plays.playing();
                 if let Some(playing) = &playing {
                     interactions::render_playing(ui, &mut self.state.plays, playing, &self.icons);
@@ -1202,8 +1220,10 @@ impl<S: SceneSource> eframe::App for Gallery<S> {
                         if scene.is_none() {
                             return;
                         }
+                        let icons = &self.icons;
                         let showing = &mut self.state.show_source;
                         if chrome::TextCell::new("Source")
+                            .icon(&icons.source)
                             .selected(*showing)
                             .show(ui)
                             .clicked()
@@ -1211,6 +1231,7 @@ impl<S: SceneSource> eframe::App for Gallery<S> {
                             *showing = true;
                         }
                         if chrome::TextCell::new("Preview")
+                            .icon(&icons.preview)
                             .selected(!*showing)
                             .show(ui)
                             .clicked()
@@ -1218,7 +1239,7 @@ impl<S: SceneSource> eframe::App for Gallery<S> {
                             *showing = false;
                         }
                         chrome::separator(ui, theme::line::SEPARATOR);
-                        let debug = chrome::TextCell::new("Debug");
+                        let debug = chrome::TextCell::new("Debug").icon(&icons.debug);
                         #[cfg(debug_assertions)]
                         debug.toggle(ui, &mut self.state.debug);
                         #[cfg(not(debug_assertions))]
@@ -1226,11 +1247,32 @@ impl<S: SceneSource> eframe::App for Gallery<S> {
                             .inner
                             .on_disabled_hover_text("egui's debug overlay is a dev-build feature");
                         chrome::TextCell::new("Perf")
+                            .icon(&icons.perf)
                             .toggle(ui, &mut self.state.show_perf)
                             .on_hover_text("Performance window (⌘B)");
                         chrome::TextCell::new("Actions")
+                            .icon(&icons.actions)
                             .toggle(ui, &mut self.state.show_actions)
                             .on_hover_text("What the scene reports happening");
+                        // Drawn last, at the far end of a bar filled from the right:
+                        // coming and going with the scene's width, it moves none of the others.
+                        if last_overflow > 0.5
+                            && let Some(size) =
+                                window::widened(ui.ctx(), last_overflow + WIDEN_MARGIN)
+                        {
+                            chrome::separator(ui, theme::line::SEPARATOR);
+                            if chrome::TextCell::new("Fit width")
+                                .icon(&icons.fit_width)
+                                .show(ui)
+                                .on_hover_text(
+                                    "Widen the window to show the scene without scrolling sideways",
+                                )
+                                .clicked()
+                            {
+                                ui.ctx()
+                                    .send_viewport_cmd(egui::ViewportCommand::InnerSize(size));
+                            }
+                        }
                     });
                 }
 
@@ -1323,6 +1365,7 @@ impl<S: SceneSource> eframe::App for Gallery<S> {
                     });
                     let globals = self.globals.as_ref();
                     let mut global_writes = Vec::new();
+                    let mut overflow = 0.0;
                     let run = self.state.plays.generation(key);
                     let canvas = ui.available_rect_before_wrap();
                     self.state.plays.report_canvas(canvas);
@@ -1356,13 +1399,15 @@ impl<S: SceneSource> eframe::App for Gallery<S> {
                             // Each play run starts the widgets
                             // under the scene's `Ui` with fresh memory.
                             ui.push_id(run, |ui| {
-                                global_writes = render_canvas_with(
+                                let rendered = render_canvas_with(
                                     ui, scene, store, &pins, gl_deps, wgpu, revision, globals,
-                                )
-                                .global_writes;
+                                );
+                                global_writes = rendered.global_writes;
+                                overflow = rendered.overflow;
                             });
                         });
                     });
+                    self.canvas_overflow = Some((key.clone(), overflow));
                     if let Some(shell_widgets) = shell_widgets {
                         let ctx = ui.ctx();
                         let over_scene = if on_own_layer {
@@ -1768,6 +1813,7 @@ fn render_canvas_with(
         painted.clip(ui.ctx(), output.inner_rect);
         Rendered {
             size: output.content_size,
+            overflow: (output.content_size.x - output.inner_rect.width()).max(0.0),
             global_writes,
             panicked,
         }
@@ -1775,9 +1821,13 @@ fn render_canvas_with(
     .inner
 }
 
-/// A rendered canvas: its content size, the catalog globals its scene wrote, and its panic.
+/// A rendered canvas: its content size,
+/// the catalog globals its scene wrote, and its panic.
 pub(crate) struct Rendered {
     pub(crate) size: egui::Vec2,
+    /// How much wider the content is than the canvas shows,
+    /// scrolled sideways for the rest.
+    pub(crate) overflow: f32,
     pub(crate) global_writes: Vec<GlobalWrite>,
     pub(crate) panicked: Option<context::ScenePanic>,
 }
@@ -1948,6 +1998,10 @@ fn tree_contains(node: &TreeNode, scenes: &[SceneEntry], key: &str) -> bool {
 fn filter_id() -> egui::Id {
     egui::Id::new("gallery-filter")
 }
+
+/// Room beside a scene the window is widened for,
+/// so it doesn't end at the window's edge.
+const WIDEN_MARGIN: f32 = 16.0;
 
 const FOCUS_FILTER: egui::KeyboardShortcut =
     egui::KeyboardShortcut::new(egui::Modifiers::COMMAND, egui::Key::F);
@@ -2848,6 +2902,41 @@ mod tests {
         assert_eq!(
             style.visuals.interact_cursor,
             Some(egui::CursorIcon::PointingHand)
+        );
+    }
+
+    #[test]
+    fn a_scene_switched_to_is_never_offered_the_last_scenes_overflow() {
+        fn wide(_: &mut SceneCtx<'_>, ui: &mut egui::Ui) {
+            ui.allocate_exact_size(egui::vec2(4000.0, 10.0), egui::Sense::hover());
+        }
+        let scenes = vec![
+            SceneEntry {
+                render: wide,
+                ..scene("wide", "m", true)
+            },
+            scene("narrow", "m", false),
+        ];
+        let (wide, narrow) = (scene_key(&scenes[0]), scene_key(&scenes[1]));
+        let mut harness = egui_kittest::Harness::builder().build_eframe(|_| {
+            Gallery::new(
+                Fixed(scenes, Vec::new()),
+                Settings::new(Renderer::Wgpu),
+                None,
+                None,
+            )
+        });
+        harness.state_mut().state.selected = Some(wide);
+        harness.run();
+        assert!(
+            harness.query_by_label("Fit width").is_some(),
+            "the wide scene is offered the room"
+        );
+        harness.state_mut().state.selected = Some(narrow);
+        harness.step();
+        assert!(
+            harness.query_by_label("Fit width").is_none(),
+            "nor on the first frame after the switch, before the narrow one is measured"
         );
     }
 

@@ -3,20 +3,7 @@ export default {
     multipass: true,
     js2svg: { pretty: true, indent: 4 },
     plugins: [
-        {
-            name: 'preset-default',
-            params: {
-                overrides: {
-                    // Preserve `id` attributes (preset-default's
-                    // `cleanupIds` would otherwise drop unused ones).
-                    // Filter SVGs reference their own ids via `url(#…)`
-                    // and asset filenames sometimes carry the original
-                    // id as a stable handle — keeping ids avoids those
-                    // silent breakages.
-                    cleanupIds: false,
-                },
-            },
-        },
+        'preset-default',
         // Explicitly remove <title> elements (not in preset-default in this svgo version).
         'removeTitle',
         // Drop elements that are invisible: fill:none (or no fill) and no stroke.

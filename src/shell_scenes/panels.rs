@@ -28,7 +28,7 @@ fn knobs(ctx: &mut SceneCtx, ui: &mut Ui) {
     let posed = ui.id().with("shell-scenes-knobs");
     let mut knobs = ui.data_mut(|d| d.get_temp_mut_or_insert_with(posed, every_kind).clone());
 
-    shell_stage(ctx, ui, egui::vec2(330.0, 260.0), |ui| {
+    shell_stage(ctx, ui, egui::vec2(330.0, 640.0), |ui| {
         render_knobs(ui, &mut knobs);
     });
 
@@ -204,6 +204,7 @@ static TOUR: std::sync::LazyLock<Vec<Entry>> = std::sync::LazyLock::new(|| {
 
 /// One of each, at values that show what the widget does with them.
 fn every_kind() -> Vec<KnobState> {
+    let icons = Icons::load();
     vec![
         KnobState::Button {
             label: "Run action".to_owned(),
@@ -235,10 +236,29 @@ fn every_kind() -> Vec<KnobState> {
             label: "accent".to_owned(),
             value: crate::theme::accent::SCENE,
         },
+        KnobState::Group {
+            label: "Choices".to_owned(),
+        },
         KnobState::Select {
             label: "weight".to_owned(),
             value: 1,
             options: ["light", "regular", "bold"].map(str::to_owned).to_vec(),
+            style: ChoiceStyle::Buttons,
+        },
+        KnobState::Select {
+            label: "stage".to_owned(),
+            // Long enough to wrap onto a second row,
+            // which is the case that reserves its height.
+            value: 3,
+            options: [
+                "idle",
+                "connecting",
+                "authenticating",
+                "downloading",
+                "verifying",
+            ]
+            .map(str::to_owned)
+            .to_vec(),
             style: ChoiceStyle::Buttons,
         },
         KnobState::Select {
@@ -249,7 +269,6 @@ fn every_kind() -> Vec<KnobState> {
         },
         KnobState::Select {
             label: "step".to_owned(),
-            // Long enough to wrap onto a second row, which is the case that reserves its height.
             value: 3,
             options: [
                 "idle",
@@ -262,6 +281,35 @@ fn every_kind() -> Vec<KnobState> {
             .map(str::to_owned)
             .to_vec(),
             style: ChoiceStyle::Dropdown,
+        },
+        KnobState::IconButtons {
+            label: "playback".to_owned(),
+            value: 1,
+            options: ["play", "pause", "stop"].map(str::to_owned).to_vec(),
+            icons: vec![icons.play, icons.pause, icons.stop],
+        },
+        KnobState::Group {
+            label: "Pads".to_owned(),
+        },
+        KnobState::Pad2D {
+            label: "offset".to_owned(),
+            x: 0.25,
+            y: -0.5,
+            min_x: -1.0,
+            max_x: 1.0,
+            min_y: -1.0,
+            max_y: 1.0,
+            invert_y: false,
+        },
+        KnobState::Pad2D {
+            label: "pitch / yaw".to_owned(),
+            x: -0.25,
+            y: -0.5,
+            min_x: -1.0,
+            max_x: 1.0,
+            min_y: -1.0,
+            max_y: 1.0,
+            invert_y: true,
         },
     ]
 }

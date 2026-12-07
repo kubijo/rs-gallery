@@ -33,8 +33,9 @@ it against this checkout, passing their arguments on: `just demo::wgpu --hot --s
 scenes there, not the template's; running the recipe again scaffolds afresh. `just demo::plays` and
 `just demo::recordings` are the two runs `validate` ends with; the recordings are the studio tour and the tour of
 [`checks.scene.rs`](../template/checks.scene.rs), each in every format. `just demo::shell-scenes` browses gallery's own
-chrome, every state of what it draws around a scene; its building blocks are in `src/chrome.rs`, its look in
-`src/theme.rs`.
+chrome, every state of what it draws around a scene. The shell scenes and the components they draw reload as you edit
+them; the window around them, its header, sidebar and Controls panel included, is the host's and needs a restart. The
+chrome's building blocks are in `src/chrome.rs`, its look in `src/theme.rs`.
 
 Two recipes render the shell to look at, without opening a window: `just dev::showcase [SCALE]` draws the window
 mid-play into `.tmp/evidence/`, and `just dev::shell-scene [PATTERN]` the scenes whose keys match into

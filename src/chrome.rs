@@ -379,7 +379,7 @@ impl<'a> TextCell<'a> {
             egui::TextStyle::Button,
         );
         let lead = if self.icon.is_some() {
-            size::ICON + space::INLINE
+            size::GLYPH + space::INLINE
         } else {
             0.0
         };
@@ -416,8 +416,8 @@ impl<'a> TextCell<'a> {
         };
         let left = cell.center().x - content.x / 2.0;
         if let Some(icon) = self.icon {
-            let at = egui::pos2(left + size::ICON / 2.0, cell.center().y);
-            let drawn = egui::Rect::from_center_size(at, egui::Vec2::splat(size::ICON));
+            let at = egui::pos2(left + size::GLYPH / 2.0, cell.center().y);
+            let drawn = egui::Rect::from_center_size(at, egui::Vec2::splat(size::GLYPH));
             icon.paint(ui.painter(), drawn, ink);
         }
         let at = egui::pos2(left + lead, cell.center().y - galley.size().y / 2.0);
@@ -444,18 +444,22 @@ pub(crate) fn tinted_icon_button<'a>(
     shown.response
 }
 
-/// A search field across the whole of its row: sunk, square, its loupe inside at a panel's inset,
-/// and the shortcut that focuses it at its end while it isn't focused.
+/// A search field across the whole of its row: sunk, square, its loupe inside at a panel's inset.
+/// At its end, a button clearing what it holds, named `clear`,
+/// or while empty and unfocused, the shortcut that focuses it.
 pub(crate) fn search_field(
     ui: &mut egui::Ui,
     text: &mut String,
     id: egui::Id,
     hint: &str,
-    loupe: &crate::svg::Icon,
+    clear: &str,
+    icons: &crate::svg::Icons,
     shortcut: egui::KeyboardShortcut,
 ) -> egui::Response {
     let focused = ui.memory(|memory| memory.has_focus(id));
     let loupe_id = id.with("loupe");
+    let clear_id = id.with("clear");
+    let clearable = !text.is_empty();
     let mut field = egui::TextEdit::singleline(text)
         .id(id)
         .hint_text(hint.to_owned())
@@ -468,7 +472,9 @@ pub(crate) fn search_field(
         .min_size(egui::vec2(0.0, size::ROOMY_ROW))
         .vertical_align(egui::Align::Center)
         .desired_width(f32::INFINITY);
-    if !focused {
+    if clearable {
+        field = field.suffix(egui::Atom::custom(clear_id, egui::Vec2::splat(size::ICON)));
+    } else if !focused {
         let is_mac = ui.ctx().os() == egui::os::OperatingSystem::Mac;
         let keys = shortcut.format(&egui::ModifierNames::NAMES, is_mac);
         field = field.suffix(egui::RichText::new(keys).small().color(text::FAINT));
@@ -481,9 +487,33 @@ pub(crate) fn search_field(
         .inner;
     let ink = if focused { text::NORMAL } else { text::FAINT };
     if let Some(at) = shown.response.rect(loupe_id) {
-        loupe.paint(ui.painter(), at, ink);
+        icons.search.paint(ui.painter(), at, ink);
     }
-    let response = shown.response.response;
+    let clear_at = shown.response.rect(clear_id);
+    let mut response = shown.response.response;
+    if let Some(at) = clear_at {
+        // Interacted after the field, so it lies on top and wins the click.
+        // From the glyph to the field's end, its whole height: none of it over the text.
+        let target =
+            egui::Rect::from_x_y_ranges(at.left()..=response.rect.right(), response.rect.y_range());
+        let button = ui
+            .interact(target, clear_id, egui::Sense::click())
+            .on_hover_cursor(egui::CursorIcon::PointingHand);
+        button.widget_info(|| {
+            egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), clear)
+        });
+        let ink = if button.hovered() {
+            text::NORMAL
+        } else {
+            text::FAINT
+        };
+        icons.close.paint(ui.painter(), at, ink);
+        if button.clicked() {
+            text.clear();
+            ui.memory_mut(|memory| memory.request_focus(id));
+            response.mark_changed();
+        }
+    }
     // Inside what shows of it: a field across a panel at the window's edge
     // runs under the window's border, which would cover its own edge there.
     let inside_border = ui.ctx().viewport_rect().shrink(crate::window::BORDER);

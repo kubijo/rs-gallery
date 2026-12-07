@@ -150,7 +150,7 @@ fn icon_cells(ctx: &mut SceneCtx, ui: &mut Ui) {
                 .flush_end()
                 .show(ui, |ui| {
                     for (icon, label, hot) in [
-                        (&icons.window_close, "Close window", accent::DANGER),
+                        (&icons.close, "Close window", accent::DANGER),
                         (&icons.window_maximize, "Maximize window", state::HOVER),
                         (&icons.window_minimize, "Minimize window", state::HOVER),
                     ] {

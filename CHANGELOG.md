@@ -5,6 +5,11 @@ so a minor release may carry a breaking change.
 
 ## [Unreleased]
 
+- **The sidebar's scene filter** has a button at its end that clears it.
+- **The canvas header's buttons** have icons beside their names, and the icons on the shell's bars are drawn larger.
+- **A scene wider than the canvas** gets a "Fit width" button over it, which widens the window to show it whole.
+- **Knob labels in the Controls panel** are aligned right, against the controls they name.
+
 ## [0.17.1] - 2026-12-07
 
 - **The Interactions list of plays** is widened by its edge, and a long play name wraps instead of being cut short.
