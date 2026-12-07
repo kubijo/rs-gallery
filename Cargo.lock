@@ -1799,7 +1799,7 @@ dependencies = [
 
 [[package]]
 name = "gallery"
-version = "0.17.1"
+version = "0.17.2"
 dependencies = [
  "anstream",
  "anstyle",
@@ -1881,7 +1881,7 @@ dependencies = [
 
 [[package]]
 name = "gallery-build"
-version = "0.17.1"
+version = "0.17.2"
 dependencies = [
  "camino",
  "cargo_metadata",
@@ -1894,7 +1894,7 @@ dependencies = [
 
 [[package]]
 name = "gallery-macros"
-version = "0.17.1"
+version = "0.17.2"
 dependencies = [
  "heck",
  "prettyplease",
