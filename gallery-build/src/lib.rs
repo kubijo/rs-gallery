@@ -32,6 +32,49 @@ pub struct Config {
     pub record: Record,
     pub render: Render,
     pub plays: Plays,
+    pub kotlin: Option<Kotlin>,
+}
+
+/// `[kotlin]`: the Gradle module a catalog's composables are in,
+/// and the runtimes that build and draw them, both the catalog's own.
+///
+/// Its paths are relative to the config, and whether they
+/// or `module` name anything is not checked here:
+/// a scenes `build.rs` reads them too,
+/// and builds without needing either.
+#[derive(Clone, PartialEq, Eq, Debug, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Kotlin {
+    /// The Gradle build's directory.
+    pub project: Utf8PathBuf,
+    /// The module's Gradle path, such as `:catalog`.
+    pub module: String,
+    /// The home of the JDK that runs Gradle,
+    /// compiles the module and draws its composables.
+    pub jdk: Runtime,
+    /// The `gradle` or `gradlew` to build with.
+    pub gradle: Runtime,
+    #[serde(default)]
+    pub jvm_args: Vec<String>,
+    /// Seconds a composable has to return
+    /// in before it is stopped; 0 for ever.
+    #[serde(default = "Kotlin::hang")]
+    pub hang: u32,
+}
+
+impl Kotlin {
+    const fn hang() -> u32 {
+        10
+    }
+}
+
+/// Where a catalog says one of its runtimes is.
+#[derive(Clone, PartialEq, Eq, Debug, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Runtime {
+    /// The environment variable that holds its path.
+    Env(String),
+    Path(Utf8PathBuf),
 }
 
 /// `[render]`: how every shot is drawn,
@@ -460,6 +503,7 @@ struct Declared {
     render: Render,
     #[serde(default)]
     plays: Plays,
+    kotlin: Option<Kotlin>,
 }
 
 fn default_title() -> String {
@@ -470,12 +514,31 @@ impl Config {
     /// # Errors
     /// If the path cannot be canonicalised, read, or parsed — each naming the path.
     pub fn read(path: &Utf8Path) -> Result<Self, String> {
+        let (path, text) = Self::text(path)?;
+        Self::parse(path, &text)
+    }
+
+    /// What the file at `path` reads, and its canonical path:
+    /// what [`parse`](Self::parse) takes.
+    ///
+    /// # Errors
+    /// If the path cannot be canonicalised or read, naming it.
+    pub fn text(path: &Utf8Path) -> Result<(Utf8PathBuf, String), String> {
         let path = path
             .canonicalize_utf8()
             .map_err(|e| format!("config `{path}`: {e}"))?;
         let text = fs::read_to_string(&path).map_err(|e| format!("read `{path}`: {e}"))?;
+        Ok((path, text))
+    }
+
+    /// The config that the file at `path` holds when it reads `text`.
+    /// `path` is taken as canonical.
+    ///
+    /// # Errors
+    /// If it cannot be parsed, naming the path.
+    pub fn parse(path: Utf8PathBuf, text: &str) -> Result<Self, String> {
         let declared: Declared =
-            toml::from_str(&text).map_err(|e| format!("parse `{path}`: {e}"))?;
+            toml::from_str(text).map_err(|e| format!("parse `{path}`: {e}"))?;
         let dir = path.parent().unwrap_or(Utf8Path::new("."));
         let globs = declared
             .scene_globs
@@ -541,6 +604,7 @@ impl Config {
             record,
             render: declared.render,
             plays: declared.plays,
+            kotlin: declared.kotlin,
             path,
         })
     }
@@ -573,15 +637,45 @@ fn resolve_glob(config_dir: &Utf8Path, glob: &str) -> String {
 ///
 /// The globs come from `gallery.toml` — the one `GALLERY_CONFIG` names when the launcher was pointed
 /// elsewhere, otherwise the one beside `CARGO_MANIFEST_DIR` — so a bare `cargo build` finds the scenes
-/// a launcher run finds. A config missing or unparseable finds nothing rather than failing the build:
-/// a crate part-way through `cargo generate` has placeholders where its globs will be.
+/// a launcher run finds.
+///
+/// Where there is no config, there are no scenes. One that can't be read fails the build:
+/// a dylib without scenes would replace the last good one.
+/// Neither matters where `GALLERY_SCENE_GLOBS` has the globs.
 pub fn discover_from_env() {
     println!("cargo:rerun-if-env-changed=GALLERY_CONFIG");
     println!("cargo:rerun-if-env-changed=GALLERY_SCENE_GLOBS");
-    let config = Config::read(&config_path()).ok();
-    let output = config.and_then(|config| config.tests.output);
-    discover_beside(output.as_deref(), env_globs());
+    let path = config_path();
+    let given = env_globs();
+    let config = if given.is_some() {
+        Config::read(&path).ok()
+    } else {
+        println!("cargo:rerun-if-changed={path}");
+        config_at(&path).unwrap_or_else(|why| {
+            eprintln!("gallery: {why}");
+            // A host in the scenes' crate can't be built to run `--check-updates`.
+            eprintln!(
+                "This is gallery {}. A newer one may accept it: {}/blob/main/CHANGELOG.md",
+                env!("CARGO_PKG_VERSION"),
+                env!("CARGO_PKG_REPOSITORY")
+            );
+            std::process::exit(1)
+        })
+    };
+    let (globs, output) = config
+        .map(|config| (config.globs, config.tests.output))
+        .unwrap_or_default();
+    discover_beside(output.as_deref(), given.unwrap_or(globs));
     warn_on_shared_rlibs();
+}
+
+/// The config at `path`, if there is one.
+fn config_at(path: &Utf8Path) -> Result<Option<Config>, String> {
+    if path.exists() {
+        Config::read(path).map(Some)
+    } else {
+        Ok(None)
+    }
 }
 
 /// Warns when historical builds suggest a `cdylib` path dependency's rlib may be shared.
@@ -709,23 +803,12 @@ fn rlib_builds(profile: &Utf8Path, dep: &Cdylib) -> usize {
         .count()
 }
 
-fn env_globs() -> Vec<String> {
-    // `GALLERY_SCENE_GLOBS` still wins where something sets it: what a pinned consumer passes
-    // by hand, and what a launcher from before `GALLERY_CONFIG` passes itself.
-    match env::var("GALLERY_SCENE_GLOBS") {
-        Ok(raw) if !raw.trim().is_empty() => raw
-            .lines()
-            .filter(|line| !line.is_empty())
-            .map(str::to_owned)
-            .collect(),
-        _ => {
-            let path = config_path();
-            println!("cargo:rerun-if-changed={path}");
-            Config::read(&path)
-                .map(|config| config.globs)
-                .unwrap_or_default()
-        }
-    }
+/// The globs of `GALLERY_SCENE_GLOBS`, which win over the config's where something sets it:
+/// a pinned consumer by hand, or a launcher from before `GALLERY_CONFIG`.
+fn env_globs() -> Option<Vec<String>> {
+    let raw = env::var("GALLERY_SCENE_GLOBS").ok()?;
+    let globs = raw.lines().filter(|line| !line.is_empty());
+    (!raw.trim().is_empty()).then(|| globs.map(str::to_owned).collect())
 }
 
 fn config_path() -> Utf8PathBuf {
@@ -1250,6 +1333,27 @@ mod tests {
     }
 
     #[test]
+    fn a_kotlin_table_takes_a_runtime_from_a_variable_or_a_path() {
+        let kotlin = toml::toml! {
+            project = "ui"
+            module = ":catalog"
+            jdk.env = "JAVA_HOME"
+            gradle.path = "ui/gradlew"
+        };
+        let tables = toml::Table::from_iter([("kotlin".to_owned(), kotlin.into())]);
+        let config = config_with("kotlin", &[], tables).expect("a readable config");
+        let expected = Kotlin {
+            project: "ui".into(),
+            module: ":catalog".to_owned(),
+            jdk: Runtime::Env("JAVA_HOME".to_owned()),
+            gradle: Runtime::Path("ui/gradlew".into()),
+            jvm_args: Vec::new(),
+            hang: 10,
+        };
+        assert_eq!(config.kotlin, Some(expected));
+    }
+
+    #[test]
     fn a_snapshots_table_sets_the_budget_and_one_per_renderer_over_it() {
         let config = read_config(
             "snapshots",
@@ -1657,12 +1761,14 @@ mod tests {
         );
     }
 
-    /// A config that isn't there yet finds nothing rather than failing the build,
-    /// which is a crate part-way through `cargo generate`.
     #[test]
-    fn a_config_that_cannot_be_read_is_not_fatal() {
+    fn a_build_goes_without_a_config_but_not_with_a_broken_one() {
         let root = tree("no-config", &["placeholder"]);
-        assert!(Config::read(&root.join("gallery.toml")).is_err());
+        let path = root.join("gallery.toml");
+        assert!(config_at(&path).is_ok_and(|config| config.is_none()));
+        fs::write(&path, "scene_globs = [").expect("written");
+        let error = config_at(&path).err().expect("a config that can't be read");
+        assert!(error.contains("gallery.toml"), "{error}");
     }
 
     /// The generated file is `include!`d, so rewriting it with identical bytes recompiles the crate

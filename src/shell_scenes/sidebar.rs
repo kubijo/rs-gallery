@@ -2,7 +2,7 @@
 
 use gallery::prelude::*;
 
-use super::shell_stage;
+use super::{panel_stage, shell_stage};
 
 use crate::{Collapsed, Manifest, SceneGroupMeta, Sidebar, build_tree, render_node, svg::Icons};
 
@@ -30,7 +30,7 @@ fn tree(ctx: &mut SceneCtx, ui: &mut Ui) {
         groups,
     });
 
-    let selected = ui.id().with("shell-scenes-selected");
+    let selected = ui.scope_id().with("shell-scenes-selected");
     let mut chosen = ui.data(|d| d.get_temp::<String>(selected));
     ICONS.with(|icons| {
         let sidebar = Sidebar {
@@ -57,9 +57,7 @@ fn tree(ctx: &mut SceneCtx, ui: &mut Ui) {
 #[scene("nothing matches")]
 fn nothing_matches(ctx: &mut SceneCtx, ui: &mut Ui) {
     let filter = ctx.text("filter", "asdfasd").get();
-    shell_stage(ctx, ui, egui::vec2(260.0, 120.0), |ui| {
-        ui.painter()
-            .rect_filled(ui.max_rect(), 0.0, crate::theme::surface::PANEL);
+    panel_stage(ctx, ui, egui::vec2(260.0, 120.0), |ui| {
         egui::Frame::NONE
             .inner_margin(crate::theme::space::PANEL)
             .show(ui, |ui| crate::no_scene_matches(ui, &filter));
@@ -72,9 +70,7 @@ fn nothing_matches(ctx: &mut SceneCtx, ui: &mut Ui) {
 fn search(ctx: &mut SceneCtx, ui: &mut Ui) {
     let query = ctx.text("query", "dial").get();
     ICONS.with(|icons| {
-        shell_stage(ctx, ui, egui::vec2(260.0, 128.0), |ui| {
-            ui.painter()
-                .rect_filled(ui.max_rect(), 0.0, crate::theme::surface::PANEL);
+        panel_stage(ctx, ui, egui::vec2(260.0, 128.0), |ui| {
             ui.spacing_mut().item_spacing.y = crate::theme::space::ITEM;
             ui.add_space(crate::theme::space::ITEM);
             for (at, (seed, focused)) in
@@ -82,7 +78,7 @@ fn search(ctx: &mut SceneCtx, ui: &mut Ui) {
                     .into_iter()
                     .enumerate()
             {
-                let id = ui.id().with(("shell-scenes-search", at));
+                let id = ui.scope_id().with(("shell-scenes-search", at));
                 if focused {
                     ui.memory_mut(|memory| memory.request_focus(id));
                 }

@@ -122,6 +122,7 @@ fn what_groups_others_is_passed_over_only_when_it_says_nothing_itself() {
             for role in [
                 Role::Unknown,
                 Role::GenericContainer,
+                Role::Pane,
                 Role::Splitter,
                 Role::ScrollBar,
             ] {
@@ -137,7 +138,12 @@ fn what_groups_others_is_passed_over_only_when_it_says_nothing_itself() {
                 say(node);
             });
         }
-        for role in [Role::GenericContainer, Role::Splitter, Role::ScrollBar] {
+        for role in [
+            Role::GenericContainer,
+            Role::Pane,
+            Role::Splitter,
+            Role::ScrollBar,
+        ] {
             node(ui, |node| {
                 node.set_role(role);
                 node.set_numeric_value(0.5);
@@ -162,6 +168,7 @@ fn what_groups_others_is_passed_over_only_when_it_says_nothing_itself() {
             { "required": true },
             { "description": "a description" },
             { "role": "GenericContainer", "numeric_value": 0.5 },
+            { "role": "Pane", "numeric_value": 0.5 },
             { "role": "Splitter", "numeric_value": 0.5 },
             { "role": "ScrollBar", "numeric_value": 0.5 },
         ])
@@ -190,7 +197,7 @@ fn cards(ui: &mut egui::Ui, focused: &str) {
     for name in ["one", "two"] {
         let card = ui.scope_builder(
             egui::UiBuilder::new()
-                .id(egui::Id::new(name))
+                .scope_id(egui::Id::unique(name))
                 .sense(egui::Sense::click()),
             |ui| ui.label(name),
         );
@@ -440,7 +447,14 @@ fn a_widget_gone_by_the_last_look_leaves_nothing_of_an_earlier_one() {
 /// Labelled by a widget never drawn.
 fn dangling(_: &mut SceneCtx<'_>, ui: &mut egui::Ui) {
     ui.text_edit_singleline(&mut String::new())
-        .labelled_by(egui::Id::new("nowhere"));
+        .labelled_by(egui::Id::unique("nowhere"));
+}
+
+fn labelled_by_a_hidden_one(_: &mut SceneCtx<'_>, ui: &mut egui::Ui) {
+    let label = ui.add_visible(false, egui::Label::new("Name"));
+    ui.text_edit_singleline(&mut String::new())
+        .labelled_by(label.id);
+    _ = ui.button("Save");
 }
 
 /// [`dangling`] until past the passes a shot draws before its play begins.
@@ -451,10 +465,10 @@ fn dangling_at_first(ctx: &mut SceneCtx<'_>, ui: &mut egui::Ui) {
     _ = ui.button("Save");
 }
 
-const DANGLES: &str = "labelled by one not drawn this frame";
+const DANGLES: &str = "labelled by one hidden or not drawn this frame";
 
 #[test]
-fn a_widget_labelled_by_one_not_drawn_fails_saying_so() {
+fn a_widget_labelled_by_one_hidden_or_not_drawn_fails_saying_so() {
     fn matches_a_widget(p: &mut Play<'_>) -> PlayResult {
         p.expect("Save").within(2).to_exist()
     }
@@ -470,8 +484,15 @@ fn a_widget_labelled_by_one_not_drawn_fails_saying_so() {
             Ok(())
         })
     }
-    for run in [canvas as PlayFn, matches_a_widget, is_absent, clicks, gets] {
-        let (manifest, plays) = catalog(dangling, &[("greets", run)]);
+    for (scene, run) in [
+        (dangling as SceneFn, canvas as PlayFn),
+        (dangling, matches_a_widget),
+        (dangling, is_absent),
+        (dangling, clicks),
+        (dangling, gets),
+        (labelled_by_a_hidden_one, clicks),
+    ] {
+        let (manifest, plays) = catalog(scene, &[("greets", run)]);
         let dir = scratch("tree-dangling");
         let snapshots = Snapshots {
             dir: Some(dir.join("refs")),

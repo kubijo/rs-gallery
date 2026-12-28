@@ -1,0 +1,47 @@
+# `just demo::embeds`: composables as they are, and two recorded.
+# No `out`: the check passes one per renderer under .tmp/embeds/.
+report = "report.json"
+size = "400x300"
+scale = 2
+
+[[shot]]
+name = "button"
+scene = "compose_button::Knobs"
+
+[[shot]]
+name = "button-disabled"
+scene = "compose_button::Knobs"
+knobs = { enabled = false, density = "Roomy" }
+
+[[shot]]
+name = "setting-on"
+scene = "compose::Setting"
+knobs = { on = true }
+
+[[shot]]
+name = "text"
+scene = "compose::Text"
+
+[[shot]]
+name = "grey"
+scene = "compose_rendering::Grey"
+
+[[shot]]
+name = "between-widgets"
+scene = "compose_rendering::Between Widgets"
+
+[[shot]]
+name = "spinner"
+scene = "compose_time::Spinner"
+record = { fps = 20, seconds = 1, format = "apng" }
+
+[[shot]]
+name = "button-pressed"
+scene = "compose_button::Knobs"
+play = "a_callback_writes_a_knob"
+record = { fps = 30, format = "mp4" }
+
+[[shot]]
+name = "list-scrolled"
+scene = "compose::List"
+play = "a_list_scrolls_under_the_pointer"

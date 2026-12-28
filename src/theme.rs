@@ -11,6 +11,8 @@
 //! is what every capture is drawn on, so it changes only with
 //! the captures, and [`chrome`] stops at the canvas's edge.
 
+use std::sync::Arc;
+
 /// What things sit on.
 pub(crate) mod surface {
     use egui::Color32;
@@ -28,6 +30,13 @@ pub(crate) mod surface {
     pub(crate) const HEADER: Color32 = Color32::from_gray(0x26);
     /// Popups, menus and the shell's own windows.
     pub(crate) const RAISED: Color32 = Color32::from_gray(0x3c);
+    /// Under a popup, to part it from what it covers.
+    pub(crate) const POPUP_SHADOW: egui::Shadow = egui::Shadow {
+        offset: [2, 4],
+        blur: 8,
+        spread: 0,
+        color: Color32::from_black_alpha(96),
+    };
     /// Fields and wells, a step under what holds them.
     pub(crate) const SUNKEN: Color32 = Color32::from_gray(0x24);
     /// A filled control at rest.
@@ -194,23 +203,98 @@ pub(crate) fn lit(accent: egui::Color32) -> egui::Color32 {
     mix(accent, egui::Color32::WHITE, 0.15)
 }
 
-/// The shell's look on `ui` and all it holds: [`chrome_visuals`], and its text in the shell's face.
+/// The shell's look on `ui` and all it holds,
+/// and on what opens over it while the [`Look`] lives.
 /// The canvas puts the catalog's own style back before a scene draws.
-pub(crate) fn chrome(ui: &mut egui::Ui) {
-    chrome_visuals(ui.visuals_mut());
-    let family = shell_family(ui, crate::fonts::SHELL);
-    for (style, font) in &mut ui.style_mut().text_styles {
+pub(crate) fn chrome(ui: &mut egui::Ui) -> Look {
+    let family = shell_family(ui.ctx(), crate::fonts::SHELL);
+    dress(ui.style_mut(), &family);
+    Look::over(ui.ctx(), &family)
+}
+
+fn dress(style: &mut egui::Style, family: &egui::FontFamily) {
+    chrome_visuals(&mut style.visuals);
+    style.override_font_id = None;
+    style.override_text_style = None;
+    // The shell's bars are laid out for these sizes.
+    style.text_styles = egui::style::default_text_styles();
+    for (style, font) in &mut style.text_styles {
         if *style != egui::TextStyle::Monospace {
             font.family = family.clone();
         }
     }
 }
 
+/// The shell's look on the context, whose style egui gives
+/// to tooltips, popups and dialogs whatever they open over.
+/// The catalog's comes back as this is dropped.
+#[must_use = "what opens over the shell has its look only while this lives"]
+pub(crate) struct Look {
+    ctx: egui::Context,
+    /// By theme: the catalog's styles,
+    /// or the shell's while a scene draws.
+    aside: [Arc<egui::Style>; 2],
+}
+
+pub(crate) const THEMES: [egui::Theme; 2] = [egui::Theme::Dark, egui::Theme::Light];
+
+impl Look {
+    fn over(ctx: &egui::Context, family: &egui::FontFamily) -> Self {
+        let aside = THEMES.map(|theme| {
+            let mut style = ctx.style_of(theme);
+            let on_popups = Arc::make_mut(&mut style);
+            dress(on_popups, family);
+            raise(&mut on_popups.visuals);
+            style
+        });
+        let ctx = ctx.clone();
+        let mut look = Self { ctx, aside };
+        look.swap();
+        look
+    }
+
+    /// Have `draw` find the catalog's style on the context,
+    /// and keep what it changes there.
+    pub(crate) fn lifted<R>(&mut self, draw: impl FnOnce() -> R) -> R {
+        self.swap();
+        let drawn = draw();
+        self.swap();
+        drawn
+    }
+
+    fn swap(&mut self) {
+        for (theme, aside) in THEMES.into_iter().zip(&mut self.aside) {
+            let shown = self.ctx.style_of(theme);
+            show_numbers_as(aside, shown.visuals.numeric_color_space);
+            self.ctx
+                .set_style_of(theme, std::mem::replace(aside, shown));
+        }
+    }
+}
+
+impl Drop for Look {
+    fn drop(&mut self) {
+        self.swap();
+    }
+}
+
+/// Carry over whether a colour picker shows U8 or F,
+/// a reader's choice that egui keeps on the context's styles.
+pub(crate) fn show_numbers_as(
+    style: &mut Arc<egui::Style>,
+    numbers: egui::style::NumericColorSpace,
+) {
+    if style.visuals.numeric_color_space != numbers {
+        Arc::make_mut(style).visuals.numeric_color_space = numbers;
+    }
+}
+
 /// The shell's font family `name`, or egui's proportional one
-/// where a catalog set fonts of its own without it: egui panics over a family it has no fonts for.
-pub(crate) fn shell_family(ui: &egui::Ui, name: &str) -> egui::FontFamily {
+/// where a catalog set fonts of its own without it:
+/// egui draws only boxes in a family it has no fonts for.
+pub(crate) fn shell_family(ctx: &egui::Context, name: &str) -> egui::FontFamily {
     let family = egui::FontFamily::Name(name.into());
-    if ui.fonts(|fonts| fonts.families().contains(&family)) {
+    if ctx.fonts(|fonts| fonts.families().contains(&family)) {
         family
     } else {
         egui::FontFamily::Proportional
@@ -222,8 +306,14 @@ pub(crate) fn shell_family(ui: &egui::Ui, name: &str) -> egui::FontFamily {
 fn chrome_visuals(visuals: &mut egui::Visuals) {
     visuals.panel_fill = surface::PANEL;
     visuals.window_fill = surface::RAISED;
+    visuals.window_stroke = egui::Stroke::new(1.0, surface::RAISED);
+    visuals.menu_corner_radius = egui::CornerRadius::same(size::CONTROL_RADIUS);
+    visuals.popup_shadow = surface::POPUP_SHADOW;
+    visuals.override_text_color = None;
+    visuals.button_frame = true;
     visuals.extreme_bg_color = surface::SUNKEN;
-    visuals.code_bg_color = surface::SUNKEN;
+    visuals.text_edit_bg_color = None;
+    visuals.code.bg_color = surface::SUNKEN;
     visuals.faint_bg_color = state::STRIPE;
     visuals.hyperlink_color = accent::FOCUS;
     visuals.selection.bg_fill = state::SELECTED;
@@ -253,6 +343,23 @@ fn chrome_visuals(visuals: &mut egui::Visuals) {
     }
 }
 
+/// Controls as far off a popup as [`chrome_visuals`] has them off a panel.
+fn raise(visuals: &mut egui::Visuals) {
+    const STEP: u8 = surface::RAISED.r() - surface::PANEL.r();
+    let raised = |fill: egui::Color32| egui::Color32::from_gray(fill.r() + STEP);
+    visuals.selection.bg_fill = raised(visuals.selection.bg_fill);
+    let widgets = &mut visuals.widgets;
+    for look in [
+        &mut widgets.inactive,
+        &mut widgets.hovered,
+        &mut widgets.active,
+        &mut widgets.open,
+    ] {
+        look.bg_fill = raised(look.bg_fill);
+        look.weak_bg_fill = raised(look.weak_bg_fill);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use egui::Color32;
@@ -263,6 +370,58 @@ mod tests {
     fn off(a: Color32, b: Color32) -> u8 {
         let (a, b) = (a.to_array(), b.to_array());
         (0..4).map(|at| a[at].abs_diff(b[at])).max().unwrap_or(0)
+    }
+
+    #[test]
+    fn the_context_has_the_catalogs_style_only_while_a_scene_draws_and_keeps_its_changes() {
+        let ctx = egui::Context::default();
+        let fills = || THEMES.map(|theme| ctx.style_of(theme).visuals.window_fill);
+        let (catalogs, shells) = (fills(), [surface::RAISED; 2]);
+        let changed = [Color32::RED, Color32::BLUE];
+        assert!(!catalogs.contains(&shells[0]), "or this says nothing");
+        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let mut look = chrome(ui);
+            assert_eq!(fills(), shells);
+            look.lifted(|| {
+                assert_eq!(fills(), catalogs);
+                for (theme, fill) in THEMES.into_iter().zip(changed) {
+                    ctx.style_mut_of(theme, |style| style.visuals.window_fill = fill);
+                }
+            });
+            assert_eq!(fills(), shells);
+        });
+        output.textures_delta.clear();
+        assert_eq!(fills(), changed);
+    }
+
+    #[test]
+    fn a_popup_and_its_controls_are_the_shells_whatever_the_catalogs_are() {
+        let ctx = egui::Context::default();
+        ctx.style_mut_of(egui::Theme::Light, |style| {
+            style.visuals.override_text_color = Some(Color32::RED);
+            style.visuals.text_edit_bg_color = Some(Color32::WHITE);
+            style.visuals.button_frame = false;
+            style.override_text_style = Some(egui::TextStyle::Small);
+            style.text_styles.clear();
+        });
+        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let _look = chrome(ui);
+            let [dark, light] = THEMES.map(|theme| {
+                let style = ctx.style_of(theme);
+                let visuals = &style.visuals;
+                let fonts = (style.text_styles.clone(), style.override_text_style.clone());
+                let field = (visuals.text_color(), visuals.text_edit_bg_color());
+                let fill = visuals.widgets.inactive.weak_bg_fill;
+                let button = visuals.button_frame.then_some(fill);
+                (egui::Frame::popup(&style), (fonts, field), button)
+            });
+            assert_eq!(dark, light);
+            let (popup, _, button) = dark;
+            assert_eq!(popup.corner_radius, egui::CornerRadius::ZERO);
+            let lighter = button.is_some_and(|fill| fill.r() > surface::CONTROL.r());
+            assert!(lighter, "a button stands out on a popup: {button:?}");
+        });
+        output.textures_delta.clear();
     }
 
     #[test]

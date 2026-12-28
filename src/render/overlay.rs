@@ -257,7 +257,7 @@ impl eframe::App for OverlayApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         if let Some(corner) = self.corner.filter(|_| self.shown.panel()) {
-            egui::Area::new(egui::Id::new("gallery-input"))
+            egui::Area::new(egui::Id::unique("gallery-input"))
                 .anchor(corner.align(), corner_offset(corner))
                 .order(egui::Order::Foreground)
                 .show(&ctx, |ui| {
@@ -271,7 +271,7 @@ impl eframe::App for OverlayApp {
         if let Some(at) = self.shown.pointer {
             let painter = ctx.layer_painter(egui::LayerId::new(
                 egui::Order::Tooltip,
-                egui::Id::new("gallery-pointer"),
+                egui::Id::unique("gallery-pointer"),
             ));
             let pressed = self.shown.buttons.contains(&true);
             self.cursor.paint(&painter, at, pressed);

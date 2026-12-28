@@ -295,6 +295,12 @@ impl Interactions {
         self.bridge.spans()
     }
 
+    /// Tells of the play even once its window is gone.
+    #[cfg(test)]
+    pub(crate) fn bridge(&self) -> Bridge {
+        self.bridge.clone()
+    }
+
     /// Whether the play has the window's pointer and keys.
     pub(crate) fn has_window(&self) -> bool {
         self.bridge.has_window()
@@ -579,7 +585,7 @@ pub(crate) fn render_interactions(
         });
     // A gutter parts the list from the run beside it, as between any two panels.
     let widest = (ui.available_width() / 2.0).max(PLAYS_LIST_LEAST_W);
-    egui::Panel::left(ui.id().with("gallery-plays"))
+    egui::Panel::left(ui.scope_id().with("gallery-plays"))
         .resizable(true)
         .default_size(PLAYS_LIST_W)
         .size_range(PLAYS_LIST_LEAST_W..=widest)
@@ -642,9 +648,8 @@ fn render_plays(ui: &mut egui::Ui, plays: &mut Interactions, key: &str, icons: &
                 .round_to_pixels(ui.pixels_per_point())
         };
         let picked = picked.on_hover_cursor(egui::CursorIcon::PointingHand);
-        picked.widget_info(|| {
-            egui::WidgetInfo::selected(egui::WidgetType::SelectableLabel, true, selected, &title)
-        });
+        picked
+            .widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, selected, &title));
         let visuals = ui.style().interact_selectable(&picked, selected);
         // Over its run button too, which takes the hover from the row under it.
         let over = ui.rect_contains_pointer(row);
@@ -688,7 +693,7 @@ fn render_plays(ui: &mut egui::Ui, plays: &mut Interactions, key: &str, icons: &
             let going = !plays.paused();
             bouncing_dots(&end, run_at.center(), text::ON_FILL, going);
             response.widget_info(|| {
-                egui::WidgetInfo::labeled(egui::WidgetType::Label, true, format!("Running {title}"))
+                egui::WidgetInfo::labeled(egui::Role::Label, true, format!("Running {title}"))
             });
             response.on_hover_text("Running on the canvas now");
             continue;
@@ -712,8 +717,9 @@ fn bouncing_dots(ui: &egui::Ui, centre: egui::Pos2, ink: egui::Color32, going: b
     const ROUND: f64 = 0.9;
     /// How far behind the dot before it each starts, as a share of a round.
     const LAG: f64 = 0.15;
-    // Often enough to read as motion, a good deal below the display's rate.
-    const FRAME: std::time::Duration = std::time::Duration::from_millis(33);
+    // Often enough to read as motion, at half the rate of a 60 Hz display:
+    // the frame after this wait comes at the display's next refresh.
+    const FRAME: std::time::Duration = std::time::Duration::from_millis(17);
     let now = ui.input(|input| input.time);
     for at in 0..3_u8 {
         let across = APART * (f32::from(at) - 1.0);
@@ -1108,9 +1114,9 @@ fn log_row(
     let said = line(entry).text().to_owned();
     response.widget_info(|| {
         if step {
-            egui::WidgetInfo::labeled(egui::WidgetType::Button, seekable, &said)
+            egui::WidgetInfo::labeled(egui::Role::Button, seekable, &said)
         } else {
-            egui::WidgetInfo::labeled(egui::WidgetType::Label, true, &said)
+            egui::WidgetInfo::labeled(egui::Role::Label, true, &said)
         }
     });
     let hovered = step && seekable && response.hovered();
@@ -1366,7 +1372,11 @@ mod tests {
             output.textures_delta.clear();
             let repaint = output.viewport_output[&egui::ViewportId::ROOT].repaint_delay;
             (
-                shown[&path].texture.as_ref().expect("readable").size(),
+                shown[&path]
+                    .texture
+                    .as_ref()
+                    .expect("readable")
+                    .resolution(),
                 repaint,
             )
         };

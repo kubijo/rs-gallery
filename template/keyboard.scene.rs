@@ -28,8 +28,7 @@ fn capture(ui: &mut Ui) {
     });
 
     let (rect, response) = ui.allocate_exact_size(egui::vec2(360.0, 90.0), egui::Sense::click());
-    response
-        .widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Other, true, "Key capture"));
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Unknown, true, "Key capture"));
     if response.clicked() {
         response.request_focus();
     }
@@ -118,7 +117,7 @@ fn capture(ui: &mut Ui) {
         egui::Color32::WHITE,
     );
     ui.interact(rect, response.id.with("last-key"), egui::Sense::hover())
-        .widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, &last_key_label));
+        .widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, &last_key_label));
     ui.add_space(6.0);
     ui.label(format!(
         "Tab: {}   Shift+Tab: {}   Escape: {}",

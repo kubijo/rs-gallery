@@ -16,9 +16,10 @@ use std::collections::HashMap;
 
 use eframe::egui_wgpu::{self, wgpu};
 
-/// Each scene's cached wgpu render targets
-/// ([`SceneCtx::render_pass`](crate::SceneCtx::render_pass)), keyed by scene identity —
-/// one per call site, in the order the scene makes them.
+/// Each scene's cached wgpu render targets, keyed by scene identity:
+/// one per [`render_pass`](crate::SceneCtx::render_pass)
+/// or [`compose_stage`](crate::SceneCtx::compose_stage)
+/// call site, in the order the scene makes them.
 pub(crate) type PassStore = HashMap<String, Vec<PassTarget>>;
 
 /// A scene's cached target: the colour texture egui shows, and the depth buffer that is the whole
@@ -26,7 +27,8 @@ pub(crate) type PassStore = HashMap<String, Vec<PassTarget>>;
 /// since a `TextureId` cannot be freed.
 pub(crate) struct PassTarget {
     color: wgpu::TextureView,
-    depth: wgpu::TextureView,
+    /// `None` for one Skia draws into.
+    depth: Option<wgpu::TextureView>,
     tex_id: egui::TextureId,
     size: [u32; 2],
 }
@@ -34,7 +36,11 @@ pub(crate) struct PassTarget {
 impl PassTarget {
     /// Views alone come back: a `TextureView` holds its texture, so nothing is freed
     /// when the handle created here goes out of scope.
-    fn planes(device: &wgpu::Device, size: [u32; 2]) -> (wgpu::TextureView, wgpu::TextureView) {
+    fn planes(
+        device: &wgpu::Device,
+        size: [u32; 2],
+        depth: bool,
+    ) -> (wgpu::TextureView, Option<wgpu::TextureView>) {
         let extent = wgpu::Extent3d {
             width: size[0],
             height: size[1],
@@ -54,24 +60,33 @@ impl PassTarget {
                 })
                 .create_view(&wgpu::TextureViewDescriptor::default())
         };
+        let shown = wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING;
+        if !depth {
+            // Skia refuses a texture it can't copy from and to:
+            // some of its blends read what is under them.
+            let copied = wgpu::TextureUsages::COPY_SRC | wgpu::TextureUsages::COPY_DST;
+            let color = plane("gallery Compose stage", ScenePass::FORMAT, shown | copied);
+            return (color, None);
+        }
         (
-            plane(
-                "gallery scene pass colour",
-                ScenePass::FORMAT,
-                wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
-            ),
-            plane(
+            plane("gallery scene pass colour", ScenePass::FORMAT, shown),
+            Some(plane(
                 "gallery scene pass depth",
                 ScenePass::DEPTH_FORMAT,
                 wgpu::TextureUsages::RENDER_ATTACHMENT,
-            ),
+            )),
         )
     }
 
-    fn new(device: &wgpu::Device, renderer: &mut egui_wgpu::Renderer, size: [u32; 2]) -> Self {
-        let (color, depth) = Self::planes(device, size);
-        // Nearest, so a texture shown at its own size is the pixels the scene drew
-        // rather than a filtered version of them.
+    fn new(
+        device: &wgpu::Device,
+        renderer: &mut egui_wgpu::Renderer,
+        size: [u32; 2],
+        depth: bool,
+    ) -> Self {
+        let (color, depth) = Self::planes(device, size, depth);
+        // Nearest, so a texture shown at its own size is the pixels
+        // the scene drew rather than a filtered version of them.
         let tex_id = renderer.register_native_texture(device, &color, wgpu::FilterMode::Nearest);
         Self {
             color,
@@ -88,8 +103,9 @@ impl PassTarget {
         device: &wgpu::Device,
         renderer: &mut egui_wgpu::Renderer,
         size: [u32; 2],
+        depth: bool,
     ) {
-        let (color, depth) = Self::planes(device, size);
+        let (color, depth) = Self::planes(device, size, depth);
         renderer.update_egui_texture_from_wgpu_texture(
             device,
             &color,
@@ -200,18 +216,10 @@ impl WgpuDeps<'_> {
         size: [u32; 2],
         draw: impl FnOnce(&mut ScenePass<'_>),
     ) -> egui::TextureId {
+        self.ready(at, size, true);
         let (device, queue) = (&self.state.device, &self.state.queue);
-        {
-            let mut renderer = self.state.renderer.write();
-            while self.targets.len() <= at {
-                self.targets
-                    .push(PassTarget::new(device, &mut renderer, size));
-            }
-            if self.targets[at].size != size {
-                self.targets[at].resize(device, &mut renderer, size);
-            }
-        }
         let target = &self.targets[at];
+        let depth = target.depth.as_ref().expect("BUG: readied with one");
 
         let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
             label: Some("gallery scene pass"),
@@ -232,7 +240,7 @@ impl WgpuDeps<'_> {
                         depth_slice: None,
                     })],
                     depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                        view: &target.depth,
+                        view: depth,
                         depth_ops: Some(wgpu::Operations {
                             // The far plane, so the nearest surface at each pixel wins.
                             load: wgpu::LoadOp::Clear(1.0),
@@ -253,5 +261,121 @@ impl WgpuDeps<'_> {
         }
         queue.submit(std::iter::once(encoder.finish()));
         target.tex_id
+    }
+
+    /// [`Self::render`] for Skia, which draws on wgpu's own Vulkan device:
+    /// `paint` has it clear and draw into the texture it is given,
+    /// a colour attachment before and after.
+    ///
+    /// `paint` is not called while the target still holds
+    /// what was painted into it, unless that is `stale`.
+    ///
+    /// # Errors
+    /// `paint`'s own.
+    #[cfg(feature = "kotlin")]
+    pub(crate) fn render_skia<E>(
+        &mut self,
+        at: usize,
+        size: [u32; 2],
+        stale: bool,
+        paint: impl FnOnce(&wgpu::Texture) -> Result<(), E>,
+    ) -> Result<egui::TextureId, E> {
+        let fresh = self.ready(at, size, false);
+        let PassTarget { color, tex_id, .. } = &self.targets[at];
+        if fresh || stale {
+            self.submit(|encoder| {
+                // Makes it that attachment, and tells wgpu it has content:
+                // wgpu zeroes a texture it never saw written.
+                encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("gallery Compose stage"),
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                        view: color,
+                        resolve_target: None,
+                        ops: wgpu::Operations {
+                            load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                            store: wgpu::StoreOp::Store,
+                        },
+                        depth_slice: None,
+                    })],
+                    ..Default::default()
+                });
+            });
+            let painted = paint(color.texture());
+            self.submit(|encoder| {
+                // wgpu knows nothing of what Skia submitted,
+                // and could free the texture under it.
+                //
+                // It keeps one for as long as its own last use
+                // runs, which is queued behind Skia's.
+                let shown = wgpu::TextureTransition {
+                    texture: color.texture(),
+                    selector: None,
+                    state: wgpu::TextureUses::RESOURCE,
+                };
+                encoder.transition_resources(std::iter::empty(), std::iter::once(shown));
+            });
+            painted?;
+        }
+        Ok(*tex_id)
+    }
+
+    #[cfg(feature = "kotlin")]
+    fn submit(&self, record: impl FnOnce(&mut wgpu::CommandEncoder)) {
+        let label = Some("gallery Compose stage");
+        let descriptor = wgpu::CommandEncoderDescriptor { label };
+        let mut encoder = self.state.device.create_command_encoder(&descriptor);
+        record(&mut encoder);
+        self.state.queue.submit(std::iter::once(encoder.finish()));
+    }
+
+    /// Have a target at `at` of this `size`, with
+    /// or without `depth`; whether what it held is gone.
+    fn ready(&mut self, at: usize, size: [u32; 2], depth: bool) -> bool {
+        let device = &self.state.device;
+        let mut renderer = self.state.renderer.write();
+        let created = self.targets.len() <= at;
+        while self.targets.len() <= at {
+            let target = PassTarget::new(device, &mut renderer, size, depth);
+            self.targets.push(target);
+        }
+        let target = &mut self.targets[at];
+        let other = target.size != size || target.depth.is_some() != depth;
+        if other {
+            target.resize(device, &mut renderer, size, depth);
+        }
+        created || other
+    }
+}
+
+#[cfg(all(test, feature = "kotlin"))]
+mod tests {
+    use egui_kittest::wgpu::{create_render_state, default_wgpu_setup};
+
+    use super::*;
+
+    #[test]
+    fn skia_paints_only_over_what_is_gone_or_stale() {
+        let options = egui_wgpu::RendererOptions::PREDICTABLE;
+        let mut deps = WgpuDeps {
+            state: create_render_state(default_wgpu_setup(), options),
+            targets: &mut Vec::new(),
+        };
+        let painted = |deps: &mut WgpuDeps<'_>, side, stale| {
+            let mut painted = false;
+            deps.render_skia(0, [side; 2], stale, |texture| {
+                assert_eq!([texture.width(), texture.height()], [side; 2]);
+                painted = true;
+                Ok::<_, std::convert::Infallible>(())
+            })
+            .expect("it can't fail");
+            painted
+        };
+        assert!(painted(&mut deps, 8, false), "a new target holds nothing");
+        assert!(!painted(&mut deps, 8, false), "it holds what was painted");
+        assert!(painted(&mut deps, 8, true), "that is stale");
+        assert!(painted(&mut deps, 9, false), "one resized holds nothing");
+        deps.render(0, [9; 2], |_| {});
+        assert!(painted(&mut deps, 9, false), "a scene drew over it");
+        assert!(!painted(&mut deps, 9, false), "it is Skia's again");
     }
 }

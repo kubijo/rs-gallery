@@ -1,11 +1,20 @@
-"""`gallery-perf` — read a recorded profile and say where the frames went."""
+"""`gallery-perf` — record a profile, and say where its frames went."""
 
-import argparse
 import json
+import sys
 from pathlib import Path
+from typing import Annotated
+
+import tyro
+from tyro.conf import Positional, arg
+
+from gallery_release.repo import command
 
 from .analyze import Breakdown, breakdown, busiest_thread, load
-from .symbolicate import apply_symbols, symbolicate
+from .record import LATEST
+from .record import record as record_profile
+from .symbolicate import apply_symbols
+from .symbolicate import symbolicate as symbols_of
 
 
 def _truncate(text: str, width: int = 88) -> str:
@@ -43,60 +52,81 @@ def _default_symbols(profile: Path) -> Path:
     return profile.parent / "symbols.json"
 
 
-def _run_symbolicate(args: argparse.Namespace) -> int:
-    profile = load(args.profile)
-    symbols = symbolicate(profile)
-    out = args.output or _default_symbols(args.profile)
+def record(scene: str = "", report: str = LATEST, frames: int = 600) -> None:
+    """Record a profile of one scene under samply, into .tmp/reports/.
+
+    The number of frames is fixed, which makes the sample counts of two runs comparable:
+    record before a change and after it, into reports of different names.
+    It is also what gets any samples: a shell nobody touches renders nothing.
+
+    Args:
+        scene: a fragment of the scene's key, as `orbit`; the first scene if empty
+        report: what to name it; only 00-latest is ever replaced
+        frames: how many to draw
+    """
+    profile = record_profile(scene, report, frames)
+    try:
+        symbolicate(profile)
+    except Exception as fault:
+        print(f"no symbols: {fault!r}", file=sys.stderr)
+    print(f"view it:     samply load {profile}")
+    print(f"analyse it:  gallery-perf analyze {profile}")
+
+
+def symbolicate(
+    profile: Positional[Path], output: Annotated[Path | None, arg(aliases=["-o"])] = None
+) -> None:
+    """Resolve the profile's addresses into a symbols.json beside it.
+
+    Run this before rebuilding: it reads the binaries the recording points at.
+
+    Args:
+        profile: reports/<name>/profile.json.gz
+        output: where to write, if not beside the profile
+    """
+    symbols = symbols_of(load(profile))
+    out = output or _default_symbols(profile)
     out.write_text(json.dumps(symbols, separators=(",", ":")))
     resolved = sum(len(v) for v in symbols.values())
     print(f"resolved {resolved} addresses across {len(symbols)} libraries → {out}")
-    return 0
 
 
-def _run_analyze(args: argparse.Namespace) -> int:
-    profile = load(args.profile)
+def analyze(
+    profile: Positional[Path],
+    top: Annotated[int, arg(aliases=["-n"])] = 20,
+    symbols: Path | None = None,
+    process: str | None = None,
+) -> None:
+    """Break one profile down by crate and by function.
 
-    symbols_path = args.symbols or _default_symbols(args.profile)
+    Args:
+        profile: reports/<name>/profile.json.gz
+        top: functions per table
+        symbols: the symbols.json, if not beside the profile
+        process: the process to analyse, if not the recorded command
+    """
+    recorded = load(profile)
+
+    symbols_path = symbols or _default_symbols(profile)
     if symbols_path.exists():
-        rewritten = apply_symbols(profile, json.loads(symbols_path.read_text()))
+        rewritten = apply_symbols(recorded, json.loads(symbols_path.read_text()))
         print(f"({rewritten} symbols from {symbols_path.name})\n")
 
-    thread = busiest_thread(profile, args.process)
+    thread = busiest_thread(recorded, process)
     if thread is None:
         raise SystemExit("profile has no samples — was the run too short to sample?")
 
-    report = breakdown(thread, profile.get("libs"))
+    report = breakdown(thread, recorded.get("libs"))
     if report.total == 0:
         raise SystemExit("profile has no attributable samples")
 
-    _print_analysis(report, args.top)
-    return 0
+    _print_analysis(report, top)
 
 
-def main() -> int:
-    parser = argparse.ArgumentParser(
-        prog="gallery-perf",
-        description="Analyse the profiles `just dev::profile` records.",
-    )
-    sub = parser.add_subparsers(dest="command", required=True)
-
-    analyze = sub.add_parser("analyze", help="crate and function breakdown of one profile")
-    analyze.add_argument("profile", type=Path, help="reports/<name>/profile.json.gz")
-    analyze.add_argument("-n", "--top", type=int, default=20, help="functions per table")
-    analyze.add_argument("--symbols", type=Path, help="symbols.json (default: beside the profile)")
-    analyze.add_argument("--process", help="process to analyse (default: the recorded command)")
-    analyze.set_defaults(run=_run_analyze)
-
-    symbols = sub.add_parser(
-        "symbolicate",
-        help="resolve the profile's addresses into a symbols.json sidecar",
-        description="Run this before rebuilding: it reads the binaries the recording points at.",
-    )
-    symbols.add_argument("profile", type=Path, help="reports/<name>/profile.json.gz")
-    symbols.add_argument("-o", "--output", type=Path, help="where to write (default: symbols.json)")
-    symbols.set_defaults(run=_run_symbolicate)
-
-    args = parser.parse_args()
-    if not args.profile.exists():
-        raise SystemExit(f"no such profile: {args.profile}")
-    return int(args.run(args))
+def main() -> None:
+    with command("gallery-perf"):
+        tyro.extras.subcommand_cli_from_dict(
+            {"record": record, "analyze": analyze, "symbolicate": symbolicate},
+            prog="gallery-perf",
+            description="Record a CPU profile of a scene, and say where its frames went.",
+        )

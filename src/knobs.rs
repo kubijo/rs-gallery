@@ -206,7 +206,7 @@ fn render_knob_grid<'a>(
     knobs: impl Iterator<Item = &'a mut KnobState>,
 ) -> bool {
     let mut changed = false;
-    egui::Grid::new(ui.id().with(id_salt))
+    egui::Grid::new(ui.scope_id().with(id_salt))
         .num_columns(2)
         .spacing([8.0, 6.0])
         .show(ui, |ui| {
@@ -287,7 +287,7 @@ fn knob_label(ui: &mut egui::Ui, text: &str, sense: egui::Sense) -> egui::Respon
         .galley(at.min, galley, ui.visuals().text_color());
     let response = ui.interact(at, cell_id, sense);
     let enabled = ui.is_enabled();
-    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, enabled, text));
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, enabled, text));
     response
 }
 
@@ -326,14 +326,14 @@ fn render_knob(ui: &mut egui::Ui, knob: &mut KnobState) -> bool {
             max,
             step,
         } => {
-            knob_label(ui, label, egui::Sense::hover());
+            let label = knob_label(ui, label, egui::Sense::hover());
             let mut widget = egui::Slider::new(value, *min..=*max);
             if *step > 0.0 {
                 widget = widget
                     .step_by(f64::from(*step))
                     .fixed_decimals(step_decimals(*step));
             }
-            let slider = crate::chrome::field(ui, |ui| ui.add(widget));
+            let slider = crate::chrome::field(ui, |ui| ui.add(widget)).labelled_by(label.id);
             // Over the track only: the value beside it
             // keeps the cursor egui gives a drag value.
             let plain = ui.ctx().output(|output| output.cursor_icon) == egui::CursorIcon::Default;
@@ -366,7 +366,7 @@ fn render_knob(ui: &mut egui::Ui, knob: &mut KnobState) -> bool {
             options,
             style,
         } => {
-            knob_label(ui, label, egui::Sense::hover());
+            let named = knob_label(ui, label, egui::Sense::hover());
             let mut changed = false;
             match style {
                 ChoiceStyle::Radio => {
@@ -413,6 +413,7 @@ fn render_knob(ui: &mut egui::Ui, knob: &mut KnobState) -> bool {
                             }
                         })
                         .response
+                        .labelled_by(named.id)
                         .on_hover_cursor(egui::CursorIcon::PointingHand);
                 }
             }
@@ -463,29 +464,23 @@ fn render_icon_option(
 ) -> bool {
     let active = *value == index;
     let option = &options[index];
-    let occurrence = options[..index]
-        .iter()
-        .filter(|candidate| *candidate == option)
-        .count();
-    let icon_id = ui
-        .id()
-        .with(("gallery-icon-button", group, option.as_str(), occurrence));
+    let icon_salt = egui::IdSalt::new("icon");
     let icon_size = if show_caption { 14.0 } else { 16.0 };
-    let icon_atom = egui::Atom::custom(icon_id, egui::Vec2::splat(icon_size));
+    let icon_atom = egui::Atom::custom(icon_salt, egui::Vec2::splat(icon_size));
     let button = if show_caption {
         egui::Button::new((icon_atom, option.as_str())).gap(crate::theme::space::INLINE)
     } else {
         egui::Button::new(icon_atom).min_size(egui::Vec2::splat(22.0))
     };
     let rendered = button.selected(active).atom_ui(ui);
-    let icon_rect = rendered.rect(icon_id);
+    let icon_rect = rendered.rect(icon_salt);
     let mut response = rendered
         .response
         .on_hover_cursor(egui::CursorIcon::PointingHand);
     if !show_caption {
         let tooltip = format!("{group}: {option}");
         response.widget_info(|| {
-            egui::WidgetInfo::selected(egui::WidgetType::Button, ui.is_enabled(), active, &tooltip)
+            egui::WidgetInfo::selected(egui::Role::Button, ui.is_enabled(), active, &tooltip)
         });
         response = response.on_hover_text(tooltip);
     }
@@ -1024,8 +1019,9 @@ mod tests {
             "icon buttons",
             "aim",
         ] {
+            // More than one for a slider, whose value beside it shares its name.
             assert!(
-                harness.query_by_label(label).is_some(),
+                harness.query_all_by_label(label).next().is_some(),
                 "`{label}` should render"
             );
         }

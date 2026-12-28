@@ -28,11 +28,13 @@ pkgs.writeShellApplication {
     # Without it there is no device enumeration to query.
     __EGL_VENDOR_LIBRARY_FILENAMES = "${pkgs.mesa}/share/glvnd/egl_vendor.d/50_mesa.json";
 
-    # Mesa's own libraries are opened at runtime,
-    # so they have to be findable.
+    # Mesa's own libraries are opened at runtime, so they have to be findable.
+    # So is Vulkan's loader, without which wgpu goes for OpenGL.
+    # The dev shell's `VK_ADD_DRIVER_FILES` adds llvmpipe to its drivers.
     LD_LIBRARY_PATH = lib.makeLibraryPath [
       pkgs.mesa
       pkgs.libGL
+      pkgs.vulkan-loader
     ];
 
     # A runner has no GPU to fall back on.

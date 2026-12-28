@@ -30,11 +30,13 @@ const EXTENSION: &str = "so";
 /// How often a watching shell looks for a rebuilt dylib.
 const POLL: Duration = Duration::from_millis(200);
 
-/// How often it draws while the cycle is moving, an elapsed count being unreadable at [`POLL`].
+/// How often it draws while the cycle is moving,
+/// an elapsed count being unreadable at [`POLL`].
 const LIVE: Duration = Duration::from_millis(100);
 
-/// How long the dylib has to stand still before it is opened: cargo copies the artifact into place
-/// where it cannot hard-link it, and a copy is not atomic.
+/// How long the dylib has to stand still before it is opened:
+/// cargo copies the artifact into place where it cannot
+/// hard-link it, and a copy is not atomic.
 const SETTLE: Duration = Duration::from_millis(200);
 
 /// What the dylib of the library `lib_name` is called.
@@ -74,10 +76,15 @@ fn profile_above(dir: &Utf8Path) -> &Utf8Path {
     profile.unwrap_or(dir)
 }
 
-/// A [`SceneSource`] reading scenes from the dylib the launcher builds: it exports
-/// `__gallery_manifest() -> Manifest`, and a rebuild is opened over it. The dylib directory comes
-/// from the running executable, so it follows any `CARGO_TARGET_DIR`. Both sides must share one
-/// gallery/egui version — a single workspace lock guarantees it.
+/// A [`SceneSource`] reading scenes from the dylib the launcher
+/// builds: it exports `__gallery_manifest() -> Manifest`,
+/// and a rebuild is opened over it.
+///
+/// The dylib directory comes from the running executable,
+/// so it follows any `CARGO_TARGET_DIR`.
+///
+/// Both sides must share one gallery/egui version
+/// — a single workspace lock guarantees it.
 pub struct HotDylib {
     /// Every library opened, the last being the scenes on screen.
     ///
@@ -99,9 +106,12 @@ pub struct HotDylib {
     /// A writing noticed but not yet opened.
     seen: Option<Seen>,
     revision: SceneRevision,
-    /// The cycle a swap is reported into, `Some` exactly when something is rebuilding this dylib.
-    /// The launcher puts the one its watcher and window share here, over the one made below — what
-    /// a host driving [`run`](crate::run) itself is left with.
+    /// The cycle a swap is reported into, `Some` exactly
+    /// when something is rebuilding this dylib.
+    ///
+    /// The launcher puts the one its watcher and window
+    /// share here, over the one made below — what a host
+    /// driving [`run`](crate::run) itself is left with.
     pub(crate) hot: Option<HotStatus>,
 }
 
@@ -120,14 +130,16 @@ struct Seen {
 }
 
 impl HotDylib {
-    /// Load `lib<lib_name>.<dylib-ext>` from the current executable's directory — the same
-    /// `<target>/<profile>/` cargo drops both the host binary and the dylib into.
+    /// Load `lib<lib_name>.<dylib-ext>` from the current executable's
+    /// directory — the same `<target>/<profile>/` cargo drops both
+    /// the host binary and the dylib into.
     ///
-    /// `watching` says whether a watcher is rebuilding that dylib (`--hot`). Only then is there
-    /// anything to poll for.
+    /// `watching` says whether a watcher is rebuilding that dylib (`--hot`).
+    /// Only then is there anything to poll for.
     ///
     /// # Errors
-    /// If the executable path can't be read, or the dylib can't be opened from that directory.
+    /// If the executable path can't be read,
+    /// or the dylib can't be opened from that directory.
     pub fn new(lib_name: &str, watching: bool) -> Result<Self, Box<dyn std::error::Error>> {
         Self::at(profile_dir()?.join(dylib_file(lib_name)), watching)
     }
@@ -137,38 +149,53 @@ impl HotDylib {
         dylib: Utf8PathBuf,
         watching: bool,
     ) -> Result<Self, Box<dyn std::error::Error>> {
-        let mut scenes = Self {
-            loaded: ManuallyDrop::new(Vec::new()),
-            dylib,
-            copy: None,
-            from: None,
-            seen: None,
-            revision: SceneRevision::INITIAL,
-            hot: watching.then(HotStatus::new),
-        };
-        // What the launcher just built. Nothing there is not a failure: a run waiting on its first
-        // build has an empty manifest until one lands.
+        let mut scenes = Self::unopened(dylib, watching);
+        // What the launcher just built.
+        // Nothing there is not a failure: a run waiting on
+        // its first build has an empty manifest until one lands.
         if let Some(written) = written(&scenes.dylib) {
             scenes.open(written)?;
         }
         Ok(scenes)
     }
 
-    /// Copy the dylib aside and open it, keeping open whatever it replaces. The copy is what gets
-    /// opened, so the next rebuild writes the original rather than a file this process has mapped.
+    /// No scenes until `dylib` is written again, whatever is there now.
+    pub(crate) fn unopened(dylib: Utf8PathBuf, watching: bool) -> Self {
+        Self {
+            loaded: ManuallyDrop::new(Vec::new()),
+            from: written(&dylib),
+            dylib,
+            copy: None,
+            seen: None,
+            revision: SceneRevision::INITIAL,
+            hot: watching.then(HotStatus::new),
+        }
+    }
+
+    /// Copy the dylib aside and open it,
+    /// keeping open whatever it replaces.
+    ///
+    /// The copy is what gets opened, so the next rebuild writes
+    /// the original rather than a file this process has mapped.
     fn open(&mut self, written: Written) -> Result<(), String> {
         let copy = copy_dylib(&self.dylib)?;
         let copy_path = Utf8Path::from_path(copy.path()).ok_or("dylib copy path is not UTF-8")?;
         codesign(copy_path);
 
-        // SAFETY: the file is the scenes dylib gallery built, and opening one runs its initialisers
-        // — the `inventory` registrations behind `__gallery_manifest`.
+        // SAFETY: the file is the scenes dylib gallery built, and opening one runs
+        // its initialisers — the `inventory` registrations behind `__gallery_manifest`.
         let library =
             unsafe { Library::new(copy.path()) }.map_err(|e| format!("open `{copy_path}`: {e}"))?;
         // SAFETY: emitted by `scenes_dylib!` from the same gallery version as the manifest.
         let report = unsafe { library.get::<fn(fn(String))>(b"__gallery_report_actions_to\0") };
         if let Ok(report) = report {
             report(crate::actions::host_sink());
+        }
+        // SAFETY: as above.
+        let report =
+            unsafe { library.get::<fn(fn(Option<String>))>(b"__gallery_report_panics_to\0") };
+        if let Ok(report) = report {
+            report(crate::crash::panicked);
         }
 
         self.loaded.push(library);
@@ -177,13 +204,12 @@ impl HotDylib {
         Ok(())
     }
 
-    /// Open a rebuilt dylib once it has stood still, and say whether one was opened.
-    fn swap_if_rebuilt(&mut self) -> bool {
-        let Some(written) = written(&self.dylib) else {
-            return false;
-        };
+    /// Open a rebuilt dylib once it has stood still,
+    /// and say when the one opened was written.
+    fn swap_if_rebuilt(&mut self) -> Option<SystemTime> {
+        let written = written(&self.dylib)?;
         if self.from == Some(written) {
-            return false;
+            return None;
         }
         if !settled(self.seen, written) {
             if self.seen.map(|seen| seen.written) != Some(written) {
@@ -192,18 +218,23 @@ impl HotDylib {
                     at: Instant::now(),
                 });
             }
-            return false;
+            return None;
         }
 
         self.seen = None;
         if let Err(e) = self.open(written) {
-            eprintln!("gallery: the rebuilt scenes could not be opened: {e}");
-            // Taken as opened all the same, or every frame would retry it and say so again.
+            let why = format!("The rebuilt scenes can't be loaded: {e}");
+            eprintln!("gallery: {why}");
+            if let Some(hot) = &self.hot {
+                hot.not_loaded(why);
+            }
+            // Taken as opened all the same,
+            // or every frame would retry it and say so again.
             self.from = Some(written);
-            return false;
+            return None;
         }
         self.revision = self.revision.next();
-        true
+        Some(written.at)
     }
 }
 
@@ -226,7 +257,8 @@ fn copy_dylib(dylib: &Utf8Path) -> Result<NamedTempFile, String> {
     Ok(copy)
 }
 
-/// Whether a dylib that has changed since it was opened has stood still long enough to open.
+/// Whether a dylib that has changed since
+/// it was opened has stood still long enough to open.
 fn settled(seen: Option<Seen>, written: Written) -> bool {
     seen.is_some_and(|seen| seen.written == written && seen.at.elapsed() >= SETTLE)
 }
@@ -259,12 +291,14 @@ impl SceneSource for HotDylib {
     fn before_frame(&mut self, ctx: &egui::Context) {
         // Only hot runs poll; ordinary runs can remain idle.
         let Some(hot) = self.hot.clone() else { return };
-        // Swap in a rebuilt dylib, then keep polling so edits show without user input.
-        if self.swap_if_rebuilt() {
-            hot.swapped();
+        // Swap in a rebuilt dylib, then keep polling
+        // so edits show without user input.
+        if let Some(written) = self.swap_if_rebuilt() {
+            hot.swapped(written);
         }
         hot.settle();
-        // Wake from the UI thread: the watcher must never contend on egui locks with a dylib.
+        // Wake from the UI thread: the watcher must
+        // never contend on egui locks with a dylib.
         ctx.request_repaint_after(if hot.is_moving() { LIVE } else { POLL });
     }
 
@@ -276,9 +310,12 @@ impl SceneSource for HotDylib {
         let Some(library) = self.loaded.last() else {
             return nothing();
         };
-        // SAFETY: `__gallery_manifest` is exported by the scenes dylib, built against the same
-        // gallery (one workspace lock), so `Manifest`/`SceneEntry` layouts match.
-        // Its `&'static str`s point into a library never closed, so they last as long as the run.
+        // SAFETY: `__gallery_manifest` is exported by the scenes dylib,
+        // built against the same gallery (one workspace lock),
+        // so `Manifest`/`SceneEntry` layouts match.
+        //
+        // Its `&'static str`s point into a library never closed,
+        // so they last as long as the run.
         let entry = unsafe { library.get::<fn() -> Manifest>(b"__gallery_manifest\0") };
         match entry {
             Ok(manifest) => manifest(),
@@ -292,7 +329,8 @@ impl SceneSource for HotDylib {
 
     fn globals(&mut self) -> Option<GlobalEntry> {
         let library = self.loaded.last()?;
-        // SAFETY: emitted by `scenes_dylib!` from the same gallery version as the manifest.
+        // SAFETY: emitted by `scenes_dylib!`
+        // from the same gallery version as the manifest.
         let entry = unsafe { library.get::<fn() -> Option<GlobalEntry>>(b"__gallery_globals\0") };
         entry.ok().and_then(|globals| globals())
     }
@@ -301,7 +339,8 @@ impl SceneSource for HotDylib {
         let Some(library) = self.loaded.last() else {
             return Vec::new();
         };
-        // SAFETY: emitted by `scenes_dylib!` from the same gallery version as the manifest.
+        // SAFETY: emitted by `scenes_dylib!`
+        // from the same gallery version as the manifest.
         let entry = unsafe { library.get::<fn() -> Vec<crate::PlayEntry>>(b"__gallery_plays\0") };
         entry.map_or_else(|_| Vec::new(), |plays| plays())
     }
@@ -407,23 +446,27 @@ mod tests {
     }
 
     #[test]
-    fn a_copy_that_does_not_open_is_cleaned_up() {
+    fn a_dylib_that_does_not_open_leaves_no_copy_and_can_be_gone_without() {
         let dir = tempfile::tempdir().expect("a temporary target directory");
         let dylib =
             Utf8PathBuf::from_path_buf(dir.path().join(format!("{PREFIX}not_a_dylib.{EXTENSION}")))
                 .expect("a UTF-8 temporary path");
         fs::write(&dylib, b"not a dynamic library").expect("write the source");
-        let mut source = HotDylib {
-            loaded: ManuallyDrop::new(Vec::new()),
-            dylib,
-            copy: None,
-            from: None,
-            seen: None,
-            revision: SceneRevision::INITIAL,
-            hot: None,
-        };
 
-        assert!(source.open(written_at(21)).is_err());
+        assert!(HotDylib::at(dylib.clone(), true).is_err());
+        let mut source = HotDylib::unopened(dylib, true);
+        assert!(source.manifest().scenes.is_empty());
+        assert_eq!(source.swap_if_rebuilt(), None);
+        assert!(source.seen.is_none(), "it isn't tried again");
+
+        fs::write(&source.dylib, b"nor is this one").expect("write it again");
+        source.seen = written(&source.dylib).map(|written| Seen {
+            written,
+            at: Instant::now() - SETTLE,
+        });
+        assert_eq!(source.swap_if_rebuilt(), None);
+        let failures = source.hot.as_ref().expect("a cycle").failures();
+        assert_eq!(failures.len(), 1, "the window says so");
         let paths: Vec<_> = fs::read_dir(dir.path())
             .expect("read the target directory")
             .map(|entry| entry.expect("read a target entry").path())

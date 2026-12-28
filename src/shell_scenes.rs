@@ -7,8 +7,11 @@
 
 mod canvas;
 mod chrome;
+mod crash;
 mod hot;
 mod icons;
+#[cfg(feature = "kotlin")]
+mod kotlin;
 mod panels;
 mod sidebar;
 
@@ -21,7 +24,21 @@ fn shell_stage(
     add: impl FnOnce(&mut egui::Ui),
 ) {
     ctx.stage(ui, size, |ui| {
-        crate::theme::chrome(ui);
+        let _look = crate::theme::chrome(ui);
+        add(ui);
+    });
+}
+
+/// [`shell_stage`], with a panel under what it holds.
+fn panel_stage(
+    ctx: &mut crate::SceneCtx<'_>,
+    ui: &mut egui::Ui,
+    size: egui::Vec2,
+    add: impl FnOnce(&mut egui::Ui),
+) {
+    shell_stage(ctx, ui, size, |ui| {
+        ui.painter()
+            .rect_filled(ui.max_rect(), 0.0, crate::theme::surface::PANEL);
         add(ui);
     });
 }

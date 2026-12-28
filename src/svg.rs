@@ -73,7 +73,12 @@ impl Icon {
     /// # Errors
     /// If the supplied bytes are not a valid SVG.
     pub fn try_from_svg(bytes: &[u8]) -> Result<Self, IconError> {
-        let tree = usvg::Tree::from_data(bytes, &usvg::Options::default()).map_err(IconError)?;
+        let tree = usvg::Tree::from_data(
+            bytes,
+            &usvg::Options::default(),
+            &usvg::Resolvers::default(),
+        )
+        .map_err(IconError)?;
         let size = tree.size();
         let mut hasher = DefaultHasher::new();
         bytes.hash(&mut hasher);
@@ -190,7 +195,7 @@ impl Icon {
         tint: egui::Color32,
     ) -> egui::TextureHandle {
         let hash = self.texture_hash(tint);
-        let cache_id = egui::Id::new(("gallery-svg-icon", hash, pixel_size));
+        let cache_id = egui::Id::unique(("gallery-svg-icon", hash, pixel_size));
         if let Some(texture) = context.data(|data| data.get_temp(cache_id)) {
             return texture;
         }
@@ -308,6 +313,8 @@ pub struct Icons {
     pub stop: Icon,
     pub step: Icon,
     pub restart: Icon,
+    #[cfg(feature = "kotlin")]
+    pub reload: Icon,
     pub reset: Icon,
     pub passed: Icon,
     pub failed: Icon,
@@ -341,6 +348,8 @@ impl Icons {
             stop: Icon::from_svg(include_bytes!("../assets/icons/stop-fill.svg")),
             step: Icon::from_svg(include_bytes!("../assets/icons/step-fill.svg")),
             restart: Icon::from_svg(include_bytes!("../assets/icons/restart-fill.svg")),
+            #[cfg(feature = "kotlin")]
+            reload: Icon::from_svg(include_bytes!("../assets/icons/reload.svg")),
             reset: Icon::from_svg(include_bytes!("../assets/icons/eraser-fill.svg")),
             passed: Icon::from_svg(include_bytes!("../assets/icons/passed.svg")),
             failed: Icon::from_svg(include_bytes!("../assets/icons/failed.svg")),
@@ -546,7 +555,7 @@ mod tests {
                 assert_eq!(crop[(0, 0)].a(), 0);
                 assert_eq!(crop[(size[0] as usize / 2, size[1] as usize / 2)].a(), 255);
                 assert!(
-                    crop.pixels
+                    crop.pixels()
                         .iter()
                         .any(|pixel| pixel.a() > 0 && pixel.a() < 255)
                 );
@@ -712,7 +721,7 @@ mod tests {
             .svg
             .rasterize([16, 16], false, false, egui::Color32::WHITE);
         let bytes: Vec<u8> = image
-            .pixels
+            .pixels()
             .iter()
             .flat_map(|pixel| pixel.to_array())
             .collect();
@@ -786,7 +795,7 @@ mod tests {
             .rasterize([16, 16], false, false, egui::Color32::WHITE);
         assert!(
             image
-                .pixels
+                .pixels()
                 .iter()
                 .any(|pixel| 0 < pixel.a() && pixel.a() < 255),
             "supersampling should leave partially covered edge pixels"

@@ -2,7 +2,7 @@
 //! The reference for what each one reads: record it to watch them pass in turn.
 //!
 //! egui's own widgets report placeholder, focus, disabled, toggled and value;
-//! a description, expanded and hidden come from the scene, as a custom widget
+//! a description and expanded come here from the scene, as a custom widget
 //! of yours would give them, through `accesskit_node_builder`.
 
 use gallery::{
@@ -81,13 +81,7 @@ fn signup(ui: &mut Ui) {
             .labelled_by(label.id);
     });
     let named = !form.name.trim().is_empty();
-    let hint = ui.add_visible(!named, egui::Label::new("Name is required"));
-    // `add_visible(false, …)` only stops the painting:
-    // the hint stays in the tree, shown as ever.
-    if named {
-        ui.ctx()
-            .accesskit_node_builder(hint.id, |node| node.set_hidden());
-    }
+    ui.add_visible(!named, egui::Label::new("Name is required"));
 
     ui.separator();
     ui.horizontal(|ui| {

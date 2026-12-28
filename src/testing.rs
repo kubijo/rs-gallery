@@ -71,7 +71,11 @@ pub fn __test_main(
     crate::render::use_cursor(config.record.cursor.as_ref());
     let prose_scale = config.render.prose_scale.unwrap_or(DEFAULT_PROSE_SCALE);
     crate::render::check_prose_scale(prose_scale).unwrap_or_else(|e| panic!("{e}"));
-    let dylib = crate::launcher::build_lib(package, manifest_dir, &config.path, true);
+    // The `[kotlin]` module is built by the first scene
+    // to stage a composable, so a listing,
+    // or a run without one, doesn't wait for Gradle.
+    crate::kotlin::open(&config).unwrap_or_else(|e| panic!("{e}"));
+    let dylib = crate::launcher::build_lib(package, manifest_dir, &config.path, true, false);
     // `name` in cargo's target directory.
     let in_target = |name: &str| {
         let profile = dylib.parent().unwrap_or(&dylib);

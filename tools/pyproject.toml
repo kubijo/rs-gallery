@@ -1,14 +1,18 @@
 [project]
 name = "gallery-tools"
 version = "0.1.0"
-description = "The repo's Python tools behind console scripts: profile analysis, and cutting a release."
+description = "The repo's Python tools behind console scripts: demos and their checks, profiles, and cutting a release."
 requires-python = ">=3.14"
 
-# Maintained libraries rather than hand-rolled equivalents — a CLI is a solved problem, and typer
-# carries rich, which is what the release preview and its prompts are drawn with.
-dependencies = ["typer>=0.12", "rich>=13"]
+# Maintained libraries rather than hand-rolled equivalents.
+# tyro makes a command line of typed functions,
+# and rich draws the release preview and its prompts.
+# tomlkit writes TOML back with its comments, where the standard library only reads it.
+dependencies = ["tyro>=1.0.17", "rich>=13", "tomlkit>=0.15.3"]
 
 [project.scripts]
+gallery-check = "gallery_check.cli:main"
+gallery-demo = "gallery_demo.cli:main"
 gallery-perf = "gallery_perf.cli:main"
 gallery-release = "gallery_release.cli:main"
 gallery-outdated = "gallery_release.outdated:main"
@@ -18,10 +22,15 @@ requires = ["hatchling"]
 build-backend = "hatchling.build"
 
 [tool.hatch.build.targets.wheel]
-packages = ["src/gallery_perf", "src/gallery_release"]
+packages = ["src/gallery_check", "src/gallery_demo", "src/gallery_perf", "src/gallery_release"]
 
 [dependency-groups]
 dev = ["pytest>=8"]
+
+# Tests the checkout's packages,
+# not those built into the dev shell.
+[tool.pytest.ini_options]
+pythonpath = ["src"]
 
 [tool.basedpyright]
 typeCheckingMode = "strict"
@@ -37,4 +46,4 @@ select = ["E", "F", "I", "N", "UP", "B", "SIM", "RUF"]
 # Named rather than left to `src`, which ruff resolves against the directory holding this
 # file: repofmt and repochk pass it by store path, where that directory is /nix/store.
 [tool.ruff.lint.isort]
-known-first-party = ["gallery_perf", "gallery_release"]
+known-first-party = ["gallery_check", "gallery_demo", "gallery_perf", "gallery_release"]

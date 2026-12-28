@@ -9,8 +9,11 @@ use std::collections::HashMap;
 
 use eframe::glow::{self, HasContext};
 
-/// Each scene's cached offscreen render targets ([`SceneCtx::offscreen`](crate::SceneCtx::offscreen)),
-/// keyed by scene identity — one per call site, in the order the scene makes them.
+/// Each scene's cached offscreen render targets,
+/// keyed by scene identity:
+/// one per [`offscreen`](crate::SceneCtx::offscreen)
+/// or [`compose_stage`](crate::SceneCtx::compose_stage)
+/// call site, in the order the scene makes them.
 pub(crate) type TargetStore = HashMap<String, Vec<RenderTarget>>;
 
 /// A scene's cached offscreen framebuffer — a colour texture plus a depth/stencil renderbuffer (femtovg
@@ -21,6 +24,9 @@ pub(crate) struct RenderTarget {
     rbo: glow::NativeRenderbuffer,
     tex_id: egui::TextureId,
     size: [u32; 2],
+    /// Its texture's: `SRGB8_ALPHA8`, which is decoded as [`Offscreen`]
+    /// documents, or `RGBA8`, shown as it was written.
+    format: u32,
 }
 
 impl RenderTarget {
@@ -34,6 +40,7 @@ impl RenderTarget {
         gl: &glow::Context,
         register: &mut dyn FnMut(glow::NativeTexture) -> egui::TextureId,
         size: [u32; 2],
+        format: u32,
     ) -> Self {
         let (w, h) = (size[0] as i32, size[1] as i32);
         // SAFETY: `gl` is the live context (fn contract); standard offscreen-FBO setup.
@@ -43,7 +50,7 @@ impl RenderTarget {
             gl.tex_image_2d(
                 glow::TEXTURE_2D,
                 0,
-                glow::SRGB8_ALPHA8 as i32,
+                format as i32,
                 w,
                 h,
                 0,
@@ -91,6 +98,7 @@ impl RenderTarget {
             rbo,
             tex_id,
             size,
+            format,
         }
     }
 
@@ -106,7 +114,7 @@ impl RenderTarget {
         clippy::cast_possible_wrap,
         reason = "small, non-negative pixel dimensions"
     )]
-    unsafe fn resize(&mut self, gl: &glow::Context, size: [u32; 2]) {
+    unsafe fn resize(&mut self, gl: &glow::Context, size: [u32; 2], format: u32) {
         let (w, h) = (size[0] as i32, size[1] as i32);
         // SAFETY: `gl` is the live context (fn contract); same allocations as `create`, new dimensions.
         unsafe {
@@ -114,7 +122,7 @@ impl RenderTarget {
             gl.tex_image_2d(
                 glow::TEXTURE_2D,
                 0,
-                glow::SRGB8_ALPHA8 as i32,
+                format as i32,
                 w,
                 h,
                 0,
@@ -128,6 +136,7 @@ impl RenderTarget {
             gl.bind_renderbuffer(glow::RENDERBUFFER, None);
         }
         self.size = size;
+        self.format = format;
     }
 }
 
@@ -300,6 +309,19 @@ pub struct ImageInput {
 ///
 /// A drag that runs off the edge keeps reporting, so coordinates can fall outside those bounds.
 /// Whatever egui calls a pointer arrives here, so a touchscreen drives this as a mouse does.
+///
+/// A press belongs to the image's place in the order
+/// of the scene's calls. For an image on a stage every stage
+/// counts, whatever is on it. For one without, every `offscreen`,
+/// `render_pass` and `compose_stage` does, staged or not.
+///
+/// If another image takes that place before the release,
+/// it gets the rest of the press, an `Up` without a `Down`:
+/// one in the same `Ui`, and on a stage only if the first was.
+///
+/// Any other call in that place hears nothing of the press.
+/// The image hears the rest once it is back,
+/// and no `Up` if the release came before that.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Pointer {
     Down {
@@ -337,18 +359,69 @@ pub enum Pointer {
 ///
 /// The capture lives in egui's memory under `id`,
 /// which is what carries it between frames.
+///
+/// Not an id that egui numbers, which changes
+/// with the number of widgets before the image.
 pub(crate) fn pointer(
     ui: &egui::Ui,
     id: egui::Id,
     rect: egui::Rect,
     size: [u32; 2],
-    (mask, masked): (crate::Mask, egui::Rect),
+    shows: (crate::Mask, egui::Rect),
 ) -> Vec<Pointer> {
+    let Landed { events, .. } = pointer_over(ui, id, rect, size, shows, false, false);
+    // Taken before the enclosing scroll area reads it,
+    // which it does once the canvas closes: content
+    // that scrolls would otherwise scroll the canvas under it too.
+    if events.iter().any(|at| matches!(at, Pointer::Wheel { .. })) {
+        take_scroll(ui);
+    }
+    events
+}
+
+/// Keep this frame's scroll from whatever encloses `ui`.
+pub(crate) fn take_scroll(ui: &egui::Ui) {
+    ui.input_mut(|input| input.smooth_scroll_delta = egui::Vec2::ZERO);
+}
+
+/// What a frame's input came to on an image.
+#[derive(Default)]
+#[cfg_attr(
+    not(feature = "kotlin"),
+    expect(dead_code, reason = "only a composable reads more than the events")
+)]
+pub(crate) struct Landed {
+    pub(crate) events: Vec<Pointer>,
+    /// Whether the pointer is over the image or held by it.
+    pub(crate) over: bool,
+    /// Where on the image it is then.
+    pub(crate) at: Option<(f32, f32)>,
+    /// Whether the press it held ended unseen,
+    /// as it does while the image is not drawn.
+    pub(crate) dropped: bool,
+}
+
+/// [`pointer`], leaving the scroll
+/// for the caller to [take](take_scroll).
+///
+/// Nothing lands while it is `covered`,
+/// though a press that did still drags and releases.
+///
+/// With `hovers`, a move with no button down is an event too.
+pub(crate) fn pointer_over(
+    ui: &egui::Ui,
+    id: egui::Id,
+    rect: egui::Rect,
+    size: [u32; 2],
+    (mask, masked): (crate::Mask, egui::Rect),
+    covered: bool,
+    hovers: bool,
+) -> Landed {
     if rect.width() <= 0.0 || rect.height() <= 0.0 {
-        return Vec::new();
+        return Landed::default();
     }
     let visible = rect.intersect(ui.clip_rect());
-    let lands = |pos: egui::Pos2| visible.contains(pos) && mask.shows(masked, pos);
+    let lands = |pos: egui::Pos2| !covered && visible.contains(pos) && mask.shows(masked, pos);
     let extent = egui::vec2(size[0] as f32, size[1] as f32);
     // Normalised rather than a bare offset, so the mapping holds at whatever size egui shows it.
     let to_image = |pos: egui::Pos2| {
@@ -357,7 +430,7 @@ pub(crate) fn pointer(
     };
 
     let mut captured = ui.data(|d| d.get_temp::<bool>(id)).unwrap_or(false);
-    let events = ui.input(|input| {
+    let landed = ui.input(|input| {
         let mut events = Vec::new();
         for event in &input.events {
             match *event {
@@ -380,7 +453,7 @@ pub(crate) fn pointer(
                     }
                 }
                 egui::Event::PointerMoved(pos)
-                    if input.pointer.primary_down() && (captured || lands(pos)) =>
+                    if (hovers || input.pointer.primary_down()) && (captured || lands(pos)) =>
                 {
                     let (x, y) = to_image(pos);
                     events.push(Pointer::Move { x, y });
@@ -400,20 +473,20 @@ pub(crate) fn pointer(
                 delta: scrolled,
             });
         }
-        // Holding the pointer with nothing pressed means the release went somewhere we never saw
-        // — the image stopped being drawn mid-drag, say. Let go rather than pair the next one.
-        if captured && !input.pointer.any_down() {
-            captured = false;
+        // Let go, rather than pair the next release with this press.
+        let dropped = captured && !input.pointer.any_down();
+        captured &= !dropped;
+        let pos = input.pointer.latest_pos();
+        let over = captured || pos.is_some_and(lands);
+        Landed {
+            events,
+            over,
+            at: pos.filter(|_| over).map(to_image),
+            dropped,
         }
-        events
     });
     ui.data_mut(|d| d.insert_temp(id, captured));
-    // Taken before the enclosing scroll area reads it, which it does once the canvas closes:
-    // content that scrolls would otherwise scroll the canvas under it too.
-    if events.iter().any(|at| matches!(at, Pointer::Wheel { .. })) {
-        ui.input_mut(|input| input.smooth_scroll_delta = egui::Vec2::ZERO);
-    }
-    events
+    landed
 }
 
 /// Hands a GL texture to egui and gets back an id to draw it by.
@@ -441,14 +514,13 @@ impl GlDeps<'_> {
     /// returning the colour texture to show. That attachment is bottom-left origin, so the caller
     /// flips V when displaying it.
     ///
-    /// `at` counts a scene's `offscreen` calls in the order it makes them, so each keeps its own
-    /// texture and one image is never another's pixels. The store only grows: a call a scene stops
-    /// making leaves its target behind — eframe exposes no way to release a registered `TextureId`,
-    /// the same reason [`RenderTarget::resize`] reallocates — and takes it up again if it returns.
-    ///
-    /// Putting back what was bound, rather than framebuffer 0: a window's egui paints to 0,
-    /// but a headless capture paints into an FBO of its own, and everything the scene draws
-    /// after this call would otherwise land somewhere the capture never reads.
+    /// `at` counts a scene's `offscreen`, `render_pass`
+    /// and `compose_stage` calls in the order it makes them,
+    /// so each keeps its own texture
+    /// and one image is never another's pixels.
+    /// The store only grows: a call a scene stops making leaves its target behind — eframe exposes
+    /// no way to release a registered `TextureId`, the same reason [`RenderTarget::resize`]
+    /// reallocates — and takes it up again if it returns.
     #[expect(
         clippy::cast_possible_wrap,
         reason = "small, non-negative pixel dimensions"
@@ -459,39 +531,120 @@ impl GlDeps<'_> {
         size: [u32; 2],
         draw: impl FnOnce(&Offscreen),
     ) -> egui::TextureId {
-        // SAFETY (every block below): `self.gl` is the live glow context handed in by the shell.
+        self.ready(at, size, glow::SRGB8_ALPHA8);
+        let RenderTarget { tex_id, fbo, .. } = self.targets[at];
+        self.keeping_framebuffer(|| {
+            // SAFETY: `self.gl` is the live glow context handed in by the shell.
+            unsafe {
+                self.gl.bind_framebuffer(glow::FRAMEBUFFER, Some(fbo));
+                self.gl.viewport(0, 0, size[0] as i32, size[1] as i32);
+                self.gl.clear_color(0.0, 0.0, 0.0, 0.0);
+                self.gl.clear(
+                    glow::COLOR_BUFFER_BIT | glow::DEPTH_BUFFER_BIT | glow::STENCIL_BUFFER_BIT,
+                );
+            }
+            draw(&Offscreen {
+                loader: self.loader.clone(),
+                size,
+                fbo: fbo.0,
+            });
+        });
+        tex_id
+    }
+
+    /// [`Self::render`] for Skia, whose bytes egui
+    /// is to show as they are: `paint` has it clear and draw
+    /// into the framebuffer it is given the name of.
+    ///
+    /// `paint` is not called while the target still holds
+    /// what was painted into it, unless that is `stale`.
+    ///
+    /// # Errors
+    /// `paint`'s own.
+    #[cfg(feature = "kotlin")]
+    pub(crate) fn render_skia<E>(
+        &mut self,
+        at: usize,
+        size: [u32; 2],
+        stale: bool,
+        paint: impl FnOnce(u32) -> Result<(), E>,
+    ) -> Result<egui::TextureId, E> {
+        let fresh = self.ready(at, size, glow::RGBA8);
+        let RenderTarget { tex_id, fbo, .. } = self.targets[at];
+        if fresh || stale {
+            self.keeping_framebuffer(|| {
+                let painted = paint(fbo.0.get());
+                self.forget_skia();
+                painted
+            })?;
+        }
+        Ok(tex_id)
+    }
+
+    /// Have a target at `at` of this `size` and `format`;
+    /// whether what it held is gone.
+    fn ready(&mut self, at: usize, size: [u32; 2], format: u32) -> bool {
+        // SAFETY (both blocks): `self.gl` is the live glow context
+        // handed in by the shell.
+        let created = self.targets.len() <= at;
         while self.targets.len() <= at {
-            let target = unsafe { RenderTarget::create(self.gl, &mut *self.register, size) };
+            let target =
+                unsafe { RenderTarget::create(self.gl, &mut *self.register, size, format) };
             self.targets.push(target);
         }
         let target = &mut self.targets[at];
-        if target.size != size {
-            unsafe { target.resize(self.gl, size) };
+        let other = target.size != size || target.format != format;
+        if other {
+            unsafe { target.resize(self.gl, size, format) };
         }
-        let target = &self.targets[at];
-        let (tex_id, fbo) = (target.tex_id, target.fbo);
-        // SAFETY: read the binding to put back, since it is not always framebuffer 0.
+        created || other
+    }
+
+    /// Run `draw`, then bind again the framebuffer that was bound.
+    ///
+    /// Not always 0: a window's egui paints to that,
+    /// but a headless capture's into an FBO of its own,
+    /// where what the scene draws next has to land too.
+    fn keeping_framebuffer<T>(&self, draw: impl FnOnce() -> T) -> T {
+        // SAFETY (both blocks): `self.gl` is the live glow context
+        // handed in by the shell, and `previous` came from it,
+        // so it names a live framebuffer or 0.
         let previous = unsafe { self.gl.get_parameter_i32(glow::DRAW_FRAMEBUFFER_BINDING) };
-        // SAFETY: bind the scene's FBO for `draw`; the previous binding goes back below.
+        let drawn = draw();
+        let previous =
+            std::num::NonZeroU32::new(previous.unsigned_abs()).map(glow::NativeFramebuffer);
+        unsafe { self.gl.bind_framebuffer(glow::FRAMEBUFFER, previous) };
+        drawn
+    }
+
+    /// Undo what Skia leaves set where egui's painter,
+    /// or a scene's own GL, counts on the default.
+    ///
+    /// A sampler object, which Skia leaves on unit 0
+    /// after drawing text, outranks the filter and wrap
+    /// of every texture egui then binds there.
+    /// Depth writes, which it leaves off,
+    /// are what clears a scene's depth buffer.
+    #[cfg(feature = "kotlin")]
+    fn forget_skia(&self) {
+        // SAFETY: `self.gl` is the live glow context handed in by the shell.
         unsafe {
-            self.gl.bind_framebuffer(glow::FRAMEBUFFER, Some(fbo));
-            self.gl.viewport(0, 0, size[0] as i32, size[1] as i32);
-            self.gl.clear_color(0.0, 0.0, 0.0, 0.0);
-            self.gl
-                .clear(glow::COLOR_BUFFER_BIT | glow::DEPTH_BUFFER_BIT | glow::STENCIL_BUFFER_BIT);
+            let units = self
+                .gl
+                .get_parameter_i32(glow::MAX_COMBINED_TEXTURE_IMAGE_UNITS);
+            for unit in 0..units.unsigned_abs() {
+                self.gl.bind_sampler(unit, None);
+            }
+            self.gl.active_texture(glow::TEXTURE0);
+            self.gl.bind_buffer(glow::PIXEL_UNPACK_BUFFER, None);
+            self.gl.pixel_store_i32(glow::UNPACK_ROW_LENGTH, 0);
+            self.gl.disable(glow::STENCIL_TEST);
+            self.gl.disable(glow::SCISSOR_TEST);
+            self.gl.depth_mask(true);
+            self.gl.color_mask(true, true, true, true);
+            self.gl.use_program(None);
+            self.gl.bind_vertex_array(None);
         }
-        draw(&Offscreen {
-            loader: self.loader.clone(),
-            size,
-            fbo: fbo.0,
-        });
-        // SAFETY: `previous` came from GL itself a moment ago, so it names a live framebuffer or 0.
-        unsafe {
-            let restore =
-                std::num::NonZeroU32::new(previous.unsigned_abs()).map(glow::NativeFramebuffer);
-            self.gl.bind_framebuffer(glow::FRAMEBUFFER, restore);
-        }
-        tex_id
     }
 }
 
@@ -554,7 +707,7 @@ mod tests {
         clip: egui::Rect,
         events: &[egui::Event],
     ) -> Vec<Vec<Pointer>> {
-        let id = egui::Id::new("offscreen-under-test");
+        let id = egui::Id::unique("offscreen-under-test");
         let out = std::cell::RefCell::new(Vec::new());
         {
             let mut harness = egui_kittest::Harness::new_ui(|ui| {
@@ -726,7 +879,7 @@ mod tests {
 
     /// Report `pointer`'s events and what it left of the scroll delta, one frame at a time.
     fn wheeled(mask: Mask, rect: egui::Rect, at: egui::Pos2) -> Vec<(Vec<Pointer>, egui::Vec2)> {
-        let id = egui::Id::new("offscreen-under-test");
+        let id = egui::Id::unique("offscreen-under-test");
         let out = std::cell::RefCell::new(Vec::new());
         {
             let mut harness = egui_kittest::Harness::new_ui(|ui| {
@@ -740,6 +893,7 @@ mod tests {
                     unit: egui::MouseWheelUnit::Point,
                     delta: egui::vec2(0.0, -12.0),
                     phase: egui::TouchPhase::Move,
+                    source: egui::MouseWheelSource::Wheel,
                     modifiers: egui::Modifiers::NONE,
                 },
             ] {
@@ -785,6 +939,7 @@ mod tests {
                     unit: egui::MouseWheelUnit::Point,
                     delta: egui::vec2(0.0, -12.0),
                     phase: egui::TouchPhase::Move,
+                    source: egui::MouseWheelSource::Wheel,
                     modifiers: egui::Modifiers::NONE,
                 },
             ],

@@ -58,6 +58,7 @@ Writing scenes:
 - [Catalog globals](docs/globals.md): controls every scene shares, such as a theme or a language, and SVG icons.
 - [Drawing with your own renderer](docs/custom-rendering.md): femtovg and raw glow, wgpu pipelines, textures of your
   own.
+- [Composables from Kotlin](docs/kotlin.md): Compose Multiplatform on a stage, from a Gradle module of your own.
 
 Driving and checking them:
 
@@ -89,7 +90,7 @@ Three crates: `gallery` (shell and framework), `gallery-macros` (the `#[scene]` 
 
 ## Dependency compatibility
 
-Gallery and scenes use compatible egui 0.36 dependencies. Native accessibility uses `eframe/accesskit`, and runtime
+Gallery and scenes use compatible egui 0.38 dependencies. Native accessibility uses `eframe/accesskit`, and runtime
 capture uses `egui_kittest`. `gallery-build` has no accessibility stack.
 
 ## Status & roadmap
@@ -105,7 +106,9 @@ Code: [Unlicense](UNLICENSE) — public domain, no rights reserved.
 Bundled fonts: the shell sets its own text in Inter (`fonts/inter/` — Regular and SemiBold), and ships four Noto
 fallback faces (`fonts/noto/` — Sans, Symbols, Symbols 2, Math) so arrows, math, and symbol glyphs render instead of
 tofu. Both are SIL OFL 1.1 ([Inter](fonts/inter/OFL.txt), [Noto](fonts/noto/OFL.txt)), which permits embedding and
-redistribution. Scenes keep egui's own faces. CJK and emoji aren't bundled (each is multi-megabyte); a catalog that
-needs them adds its own font in the host `setup` closure.
+redistribution. Scenes keep egui's own faces, which have emoji in one colour. CJK and colour emoji aren't bundled (each
+is multi-megabyte); a catalog that needs them adds its own font in the host `setup` closure. A colour emoji font goes
+right before egui's `NotoEmoji-Regular` in a family's list, and needs epaint's `color_fonts` feature, or its emoji are
+blank.
 
 [`inventory`]: https://docs.rs/inventory

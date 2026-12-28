@@ -12,7 +12,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - uses: cachix/install-nix-action@v31
+      - uses: cachix/install-nix-action@v32
         with:
           extra_nix_config: |
             experimental-features = nix-command flakes
@@ -25,13 +25,14 @@ jobs:
       pull-requests: write
     steps:
       - uses: actions/checkout@v7
-      - uses: cachix/install-nix-action@v31
+      - uses: cachix/install-nix-action@v32
         with:
           extra_nix_config: |
             experimental-features = nix-command flakes
       # Clippy + the existing tests under coverage (llvm-cov, one pass) — the half of `just dev::validate`
       # that `nix flake check` doesn't cover.
       - run: nix develop --command cargo clippy --all-targets -- -D warnings
+      - run: nix develop --command cargo clippy --all-targets --all-features -- -D warnings
       - run: nix develop --command bash -c 'cd tools && pytest -q'
       # Through the wrapper: it carries mesa's software EGL, which is what lets the glow capture
       # tests render on a runner with no GPU.
@@ -50,6 +51,7 @@ jobs:
           retention-days: 14
       # Both backends, each tour in every video format.
       - run: nix develop --command just demo::recordings
+      - run: nix develop --command just demo::embeds
       - run: nix develop --command cargo llvm-cov report | tee coverage.txt
       # Surface coverage in the UI (run summary + sticky PR comment)
       # — self-contained, no third party.
@@ -64,7 +66,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - uses: cachix/install-nix-action@v31
+      - uses: cachix/install-nix-action@v32
         with:
           extra_nix_config: |
             experimental-features = nix-command flakes
@@ -78,7 +80,7 @@ jobs:
         recipe: [audit, outdated]
     steps:
       - uses: actions/checkout@v7
-      - uses: cachix/install-nix-action@v31
+      - uses: cachix/install-nix-action@v32
         with:
           extra_nix_config: |
             experimental-features = nix-command flakes

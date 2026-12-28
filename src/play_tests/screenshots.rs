@@ -654,7 +654,7 @@ fn a_scene_always_larger_than_its_canvas_fails_rather_than_growing_for_ever() {
 fn at_the_edge(ui: &mut egui::Ui, from: f32) {
     ui.label("Here");
     let corner = ui.ctx().content_rect().right_top() + egui::vec2(from, 0.0);
-    egui::Area::new(egui::Id::new("drawer"))
+    egui::Area::new(egui::Id::unique("drawer"))
         .fixed_pos(corner)
         .constrain(false)
         .show(ui.ctx(), |ui| ui.allocate_space(egui::vec2(200.0, 40.0)));
@@ -690,7 +690,7 @@ fn a_drawer_hung_over_the_edge_fails_rather_than_being_chased_for_ever() {
 
 /// A dialog taller than a 240 point canvas, a block at its foot.
 fn dialog(ui: &mut egui::Ui, level: u8) {
-    egui::Modal::new(egui::Id::new("dialog")).show(ui.ctx(), |ui| {
+    egui::Modal::new(egui::Id::unique("dialog")).show(ui.ctx(), |ui| {
         ui.add_space(400.0);
         block(ui, level);
     });
@@ -721,7 +721,7 @@ fn a_popup_misplaced_for_one_frame_does_not_grow_the_canvas() {
     /// The canvas's width, which a canvas grown would change, and an area over it.
     fn area_at(ui: &mut egui::Ui, x: f32) {
         ui.label(format!("{} wide", ui.ctx().content_rect().width()));
-        egui::Area::new(egui::Id::new("hops"))
+        egui::Area::new(egui::Id::unique("hops"))
             .fixed_pos(egui::pos2(x, 40.0))
             .constrain(false)
             .show(ui.ctx(), |ui| ui.allocate_space(egui::vec2(60.0, 20.0)));

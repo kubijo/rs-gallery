@@ -8,18 +8,24 @@ format *args:
     @nix run .#format -- {{ args }}
 
 # Validate the crate: formatting, repo lint, clippy, tests under coverage,
-# plays through a real scenes dylib, and recordings on both backends.
+# plays through a real scenes dylib, and recordings and composables on both backends.
 validate:
     @just in-shell validate
     @just demo::plays
     @just demo::recordings
+    @just demo::embeds
     @if [ -t 2 ] && [ -z "${NO_COLOR:-}" ]; then on='{{ BOLD + GREEN }}' off='{{ NORMAL }}'; fi; \
-        printf '\n%s✓ validate passed%s: formatting, lint, clippy, tests, the demo plays and recordings\n' "${on:-}" "${off:-}" >&2; \
-        printf '  the failures shown above are the plays meant to fail, and each failed as meant\n' >&2
+        printf '\n%s✓ validate passed%s: formatting, lint, clippy, tests, the demo plays, recordings and composables\n' "${on:-}" "${off:-}" >&2; \
+        printf '  the failures shown above are those meant to fail, and each failed as meant\n' >&2
 
 # Take the current renders as the committed references in `tests/snapshots/` — look at them first.
 snapshots:
     @UPDATE_SNAPSHOTS=1 just in-shell gallery-test the_reference_images_match
+
+# Generate the Kotlin half of the messages in `src/kotlin/wire.rs`, and the JSON its tests read.
+wire:
+    @nix run .#generate-wire
+    @UPDATE_SNAPSHOTS=1 just in-shell gallery-test every_message_is_as_kotlins_tests_have_it
 
 # Render the shell mid-play into `.tmp/evidence/showcase@SCALEx.png`, at display scale SCALE.
 showcase SCALE="1":
@@ -36,7 +42,7 @@ audit:
 
 # Build the API docs.
 docs *args:
-    @RUSTDOCFLAGS="-D warnings" just in-shell cargo doc --no-deps {{ args }}
+    @RUSTDOCFLAGS="-D warnings" just in-shell cargo doc --no-deps --features kotlin {{ args }}
 
 # Report direct dependency updates against the documented exceptions in outdated.toml.
 outdated:
@@ -62,4 +68,4 @@ upgrade-python *args:
 
 # Record a CPU profile of SCENE (a key fragment, e.g. `orbit`) into .tmp/reports/REPORT.
 profile SCENE="" REPORT="00-latest" FRAMES="600":
-    @scripts/profile.sh {{ SCENE }} {{ REPORT }} {{ FRAMES }}
+    @just in-shell gallery-perf record --scene={{ quote(SCENE) }} --report={{ quote(REPORT) }} --frames={{ quote(FRAMES) }}

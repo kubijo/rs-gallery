@@ -430,7 +430,8 @@ impl Sheet {
         panel_sizes: Vec<Size>,
         backend_limit: u32,
     ) -> Self {
-        // egui's upload limit can be smaller than the backend's render-target limit.
+        // egui's limit is the backend's, unless
+        // a catalog's `setup` set a lower one.
         let limit = cc
             .egui_ctx
             .input(|input| input.max_texture_side)

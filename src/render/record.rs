@@ -710,7 +710,7 @@ fn finished(recording: Recording) -> (Vec<VideoOutcome>, Vec<String>) {
 /// and into the recording while one is open.
 ///
 /// # Errors
-/// When the scene panicked.
+/// When the scene panicked, or a composable in it failed.
 pub(super) fn step(harness: &mut egui_kittest::Harness<'static, Canvas>) -> Result<(), String> {
     if let Some(time) = harness.state_mut().clock.as_mut().map(Clock::next) {
         harness.input_mut().time = Some(time);
@@ -738,8 +738,9 @@ pub(super) fn step(harness: &mut egui_kittest::Harness<'static, Canvas>) -> Resu
     let drew = started.elapsed();
     if let Some(panic) = harness.state_mut().scene_panic.take() {
         return Err(format!(
-            "scene `{}` panicked: {panic}",
-            harness.state().scene.name
+            "scene `{}` {}: {panic}",
+            harness.state().scene.name,
+            panic.verb()
         ));
     }
     if is_recording(harness)

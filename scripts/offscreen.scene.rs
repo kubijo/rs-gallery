@@ -1,9 +1,9 @@
-//! Renderer-independence proof, injected into the femtovg demo by `scripts/demo.sh` (not part of the
-//! gallery crate — it's copied into a scaffolded instance that depends on `femtovg`).
+//! Renderer-independence proof, injected into the femtovg demo by `gallery-demo`
+//! (not part of the gallery crate — it's copied into a scaffolded instance that depends on `femtovg`).
 //!
 //! Under `Renderer::Glow`, `ctx.offscreen` lends the scene a bound framebuffer and a GL proc-address
 //! loader, from which it builds a femtovg `Canvas`. The glow versions are deliberately mismatched —
-//! femtovg 0.20.4 links glow 0.16, eframe links 0.17 — so nothing but the raw C loader crosses between
+//! femtovg 0.29.1 links glow 0.18, eframe links 0.17 — so nothing but the raw C loader crosses between
 //! them, which is the whole proof. Under `Renderer::Wgpu` the loader is absent and `offscreen` draws a
 //! hint instead.
 
@@ -66,7 +66,7 @@ fn vector_shapes(ctx: &mut SceneCtx, ui: &mut Ui) {
                 // femtovg re-targets "screen" on every `set_size`, binding the default framebuffer on
                 // flush unless told otherwise. Point it at gallery's FBO — stable across resizes — so it
                 // draws into the offscreen texture, not the window. `glow::NativeFramebuffer` is
-                // femtovg's own glow (0.16); the FBO name is just a GL integer, valid in any context.
+                // femtovg's own glow (0.18); the FBO name is just a GL integer, valid in any context.
                 renderer.set_screen_target(Some(glow::NativeFramebuffer(fbo)));
                 Canvas::new(renderer).expect("build femtovg canvas")
             });

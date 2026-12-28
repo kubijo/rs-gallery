@@ -1,0 +1,8 @@
+{
+  "extends": "pyproject.toml",
+  "venvPath": "../.tmp/venvs",
+  "venv": "tools",
+  "extraPaths": [
+    "src"
+  ]
+}

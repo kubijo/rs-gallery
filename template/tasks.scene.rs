@@ -108,7 +108,7 @@ fn lane(ui: &mut Ui, board: &Board, column: usize) -> Option<Dragged> {
             if !card.to_lowercase().contains(&search) {
                 continue;
             }
-            let id = ui.id().with(("card", column, at));
+            let id = ui.scope_id().with(("card", column, at));
             drag_source(ui, id, Dragged { column, at }, |ui| {
                 egui::Frame::new()
                     .fill(ui.visuals().widgets.inactive.bg_fill)
@@ -150,7 +150,7 @@ fn drop_zone(ui: &mut Ui, label: &str, add_contents: impl FnOnce(&mut Ui)) -> Op
     let mut frame = egui::Frame::group(ui.style()).inner_margin(8).begin(ui);
     add_contents(&mut frame.content_ui);
     let response = frame.allocate_space(ui);
-    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Other, true, label));
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Unknown, true, label));
 
     let over =
         egui::DragAndDrop::has_payload_of_type::<Dragged>(ui.ctx()) && response.contains_pointer();

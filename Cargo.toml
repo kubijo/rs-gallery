@@ -5,6 +5,7 @@ edition.workspace = true
 publish.workspace = true
 repository.workspace = true
 # Code is Unlicense; bundled Noto fonts are SIL OFL 1.1; Phosphor-derived icons are MIT.
+# Kotlin's logo is in the public domain, and a trademark.
 license = "Unlicense AND OFL-1.1 AND MIT"
 description = "egui-shelled component catalog: a fixed egui shell + Storybook-style scene discovery (config globs, `#[scene]` + inventory)."
 readme = "README.md"
@@ -14,12 +15,15 @@ categories = ["gui", "development-tools"]
 [dependencies]
 camino = { version = "1", features = ["serde1"] }
 cargo_metadata = "0.23"
-egui = { version = "0.36", features = ["serde"] }
-eframe = { version = "0.36", default-features = false, features = [
+# Its default fonts have no emoji without the feature named for them.
+egui = { version = "0.38", features = ["serde", "monochrome_emoji_fonts"] }
+eframe = { version = "0.38", default-features = false, features = [
    "accesskit",
+   "clipboard",
    "wgpu",
    "glow",
    "default_fonts",
+   "links",
    "persistence",
    "wayland",
    "x11",
@@ -36,14 +40,14 @@ serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["float_roundtrip"] }
 postcard = { version = "1", default-features = false, features = ["use-std"] }
 toml = "1"
-usvg = { version = "0.50", default-features = false }
+usvg = { version = "0.51", default-features = false }
 simplecss = "0.2"
 svgtypes = "0.16"
 tiny-skia = { version = "0.12", default-features = false, features = ["std", "simd"] }
 sublime_fuzzy = "0.7"
 process-wrap = { version = "11", features = ["std"] }
 ctrlc = { version = "3.5.2", features = ["termination"] }
-egui_extras = { version = "0.36.0", default-features = false }
+egui_extras = { version = "0.38", default-features = false }
 palette = { version = "0.7.7", default-features = false, features = ["std"] }
 semver = "1"
 ureq = "3"
@@ -51,14 +55,14 @@ clap = { version = "4", features = ["derive"] }
 regex = "1"
 anstream = "1"
 anstyle = "1"
-egui_kittest = { version = "0.36", features = ["wgpu", "eframe"] }
-kittest = "0.4"
+egui_kittest = { version = "0.38", features = ["wgpu", "eframe"] }
+kittest = "0.5"
 image = { version = "0.25", default-features = false, features = ["png"] }
 png = "0.18"
 crc32fast = "1"
 # Without its default features: one of them makes its allocator the whole process's.
-rusty_h264 = { version = "0.17", default-features = false, features = ["std", "asm"] }
-rusty_h264-common = { version = "0.17", default-features = false, features = ["std", "asm"] }
+rusty_h264 = { version = "1", default-features = false, features = ["std", "asm"] }
+rusty_h264-common = { version = "1", default-features = false, features = ["std", "asm"] }
 yuv = "0.8"
 muxide = { version = "0.5", default-features = false }
 supports-hyperlinks = "3"
@@ -80,7 +84,7 @@ binpack2d = "1"
 indoc = "2"
 pollster = "1"
 libtest-mimic = "0.8"
-googletest = "0.14"
+googletest = "0.15"
 strsim = "0.11"
 # Its default turns on every `image` codec; it is handed decoded images only.
 dify = { version = "0.8", default-features = false }
@@ -90,44 +94,65 @@ askama = { version = "0.16", default-features = false, features = ["derive", "st
 jiff = { version = "1", default-features = false, features = ["std", "serde"] }
 percent-encoding = "2"
 sanitize-filename = "0.6"
-walkdir = "2"
+walkdir = "3"
 gif = { version = "0.14", default-features = false, features = ["std"] }
 quantette = { version = "0.6", default-features = false, features = ["std"] }
 markdown = "1"
-latex-rust = "3"
-resvg = { version = "0.50", default-features = false }
-quick_cache = "0.8"
+latex-rust = "4"
+resvg = { version = "0.51", default-features = false }
+quick_cache = "1"
+# Starts the JVM a `[kotlin]` catalog names;
+# nothing of Java's is linked or needed to build.
+jni = { version = "0.22", features = ["invocation"], optional = true }
+# The attribute alone: `typeshare` itself
+# brings chrono, unmaintained (RUSTSEC-2026-0543).
+typeshare-annotation = { version = "1", optional = true }
+bytemuck = { version = "1", features = ["extern_crate_alloc"], optional = true }
 
 [target.'cfg(unix)'.dependencies]
 rustix = { version = "1.1", default-features = false, features = ["std", "stdio"] }
+# The signal handlers a JVM needs out of its way, and an exit that waits for nothing.
+libc = { version = "0.2", optional = true }
 
 # Headless glow capture's EGL device;
 # Apple has no EGL and takes CGL from its OpenGL framework.
 [target.'cfg(not(target_vendor = "apple"))'.dependencies]
 glutin = { version = "0.32", default-features = false, features = ["egl"] }
+ash = { version = "0.38", default-features = false, optional = true }
 
 [features]
 extras-svg = ["egui_extras/svg"]
 extras-image = ["egui_extras/image"]
+kotlin = ["dep:ash", "dep:bytemuck", "dep:jni", "dep:libc", "dep:typeshare-annotation"]
 shell-scenes = []
 
 [dev-dependencies]
-egui_kittest = { version = "0.36", features = ["snapshot"] }
+egui_kittest = { version = "0.38", features = ["snapshot"] }
 mp4 = "0.14"
 
-# Test-only, never linked: puts glow 0.16 in Cargo.lock so the
-# `femtovg_demo_pins_a_glow_version_distinct_from_eframe` test can assert it stays distinct from eframe's
-# glow 0.17. This is the glow the femtovg demo (femtovg 0.20.4) pulls; depended on directly rather than
-# through femtovg, whose heavy tree — including unmaintained ttf-parser (RUSTSEC-2026-0192) — would
-# otherwise land in the audit. gallery itself pins no glow version.
-#
-# `just outdated` flags it behind 0.18: bumping breaks the mirror rather than fixing a stale pin.
-glow = "0.16"
+# Test-only, never linked: puts the femtovg demo's glow in Cargo.lock,
+# so `femtovg_demo_pins_a_glow_version_distinct_from_eframe`
+# can assert that it isn't eframe's, which is 0.17.
+# Not through femtovg 0.29.1, which pulls it in the demo: its heavy tree would land
+# in the audit, with the unmaintained ttf-parser (RUSTSEC-2026-0192).
+# gallery itself pins no glow version.
+glow = "0.18"
 
 [workspace]
 members = ["gallery-macros", "gallery-build"]
 # The instance scaffold isn't a real crate here — its manifest carries `cargo generate` placeholders.
-exclude = ["template", "shell-scenes"]
+#
+# The demos are workspaces of their own.
+# Run without `--no-workspace`, `cargo generate` makes them members
+# of this one, unless it finds their very path here.
+exclude = [
+    "template",
+    "shell-scenes",
+    ".tmp/demo-wgpu",
+    ".tmp/demo-femtovg",
+    ".tmp/demo-with-kotlin",
+    ".tmp/demo-with-kotlin-wgpu",
+]
 
 # What the three crates share, so a release moves one line and `just release-check` has one answer
 # to compare a tag against. Their licenses differ (only this one bundles fonts) and so do their

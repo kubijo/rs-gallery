@@ -16,6 +16,19 @@ id = "{{project-name}}"
 # frames = 4 # drawn before a headless shot is taken, 2 or more
 # prose_scale = 1 # prose's type, 0.8 to 1.5; a window's reader can set their own
 
+# Composables from a Gradle module, built and drawn
+# with these runtimes: docs/kotlin.md in gallery's repository.
+#
+# Needs `features = ["kotlin"]` on `gallery` in Cargo.toml.
+#
+# [kotlin]
+# project = "ui" # the Gradle build
+# module = ":catalog"
+# jdk.env = "JAVA_HOME" # or jdk.path = "/opt/jdk-25"
+# gradle.path = "ui/gradlew" # or gradle.env = "GRADLE"
+# jvm_args = [] # more for the JVM that draws
+# hang = 10 # seconds until a composable that doesn't return is stopped, 0 for never
+
 # How plays report as they run.
 # [plays]
 # steps = false # each play's whole log, not one line for a pass

@@ -16,7 +16,7 @@ path = "main.rs"
 [dependencies]
 # The scenes are gallery's own, compiled into this dylib's copy of it:
 # editing them, or what they draw, reloads.
-gallery = { path = "..", features = ["shell-scenes"] }
+gallery = { path = "..", features = ["kotlin", "shell-scenes"] }
 
 [build-dependencies]
 gallery-build = { path = "../gallery-build" }

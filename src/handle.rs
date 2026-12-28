@@ -157,7 +157,7 @@ impl KnobValue for f32 {
 
 /// `value` as the panel's slider stores it, or `None` if it can't take it.
 ///
-/// Mirrors egui 0.36's `Slider::set_value` under the panel's `step_by` and `fixed_decimals`
+/// Mirrors egui 0.38's `SliderCore::rounded` under the panel's `step_by` and `fixed_decimals`
 /// (clamp, snap from `min` in `f64`, round, no final clamp, so it may overshoot `max`);
 /// any mismatch has the panel rewrite the value every frame.
 pub(crate) fn slider_value(value: f32, span: Span, step: f32) -> Option<f32> {
@@ -229,7 +229,7 @@ impl KnobValue for egui::Color32 {
         }
     }
 
-    /// Through HSVA, as egui 0.36's colour picker stores it;
+    /// Through HSVA, as egui 0.38's colour picker stores it;
     /// the panel would rewrite an invalid premultiplied colour, so a scene re-setting it never idles.
     fn write(self, knob: &mut KnobState) -> bool {
         match knob {

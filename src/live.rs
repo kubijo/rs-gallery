@@ -565,7 +565,7 @@ fn press(down: &mut Vec<egui::Key>, key: egui::Key, pressed: bool) {
     }
 }
 
-/// A key event's key, as egui-winit 0.36 names it from what it types,
+/// A key event's key, as egui-winit names it from what it types,
 /// and its physical key, if winit has one.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 struct Keyed {
@@ -607,7 +607,7 @@ fn typed(event: &egui::Event, after: bool) -> bool {
     after && matches!(event, egui::Event::Text(_))
 }
 
-/// Whether egui-winit 0.36 types text for `event`, sent as the event right after it:
+/// Whether egui-winit types text for `event`, sent as the event right after it:
 /// a press of a character key, with no command held.
 fn types_text(event: &egui::Event) -> bool {
     use egui::Key as K;
@@ -648,7 +648,7 @@ fn types_text(event: &egui::Event) -> bool {
     character && !(modifiers.command || modifiers.ctrl || modifiers.mac_cmd)
 }
 
-/// A clipboard chord, which egui-winit 0.36 sends as an event of its own
+/// A clipboard chord, which egui-winit sends as an event of its own
 /// in place of its key's press: only the key's release says it is let go of.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Chord {
@@ -662,7 +662,7 @@ impl Chord {
         match event {
             egui::Event::Cut => Some(Self::Cut),
             egui::Event::Copy => Some(Self::Copy),
-            egui::Event::Paste(_) => Some(Self::Paste),
+            egui::Event::Paste(_) | egui::Event::PasteImage(_) => Some(Self::Paste),
             _ => None,
         }
     }
@@ -704,6 +704,22 @@ fn away_and_back(pos: egui::Pos2, click_dist: f32) -> [egui::Event; 2] {
     ]
 }
 
+/// Whether a play is running in the window,
+/// or was in the frame before.
+#[cfg(any(feature = "kotlin", test))]
+pub(crate) fn playing(ctx: &egui::Context) -> bool {
+    ctx.data(|data| data.get_temp(playing_id()))
+        .unwrap_or(false)
+}
+
+pub(crate) fn note_playing(ctx: &egui::Context, playing: bool) {
+    ctx.data_mut(|data| data.insert_temp(playing_id(), playing));
+}
+
+fn playing_id() -> egui::Id {
+    egui::Id::unique("gallery-playing")
+}
+
 /// The window's side of a [`Bridge`]: a play's events
 /// into a frame, and that frame's tree out.
 pub(crate) struct LivePlugin {
@@ -715,6 +731,12 @@ pub(crate) struct LivePlugin {
     users: Users,
     /// The run going on last frame.
     took: Option<Takeover>,
+    /// The last frame a run went on in.
+    ran_in: Option<u64>,
+    /// Whether a run went on in this frame or the one before.
+    playing: bool,
+    /// Whether a selection that settles in this pass is a play's.
+    plays_selection: bool,
 }
 
 /// What the window keeps of a run while it goes on.
@@ -995,6 +1017,9 @@ impl LivePlugin {
             passes: Vec::new(),
             users: Users::default(),
             took: None,
+            ran_in: None,
+            playing: false,
+            plays_selection: false,
         }
     }
 }
@@ -1069,6 +1094,21 @@ impl egui::Plugin for LivePlugin {
         let ran = self.took.as_ref().map(|took| took.run);
         let started = run.is_some() && run != ran;
         let over = if run == ran { None } else { self.took.take() };
+        // By frames, as a run can end between two passes of one.
+        let frame = ctx.cumulative_frame_nr_for(egui::ViewportId::ROOT);
+        if run.is_some() {
+            // Noted now, as the play may be over by the end of this pass.
+            self.ran_in = Some(frame);
+        }
+        self.playing = self.ran_in.is_some_and(|ran_in| frame <= ran_in + 1);
+        note_playing(ctx, self.playing);
+        // What was selected before it stops or ends can settle just after:
+        // the user's own if it was parked, else the play's.
+        self.plays_selection = if run.is_some() && shared.course.control() != Control::Stop {
+            !shared.course.parked()
+        } else {
+            self.plays_selection && self.playing
+        };
         // Never taken over, the window still holds the keys it heard pressed before the run;
         // let go of before this frame's own are heard, or a key pressed now would go too.
         let owed = if over.as_ref().is_some_and(|over| over.keys_owed) {
@@ -1163,7 +1203,7 @@ impl egui::Plugin for LivePlugin {
             && let Ok(cursor) = crate::render::cursor()
         {
             let over =
-                egui::LayerId::new(egui::Order::Debug, egui::Id::new("gallery-play-pointer"));
+                egui::LayerId::new(egui::Order::Debug, egui::Id::unique("gallery-play-pointer"));
             cursor.paint(&ctx.layer_painter(over), at, took.plays_pressing);
         }
         match std::mem::take(&mut took.focusing) {
@@ -1180,6 +1220,24 @@ impl egui::Plugin for LivePlugin {
     fn output_hook(&mut self, ctx: &egui::Context, output: &mut egui::FullOutput) {
         if self.passes.pop() != Some(egui::ViewportId::ROOT) {
             return;
+        }
+        // What a play selects isn't for the user's middle click to paste.
+        // egui takes it for reported, though, and won't report it again
+        // if the user then selects the same in the same text field.
+        if self.plays_selection {
+            output
+                .platform_output
+                .commands
+                .retain(|command| !matches!(command, egui::OutputCommand::TextSelectionSettled(_)));
+        }
+        // A link a play clicks must not bring up the user's browser.
+        // The component may follow it frames later, even with the play paused,
+        // when the user can't click one: links show on the canvas alone.
+        if self.playing {
+            output
+                .platform_output
+                .commands
+                .retain(|command| !matches!(command, egui::OutputCommand::OpenUrl(_)));
         }
         let mut shared = self.bridge.lock();
         let Handshake::Drawing(frame) = shared.handshake else {
@@ -1354,6 +1412,7 @@ fn keep_users(
                 keep
             }
             egui::Event::MouseWheel { .. } => lock.parked && pointer.is_some_and(outside),
+            egui::Event::MiddleClickPaste { pos, .. } => lock.parked && outside(*pos),
             egui::Event::PointerGone => {
                 if lock.parked {
                     pointer = None;
@@ -1373,7 +1432,6 @@ fn keep_users(
                 }
                 false
             }
-            egui::Event::Screenshot { .. } => true,
             _ => false,
         }
     });
@@ -1891,6 +1949,7 @@ mod tests {
             unit: egui::MouseWheelUnit::Point,
             delta: egui::vec2(0.0, -20.0),
             phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Wheel,
             modifiers: egui::Modifiers::NONE,
         }
     }
@@ -1994,6 +2053,39 @@ mod tests {
             &mut Users::default(),
         );
         assert_eq!(through.len(), 2, "the user moved off it first");
+    }
+
+    #[test]
+    fn a_middle_click_pastes_only_while_parked_and_outside_the_canvas() {
+        let paste = |pos| egui::Event::MiddleClickPaste {
+            pos,
+            text: "selected".to_owned(),
+        };
+        for (parked, at, pastes) in [
+            (true, OUTSIDE, true),
+            (true, INSIDE, false),
+            (false, OUTSIDE, false),
+        ] {
+            let (through, _) = kept(
+                vec![paste(at)],
+                &lock(parked, INSIDE),
+                &mut Users::default(),
+            );
+            assert_eq!(!through.is_empty(), pastes, "parked: {parked}, at {at}");
+        }
+    }
+
+    #[test]
+    fn a_pasted_image_is_a_chord_as_pasted_text_is() {
+        let image = egui::ColorImage::filled([1, 1], egui::Color32::WHITE);
+        for pasted in [
+            egui::Event::Paste("text".to_owned()),
+            egui::Event::PasteImage(std::sync::Arc::new(image)),
+        ] {
+            let mut users = Users::default();
+            kept(vec![pasted], &lock(false, INSIDE), &mut users);
+            assert_eq!(users.chords, [Chord::Paste]);
+        }
     }
 
     #[test]
@@ -2262,6 +2354,45 @@ mod tests {
             assert!(!zooms(), "restarted");
             bridge.lock().life = Life::Idle;
             assert_eq!(zooms(), had, "over");
+        }
+    }
+
+    #[test]
+    fn a_plays_links_and_selections_are_dropped_until_the_frame_after_it_is_over() {
+        for (passes, ends_within) in [(1, false), (1, true), (2, false), (2, true)] {
+            let ctx = egui::Context::default();
+            let bridge = Bridge::default();
+            ctx.add_plugin(LivePlugin::new(bridge.clone()));
+            let end = || bridge.lock().life = Life::Idle;
+            // What is left of a link and a selection
+            // that the last of the frame's passes asks for.
+            let left = |ends: bool| {
+                let output = ctx.run_ui(egui::RawInput::default(), |ui| {
+                    let ctx = ui.ctx();
+                    if ends && ctx.current_pass_index() == 0 {
+                        end();
+                    }
+                    if ctx.current_pass_index() + 1 < passes {
+                        ctx.request_discard("the test wants another pass");
+                        return;
+                    }
+                    ctx.open_url(egui::OpenUrl::same_tab("https://example.com"));
+                    ctx.send_cmd(egui::OutputCommand::TextSelectionSettled("Ada".to_owned()));
+                });
+                let left = output.platform_output.commands.len();
+                output.drop_without_applying_deltas();
+                assert_eq!(playing(&ctx), left == 0, "a scene is told the same");
+                left
+            };
+            let case = format!("passes: {passes}, ends within a frame: {ends_within}");
+            assert_eq!(left(false), 2, "before; {case}");
+            run_from(&bridge, false);
+            assert_eq!(left(false), 0, "running; {case}");
+            bridge.lock().course.ask(Control::Stop);
+            assert_eq!(left(ends_within), 0, "stopping; {case}");
+            end();
+            assert_eq!(left(false), 0, "the frame after; {case}");
+            assert_eq!(left(false), 2, "the one after that; {case}");
         }
     }
 

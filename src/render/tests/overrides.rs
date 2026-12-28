@@ -32,6 +32,65 @@ fn a_reversed_range_takes_a_value_between_its_ends() {
 }
 
 #[test]
+fn a_knob_is_restored_to_what_it_was_kept_at() {
+    let pad = |x, y| KnobState::Pad2D {
+        label: "aim".to_owned(),
+        x,
+        y,
+        min_x: -1.0,
+        max_x: 1.0,
+        min_y: -1.0,
+        max_y: 1.0,
+        invert_y: false,
+    };
+    let toggle = |value| KnobState::Toggle {
+        label: "on".to_owned(),
+        value,
+    };
+    let colour = |value| KnobState::Color {
+        label: "tint".to_owned(),
+        value,
+    };
+    let text = |value: &str| KnobState::Text {
+        label: "title".to_owned(),
+        value: value.to_owned(),
+    };
+    let faint = egui::Color32::from_rgba_unmultiplied(200, 100, 50, 128);
+    let left = [pad(0.1, -0.7), toggle(true), colour(faint), text("a\nb=")];
+    let mut kept: Vec<_> = left.iter().filter_map(KnobOverride::of).collect();
+    kept.push(KnobOverride {
+        key: "later".to_owned(),
+        value: "3".to_owned(),
+    });
+
+    let white = egui::Color32::WHITE;
+    let mut knobs = [pad(0.0, 0.0), toggle(false), colour(white), text("")];
+    assert!(restore(&mut knobs, &mut kept));
+    let restored = knobs.iter().filter_map(KnobOverride::of);
+    assert_eq!(
+        restored.collect::<Vec<_>>(),
+        left.iter().filter_map(KnobOverride::of).collect::<Vec<_>>()
+    );
+    assert_eq!(kept.len(), 1, "the scene has yet to declare it");
+    assert!(!restore(&mut knobs, &mut kept));
+    assert_eq!(kept.len(), 1, "and may do so at any time");
+}
+
+#[test]
+fn a_kept_value_its_knob_refuses_waits_only_while_others_are_set() {
+    let over = |key: &str, value: &str| KnobOverride {
+        key: key.to_owned(),
+        value: value.to_owned(),
+    };
+    let mut knobs = [slider("size"), slider("gap")];
+    let mut kept = vec![over("size", "0.5"), over("gap", "40")];
+    assert!(restore(&mut knobs, &mut kept));
+    assert_eq!(kept, [over("gap", "40")], "`size` may widen its range");
+    assert!(!restore(&mut knobs, &mut kept));
+    assert_eq!(kept, [], "nothing is left that could");
+}
+
+#[test]
 fn a_value_no_range_can_take_fails_at_once_and_says_why() {
     let pad = || KnobState::Pad2D {
         label: "aim".to_owned(),

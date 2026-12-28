@@ -3,7 +3,7 @@
 
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
-    nix-tools.url = "github:kubijo/nix-tools/v0.12.0";
+    nix-tools.url = "github:kubijo/nix-tools/v0.17.0";
     rust-overlay = {
       url = "github:oxalica/rust-overlay";
       inputs.nixpkgs.follows = "nixpkgs";
@@ -83,6 +83,9 @@
                     };
                   }).overrideAttrs
                     (old: {
+                      # Fails in nixpkgs' own build too:
+                      # https://github.com/NixOS/nixpkgs/issues/607195
+                      checkFlags = old.checkFlags ++ [ "--skip=issue520" ];
                       env = (old.env or { }) // {
                         LLVM_COV = "${rustLlvmTools}/llvm-cov";
                         LLVM_PROFDATA = "${rustLlvmTools}/llvm-profdata";
@@ -98,12 +101,20 @@
           toolPkgs = nix-tools.lib.toolPkgsFor system;
           softwareGl = import ./nix/software-gl.nix { inherit pkgs; };
           test = import ./nix/test.nix { inherit pkgs softwareGl; };
+          wire = import ./nix/wire.nix { inherit pkgs; };
 
           project = nix-tools.lib.configure {
             inherit system;
             src = self;
             # The svg formatter runs on it; nothing else here does.
             nodejs = pkgs.nodejs_24;
+            jdk = pkgs.jdk25;
+            generated.wire = {
+              command = lib.getExe wire;
+              files = [ "kotlin/runtime/src/main/kotlin/gallery/wire/Wire.kt" ];
+            };
+            # djLint refuses the `style` that hands page.css its `--depth` (H021).
+            exclude = [ "templates/line.html" ];
 
             format = {
               # `onUnmatched = "fatal"`, so whatever no formatter claims has to be named here.
@@ -117,6 +128,8 @@
                 # Kept as received: this repo's licence, and the fonts' own.
                 "UNLICENSE"
                 "fonts/*/OFL.txt"
+                # Written by a Rust test, on `just dev::wire`.
+                "kotlin/runtime/src/test/resources/messages.json"
               ];
               # nixpkgs' rustfmt would drag in a second toolchain beside the pinned one.
               rust = {
@@ -130,6 +143,8 @@
               css = true;
               javascript = true;
               svg.configFile = ./svgo.config.js;
+              kotlin.configFile = ./.editorconfig;
+              properties = true;
             };
 
             lint = {
@@ -174,6 +189,7 @@
                   includes = [ "page.js" ];
                 };
               };
+              kotlin.configFile = ./.editorconfig;
             };
 
             validate = {
@@ -186,11 +202,12 @@
               ];
               steps = [
                 "cargo clippy --workspace --all-targets -- -D warnings"
+                # Every feature is off by default,
+                # so the above builds nothing of what they add.
+                "cargo clippy --workspace --all-targets --all-features -- -D warnings"
                 # egui gates `Style::debug` on `debug_assertions`, so code touching it compiles
                 # in dev and fails in release.
-                "cargo clippy --workspace --release --all-targets -- -D warnings"
-                # The forwarded `egui_extras` gates are off by default, so nothing else builds them.
-                "cargo clippy --workspace --all-targets --all-features -- -D warnings"
+                "cargo clippy --workspace --release --all-targets --all-features -- -D warnings"
                 {
                   # Outside the workspace, so nothing above builds it.
                   # On the root's lockfile, as `just demo::shell-scenes` runs it.
@@ -249,8 +266,6 @@
                 pkgs.samply
                 pkgs.binutils
                 pkgs.pkg-config
-                # The demo scripts read their reports with it.
-                pkgs.jq
                 # A ~/.cargo/config.toml may name mold as the linker
                 # (`-fuse-ld=mold`) and sccache as the wrapper, both looked up on PATH;
                 # these keep either from resolving to the host's.
@@ -263,6 +278,22 @@
               # and falls back to whatever cmake is on PATH.
               AWS_LC_SYS_USE_SYSTEM = "0";
               AWS_LC_SYS_CMAKE_BUILDER = "0";
+              # The runtimes `scripts/compose/kotlin.toml` names.
+              JAVA_HOME = pkgs.jdk25.home;
+              GRADLE = lib.getExe pkgs.gradle_9;
+              # Editors find the tools' environment by this link,
+              # which `tools/pyrightconfig.json` names.
+              shellHook = ''
+                checkout=$PWD
+                while [ "$checkout" != / ] && [ ! -f "$checkout/tools/pyrightconfig.json" ]; do
+                    checkout=$(dirname "$checkout")
+                done
+                if [ "$checkout" != / ] && [ "$(readlink "$checkout/.tmp/venvs/tools")" != ${pythonTools} ]; then
+                    mkdir -p "$checkout/.tmp/venvs"
+                    ln -sfn ${pythonTools} "$checkout/.tmp/venvs/tools"
+                fi
+                unset checkout
+              '';
             }
             # Linux only: macOS links its own frameworks, and wayland/X11 don't evaluate there.
             // lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
@@ -276,6 +307,14 @@
                 pkgs.libxcursor
                 pkgs.libxi
                 pkgs.libxrandr
+              ];
+              # What has to precede a folder of the machine's in that path:
+              # Nix's loader crashes with any glibc but its own.
+              # The machine's programs crash in turn with this one,
+              # unless theirs is of the same version.
+              NIX_RUNTIME_LIBRARIES = lib.makeLibraryPath [
+                pkgs.stdenv.cc.libc
+                pkgs.stdenv.cc.cc.lib
               ];
               # Make headless Vulkan available alongside the host's GPU drivers.
               VK_ADD_DRIVER_FILES = softwareVulkanIcd;

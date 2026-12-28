@@ -79,11 +79,12 @@ their content and set left, right or middle as its row of dashes says; a table a
 paragraph. A table too wide for its place narrows its wide columns, and scrolls sideways once none can give more. A
 fence is a band across the whole pane with its lines on the prose's left edge, headed by its tag as written when it has
 one, so a capture of a scene with one is as wide as its canvas; prose given a narrower place, a `ctx.flow` block say,
-keeps the band to that place. A link opens, in a paragraph or in a table's cell, and a selection runs through a table as
-through the text around it; copied, it has a list's numbers in it and neither a bullet nor a formula. Prose is set in
-the shell's type, whatever the staged component is styled as, on fills of its own for a dark style and for a light one.
-A screen reader is told what is a heading and of which level, a list and its items, a table with its rows and cells, and
-what a task's box is the box of. [`prose.scene.rs`](../template/prose.scene.rs) has every construct once.
+keeps the band to that place. A link you click opens in the browser, in a paragraph or in a table's cell, and a
+selection runs through a table as through the text around it; copied, it has a list's numbers in it and neither a bullet
+nor a formula. Prose is set in the shell's type, whatever the staged component is styled as, on fills of its own for a
+dark style and for a light one. A screen reader is told what is a heading and of which level, a list and its items, a
+table with its rows and cells, and what a task's box is the box of. [`prose.scene.rs`](../template/prose.scene.rs) has
+every construct once.
 
 ## Stages
 

@@ -751,7 +751,7 @@ impl Mp4 {
 
 /// An access unit with its sequence parameter set saying what its colours are.
 ///
-/// `rusty_h264` 0.17 writes the set with `vui_parameters_present_flag` off
+/// `rusty_h264` 1.0 writes the set with `vui_parameters_present_flag` off
 /// (`rusty_h264-encoder/src/params.rs`) and has no setting for it; a player left to guess
 /// takes BT.601 or BT.709 by the frame's height, and reds and greens shift when it guesses wrong.
 fn described(unit: &[u8]) -> Result<Vec<u8>, String> {

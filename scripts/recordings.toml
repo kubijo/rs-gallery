@@ -1,5 +1,5 @@
 # `just demo::recordings`: the two plays worth watching, each in every video format.
-# No `out`: the script passes one per backend under .tmp/recordings/.
+# No `out`: the check passes one per backend under .tmp/recordings/.
 report = "report.json"
 
 # Every kind of input across a full-stage scene, the keys and mouse shown over it.

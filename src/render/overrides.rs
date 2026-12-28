@@ -7,10 +7,49 @@ use super::*;
 /// The key is an exact label, else a case-insensitive regex over the labels.
 /// The value is parsed against whatever kind the knob turns out to be,
 /// so nothing here is checked until a frame has declared the knob.
-#[derive(Clone, PartialEq, Eq, Debug)]
+#[derive(Clone, PartialEq, Eq, Debug, serde::Serialize, serde::Deserialize)]
 pub(crate) struct KnobOverride {
     pub(crate) key: String,
     pub(crate) value: String,
+}
+
+impl KnobOverride {
+    /// `knob` as it stands; `None` for a button or a group, which hold no value.
+    pub(crate) fn of(knob: &KnobState) -> Option<Self> {
+        let value = match control_value(knob)? {
+            ControlValue::Text(text) => text,
+            ControlValue::Toggle(on) => on.to_string(),
+            ControlValue::Slider(value) => value.to_string(),
+        };
+        let key = knob.label().to_owned();
+        Some(Self { key, value })
+    }
+}
+
+/// Set `knobs` to the values they were `kept` at, and say whether any is there to be set.
+/// What waits for a knob to be declared stays in `kept`.
+///
+/// So does a value its knob doesn't take yet, as another knob's
+/// can change that, but only for as long as others are still being set.
+pub(crate) fn restore(knobs: &mut [KnobState], kept: &mut Vec<KnobOverride>) -> bool {
+    let before = kept.len();
+    let mut refused = Vec::new();
+    kept.retain(|over| {
+        let mut named = knobs.iter_mut().filter(|knob| knob.label() == over.key);
+        let Some(knob) = named.find(|knob| control_value(knob).is_some()) else {
+            return true;
+        };
+        let waits = matches!(set(knob, &over.value), Err(Rejected::NotYet(_)));
+        if waits {
+            refused.push(over.key.clone());
+        }
+        waits
+    });
+    let any_set = kept.len() < before;
+    if !any_set {
+        kept.retain(|over| !refused.contains(&over.key));
+    }
+    any_set
 }
 
 pub(crate) fn parse_assignment(assignment: &str) -> Result<KnobOverride, String> {

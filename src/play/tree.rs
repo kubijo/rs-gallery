@@ -96,7 +96,8 @@ fn written(widgets: &[Widget]) -> String {
 }
 
 /// `node` as a widget, or the widgets inside it when it says nothing itself:
-/// egui makes such a node for every `Ui`, and eight to resize a window by.
+/// egui makes such a node for every `Ui`. The eight it makes to resize
+/// a window by are left out too, whatever egui calls them.
 fn widgets(node: &AccessKitNode<'_>) -> Vec<Widget> {
     if node.is_hidden() {
         return Vec::new();
@@ -105,7 +106,8 @@ fn widgets(node: &AccessKitNode<'_>) -> Vec<Widget> {
     let passed_over = match node.role() {
         Role::TextRun => true,
         Role::Window => node.is_root(),
-        Role::GenericContainer | Role::Unknown | Role::Splitter | Role::ScrollBar => {
+        Role::Splitter if node.parent().is_some_and(|on| on.role() == Role::Window) => true,
+        Role::GenericContainer | Role::Pane | Role::Unknown | Role::Splitter | Role::ScrollBar => {
             widget.says_nothing()
         }
         _ => false,

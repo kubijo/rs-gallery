@@ -129,7 +129,7 @@ impl<S: AsRef<str>> Stepped<'_, S> {
             let enabled = ui.is_enabled();
             moved.widget_info(|| {
                 let label = format!("{} {}", self.sets, self.reads);
-                egui::WidgetInfo::labeled(egui::WidgetType::Slider, enabled, label)
+                egui::WidgetInfo::labeled(egui::Role::Slider, enabled, label)
             });
             if moved.changed() {
                 asked = Some(Asked::Step(at));
@@ -174,7 +174,7 @@ impl<S: AsRef<str>> Stepped<'_, S> {
                     let size = egui::vec2(reads, height);
                     let (rect, part) = ui.allocate_exact_size(size, egui::Sense::click());
                     part.widget_info(|| {
-                        egui::WidgetInfo::labeled(egui::WidgetType::Button, enabled, back)
+                        egui::WidgetInfo::labeled(egui::Role::Button, enabled, back)
                     });
                     let at = egui::Align2::RIGHT_CENTER
                         .align_size_within_rect(reading.size(), rect)
