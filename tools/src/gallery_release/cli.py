@@ -1,29 +1,23 @@
-"""`gallery-release` — cut a release, or check that a tag names one.
-
-Square brackets are left out of anything shown: rich reads them as markup and swallows what is
-inside, so `\\[workspace.package]` would arrive as an empty pair of backticks.
-
-One long line per paragraph, too — rich wraps help text to the terminal, and hard breaks written
-here survive into the middle of its lines.
-"""
+"""`gallery-release` — cut a release, or check that a tag names one."""
 
 from pathlib import Path
-from typing import Annotated
 
-import typer
+import tyro
 from rich.console import Console
 from rich.markup import escape
 from rich.panel import Panel
 from rich.prompt import Confirm
 from rich.table import Table
+from tyro.conf import Positional
 
 from .repo import (
     UNRELEASED,
     VERSION_LINE,
     Level,
-    ReleaseError,
+    ToolError,
     already_tagged,
     check_inheritance,
+    command,
     date_unreleased,
     declared_version,
     documented,
@@ -43,9 +37,7 @@ HELP = (
     "Pushing is left to a human: git push --follow-tags"
 )
 
-app = typer.Typer(help=HELP, add_completion=False, no_args_is_help=True)
 out = Console()
-err = Console(stderr=True)
 
 
 def verify(tag: str) -> str:
@@ -54,62 +46,54 @@ def verify(tag: str) -> str:
     version = declared_version(here)
     check_inheritance(here)
     if tag != f"v{version}":
-        raise ReleaseError(f"tag {tag} is not v{version}, which is what the manifests carry")
+        raise ToolError(f"tag {tag} is not v{version}, which is what the manifests carry")
     if not documented((here / "CHANGELOG.md").read_text(), version):
-        raise ReleaseError(f"CHANGELOG.md has no '## [{version}] - <date>' section")
+        raise ToolError(f"CHANGELOG.md has no '## [{version}] - <date>' section")
     return version
 
 
-@app.command()
-def check(
-    tag: Annotated[str, typer.Argument(help="the tag to hold the repo to, e.g. v0.1.0")],
-) -> None:
-    """Does this tag name what the manifests and the CHANGELOG say?"""
-    try:
-        verify(tag)
-    except ReleaseError as fault:
-        # Escaped, not formatted: a message naming `## \[Unreleased]` or a version in brackets
-        # would otherwise have it read as markup and dropped.
-        err.print(f"[bold red]✗[/] {escape(str(fault))}")
-        raise typer.Exit(1) from fault
+def check(tag: Positional[str]) -> None:
+    """Does this tag name what the manifests and the CHANGELOG say?
+
+    Args:
+        tag: the tag to hold the repo to, e.g. v0.1.0
+    """
+    verify(tag)
     out.print(f"[bold green]✓[/] {tag} matches the manifests and the CHANGELOG")
 
 
-@app.command()
-def tag(level: Annotated[Level, typer.Argument(help="which part of the version moves")]) -> None:
-    """Bump, show what that comes to, and — on confirmation — commit and tag."""
-    try:
-        _cut(level)
-    except ReleaseError as fault:
-        # Escaped, not formatted: a message naming `## \[Unreleased]` or a version in brackets
-        # would otherwise have it read as markup and dropped.
-        err.print(f"[bold red]✗[/] {escape(str(fault))}")
-        raise typer.Exit(1) from fault
+def tag(level: Positional[Level]) -> None:
+    """Bump, show what that comes to, and — on confirmation — commit and tag.
 
-
-def _cut(level: Level) -> None:
+    Args:
+        level: which part of the version moves
+    """
     here = root()
     if run("git", "status", "--porcelain", cwd=here, capture=True):
-        raise ReleaseError("the tree is dirty — a release commit carries only the bump")
+        raise ToolError("the tree is dirty — a release commit carries only the bump")
     if run("git", "branch", "--show-current", cwd=here, capture=True) != "main":
-        raise ReleaseError("releases are cut from main")
+        raise ToolError("releases are cut from main")
 
     current = declared_version(here)
     check_inheritance(here)
     version = next_version(current, level)
     if already_tagged(here, version):
-        raise ReleaseError(f"v{version} is already tagged")
+        raise ToolError(f"v{version} is already tagged")
 
     changelog = here / "CHANGELOG.md"
     notes = unreleased_notes(changelog.read_text())
     if not notes:
-        raise ReleaseError(f"'{UNRELEASED}' is empty — write the notes first")
+        raise ToolError(f"'{UNRELEASED}' is empty — write the notes first")
     date = today()
 
     out.print(Panel.fit(_plan(current, version, date), title=f"Cutting v{version} ({level})"))
     out.print(f"{len(notes)} line(s) of notes are ready to go out.\n")
-    if not Confirm.ask("Go ahead?", default=False):
-        raise ReleaseError("nothing done")
+    try:
+        agreed = Confirm.ask("Go ahead?", default=False)
+    except EOFError:
+        agreed = False
+    if not agreed:
+        raise ToolError("nothing done")
 
     rewrite(here / "Cargo.toml", VERSION_LINE, f'version = "{version}"')
     date_unreleased(changelog, version, date)
@@ -153,5 +137,7 @@ def _plan(current: str, version: str, date: str) -> Table:
 
 
 def main() -> None:
-    # Without a name, usage and errors quote the nix store path the venv runs this from.
-    app(prog_name="gallery-release")
+    with command("gallery-release"):
+        tyro.extras.subcommand_cli_from_dict(
+            {"check": check, "tag": tag}, prog="gallery-release", description=HELP
+        )

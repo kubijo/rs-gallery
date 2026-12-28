@@ -434,6 +434,8 @@ fn a_panic_as_a_thread_ends_is_no_harm_to_the_process() {
     thread_local! {
         static LATE: std::cell::RefCell<Option<PanicsLate>> = const { std::cell::RefCell::new(None) };
     }
+    let dir = tempfile::tempdir().expect("a directory");
+    crate::crash::share(dir.path());
     let (late, told) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
         // Destroyed after what comes to life with the panic below.
@@ -443,6 +445,9 @@ fn a_panic_as_a_thread_ends_is_no_harm_to_the_process() {
     .join()
     .expect("the thread ends");
     assert_eq!(told.recv(), Ok(true));
+    let said = std::fs::read_to_string(dir.path().join("said.json"));
+    let said = said.expect("word of it");
+    assert!(said.contains("as the thread ends"), "{said}");
 }
 
 #[test]
@@ -744,7 +749,7 @@ fn knobs_set_last_get_frames_to_land_one_after_another() {
     fn gated(ctx: &mut SceneCtx<'_>, ui: &mut egui::Ui) {
         let top = ctx.slider("top", 10.0, 1.0, 20.0, 1.0).get();
         // Declared from last frame's toggle, so `level` shows up a frame after `show` lands.
-        let id = egui::Id::new("shown last frame");
+        let id = egui::Id::unique("shown last frame");
         let shown = ui.data(|data| data.get_temp::<bool>(id)).unwrap_or(false);
         let show = ctx.toggle("show", false).get();
         ui.data_mut(|data| data.insert_temp(id, show));
@@ -1175,7 +1180,7 @@ fn a_window_is_captured_whole_where_it_stands_and_past_the_canvas() {
 fn a_window_parked_off_the_canvas_is_left_there() {
     fn parked(_: &mut SceneCtx<'_>, ui: &mut egui::Ui) {
         ui.label("Here");
-        egui::Area::new(egui::Id::new("parked"))
+        egui::Area::new(egui::Id::unique("parked"))
             .fixed_pos([50_000.0, 50_000.0])
             .constrain(false)
             .show(ui.ctx(), |ui| ui.label("Away"));
@@ -1225,7 +1230,7 @@ fn reading(p: &Play<'_>, prefix: &str) -> f32 {
 fn a_plays_pace_sets_how_many_frames_its_drags_scrolls_and_typing_take() {
     fn pad_and_field(_: &mut SceneCtx<'_>, ui: &mut egui::Ui) {
         let (_, response) = ui.allocate_exact_size(egui::vec2(200.0, 60.0), egui::Sense::drag());
-        response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Other, true, "pad"));
+        response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Unknown, true, "pad"));
         let id = ui.make_persistent_id("typed");
         let mut typed: String =
             ui.data_mut(|data| data.get_temp_mut_or_default::<String>(id).clone());
@@ -1360,7 +1365,7 @@ fn a_drag_eases_into_its_move_and_out_of_it() {
     static HELD_AT: std::sync::Mutex<Vec<f32>> = std::sync::Mutex::new(Vec::new());
     fn pad(_: &mut SceneCtx<'_>, ui: &mut egui::Ui) {
         let (_, response) = ui.allocate_exact_size(egui::vec2(200.0, 60.0), egui::Sense::drag());
-        response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Other, true, "pad"));
+        response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Unknown, true, "pad"));
         if let Some(at) = ui.input(|input| {
             input
                 .pointer
@@ -1403,7 +1408,7 @@ fn a_drag_moves_the_pointer_across_the_widget_while_held() {
         let id = ui.make_persistent_id("dragged");
         let mut dragged: f32 = ui.data_mut(|data| *data.get_temp_mut_or_default(id));
         let (_, response) = ui.allocate_exact_size(egui::vec2(200.0, 60.0), egui::Sense::drag());
-        response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Other, true, "pad"));
+        response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Unknown, true, "pad"));
         dragged += response.drag_delta().x;
         ui.data_mut(|data| data.insert_temp(id, dragged));
         ui.label(format!("dragged {dragged}"));
@@ -1447,7 +1452,7 @@ fn a_scroll_moves_the_content_under_the_widget() {
                     ui.label(format!("row {row}"));
                 }
             });
-        ui.data_mut(|data| data.insert_temp(id, output.state.offset.y));
+        ui.data_mut(|data| data.insert_temp(id, output.state.clamped_offset().y));
     }
     fn scroll_down(p: &mut Play<'_>) -> PlayResult {
         p.scroll("row 1", [0.0, -200.0])?;
@@ -1595,7 +1600,7 @@ fn layered(ctx: &mut SceneCtx<'_>, ui: &mut egui::Ui) {
             .collapsible(false)
             .show(ui.ctx(), |ui| ui.label("top"));
     }
-    let custom = egui::LayerId::new(egui::Order::Middle, egui::Id::new("custom"));
+    let custom = egui::LayerId::new(egui::Order::Middle, egui::Id::unique("custom"));
     let clicks_id = ui.make_persistent_id("custom clicks");
     let mut clicks: u32 = ui.data_mut(|data| *data.get_temp_mut_or_default(clicks_id));
     let custom = ui
@@ -1618,14 +1623,14 @@ fn layered(ctx: &mut SceneCtx<'_>, ui: &mut egui::Ui) {
     ui.data_mut(|data| data.insert_temp(clicks_id, clicks));
     ui.label(format!("custom {clicks}"));
     if ctx.toggle("plain", false).get() {
-        egui::Area::new(egui::Id::new("plain"))
+        egui::Area::new(egui::Id::unique("plain"))
             .fixed_pos(custom.min)
             .show(ui.ctx(), |ui| {
                 ui.add_sized(custom.size(), egui::Button::new("plain"));
             });
     }
     if ctx.toggle("popup", false).get() {
-        egui::Area::new(egui::Id::new("popup"))
+        egui::Area::new(egui::Id::unique("popup"))
             .order(egui::Order::Foreground)
             .fixed_pos(custom.min)
             .show(ui.ctx(), |ui| {
@@ -1633,9 +1638,9 @@ fn layered(ctx: &mut SceneCtx<'_>, ui: &mut egui::Ui) {
             });
     }
     if ctx.toggle("modal", false).get() {
-        egui::Modal::new(egui::Id::new("modal")).show(ui.ctx(), |ui| ui.label("dialog"));
+        egui::Modal::new(egui::Id::unique("modal")).show(ui.ctx(), |ui| ui.label("dialog"));
     }
-    egui::Area::new(egui::Id::new("ghostly"))
+    egui::Area::new(egui::Id::unique("ghostly"))
         .interactable(false)
         .fixed_pos([0.0, 200.0])
         .show(ui.ctx(), |ui| {
@@ -1644,7 +1649,7 @@ fn layered(ctx: &mut SceneCtx<'_>, ui: &mut egui::Ui) {
     let out_id = ui.make_persistent_id("out clicks");
     let mut outs: u32 = ui.data_mut(|data| *data.get_temp_mut_or_default(out_id));
     ui.label(format!("out {outs}"));
-    egui::Area::new(egui::Id::new("reaching"))
+    egui::Area::new(egui::Id::unique("reaching"))
         .fixed_pos([300.0, 300.0])
         .show(ui.ctx(), |ui| {
             let past_its_edge =
@@ -1857,7 +1862,7 @@ fn a_modals_backdrop_over_a_widget_is_in_its_way_though_its_area_is_only_the_dia
 fn a_modal_layer_with_no_widget_on_it_takes_the_wheel_but_no_press() {
     use crate::play::{Routes, Sends};
     let ctx = egui::Context::default();
-    let empty = egui::LayerId::new(egui::Order::Background, egui::Id::new("empty"));
+    let empty = egui::LayerId::new(egui::Order::Background, egui::Id::unique("empty"));
     // A frame with `events`: the button's node,
     // its centre, and whether it was clicked.
     let frame = |events: Vec<egui::Event>| {

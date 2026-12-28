@@ -14,6 +14,6 @@ pkgs.writeShellApplication {
     export GALLERY_TEST_DIR="''${XDG_CACHE_HOME:-$HOME/.cache}/gallery-tests"
     # `--workspace`: the root manifest is both a package and the workspace root, so cargo on its own
     # runs `gallery`'s tests alone and never reaches `gallery-build` or `gallery-macros`.
-    exec with-software-gl cargo llvm-cov --no-report nextest --workspace "$@"
+    exec with-software-gl cargo llvm-cov --no-report nextest --workspace --features kotlin "$@"
   '';
 }

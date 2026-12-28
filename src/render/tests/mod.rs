@@ -213,6 +213,7 @@ fn glyphs_past_the_default_faces(_ctx: &mut crate::SceneCtx<'_>, ui: &mut egui::
     ui.label("arrows ← ↑ ↓ →");
     ui.label("math ∀ ∈ ∞ √");
     ui.label("symbols ✓ ✗ ★ ♦");
+    ui.label("emoji 😀 🚀 🎨 🐛");
 }
 
 /// Everything drawn here comes from a knob, so its reference is a picture of the override path.

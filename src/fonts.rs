@@ -11,20 +11,22 @@
 //! The shell sets its own text in Inter, in families of its own ([`SHELL`], [`SHELL_TITLE`]),
 //! so scenes and their captures keep egui's faces.
 //!
-//! CJK and emoji are out of scope — each is a multi-megabyte font
+//! CJK and colour emoji are out of scope — each is a multi-megabyte font
 //! — so a catalog that renders that text adds its own via the host `setup` closure.
+//! A colour emoji font also needs epaint's `color_fonts`, or its emoji are blank.
+//! It goes right before `NotoEmoji-Regular` in a family's list:
+//! after it, egui's own emoji come first, and at the very front it draws the digits too.
 //!
 //! The fonts are SIL OFL 1.1; the license and copyright notices live
 //! in `fonts/noto/OFL.txt` and `fonts/inter/OFL.txt`.
 
 use std::sync::Arc;
 
+pub(crate) const NOTO_SANS: &[u8] = include_bytes!("../fonts/noto/NotoSans-Regular.ttf");
+
 /// Name → bytes for each bundled fallback face, in fallback priority.
 const FALLBACKS: &[(&str, &[u8])] = &[
-    (
-        "NotoSans",
-        include_bytes!("../fonts/noto/NotoSans-Regular.ttf"),
-    ),
+    ("NotoSans", NOTO_SANS),
     (
         "NotoSansSymbols",
         include_bytes!("../fonts/noto/NotoSansSymbols-Regular.ttf"),
@@ -117,6 +119,22 @@ pub(crate) fn follow_proportional(ctx: &egui::Context) {
     if let Some(definitions) = rebuilt {
         ctx.set_fonts(definitions);
     }
+}
+
+/// Load the faces of every font family, each frame before a scene can:
+/// one the scenes dylib loads replaces one loaded here.
+///
+/// egui loads a family's faces when it is first used, and keeps them by a number
+/// counted in a static (`FontFaceKey::new` in epaint 0.38.1).
+/// The dylib has its own copy of that static, so its first face takes
+/// the number of the first one here, and the shell's Inter turned into egui's Hack.
+pub(crate) fn load_families(ctx: &egui::Context) {
+    ctx.fonts_mut(|fonts| {
+        for family in fonts.families() {
+            // Any question about a family loads it.
+            fonts.has_glyph(&egui::FontId::new(1.0, family), ' ');
+        }
+    });
 }
 
 /// The shell's families as `definitions` should have them:

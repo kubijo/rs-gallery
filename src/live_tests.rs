@@ -38,7 +38,7 @@ fn counts(ctx: &mut SceneCtx<'_>, ui: &mut egui::Ui) {
     ui.data_mut(|data| data.insert_temp(level, value));
     let name = ui.make_persistent_id("name");
     let mut typed = ui.data_mut(|data| data.get_temp_mut_or_default::<String>(name).clone());
-    ui.text_edit_singleline(&mut typed);
+    ui.text_edit_singleline(&mut typed).accessible_name("name");
     ui.data_mut(|data| data.insert_temp(name, typed));
     if ctx.toggle("locked", false).get() {
         ui.add_enabled(false, egui::Button::new("Locked"));
@@ -287,9 +287,8 @@ fn showcase_at(
         .with_size(egui::vec2(1000.0, 700.0))
         .with_pixels_per_point(pixels_per_point)
         .with_step_dt(1.0 / 60.0)
-        .renderer(crate::render::Cursorless(
-            egui_kittest::wgpu::WgpuTestRenderer::new(),
-        ))
+        .renderer(egui_kittest::wgpu::WgpuTestRenderer::new())
+        .with_render_cursor(false)
         .build_eframe(|cc| {
             crate::install_context(cc, |_| {});
             gallery
@@ -318,7 +317,7 @@ impl egui::Plugin for ShowcasePointer {
         };
         let over = egui::LayerId::new(
             egui::Order::Debug,
-            egui::Id::new("gallery-showcase-pointer"),
+            egui::Id::unique("gallery-showcase-pointer"),
         );
         cursor.paint(&ctx.layer_painter(over), at, pressed);
     }
@@ -437,6 +436,16 @@ fn until(harness: &mut Shell, done: impl Fn(&Shell) -> bool) {
             std::thread::sleep(Duration::from_millis(1));
         }
     }
+}
+
+/// Run `counts_in_three_steps`, and have it pause after the first.
+fn pause_after_a_step(harness: &mut Shell) {
+    let plays = &mut harness.state_mut().state.plays;
+    plays.run(KEY, "counts_in_three_steps");
+    until(harness, |harness| harness.state().state.plays.running());
+    harness.state().state.plays.step();
+    until(harness, |harness| harness.state().state.plays.paused());
+    harness.run_steps(2);
 }
 
 #[test]
@@ -713,17 +722,7 @@ fn filter<'h>(harness: &'h Shell) -> egui_kittest::Node<'h> {
 #[test]
 fn paused_the_window_around_the_canvas_answers_the_users_pointer_and_takes_focus() {
     let mut harness = shell(vec![entry("counts_in_three_steps", counts_in_three_steps)]);
-    harness
-        .state_mut()
-        .state
-        .plays
-        .run(KEY, "counts_in_three_steps");
-    until(&mut harness, |harness| {
-        harness.state().state.plays.running()
-    });
-    harness.state().state.plays.step();
-    until(&mut harness, |harness| harness.state().state.plays.paused());
-    harness.run_steps(2);
+    pause_after_a_step(&mut harness);
     harness.get_by_label("Pop out").hover();
     harness.run_steps(60);
     assert!(
@@ -759,6 +758,7 @@ fn with_no_play_running_the_wheel_scrolls_inside_the_scene() {
         unit: egui::MouseWheelUnit::Point,
         delta: egui::vec2(0.0, -100.0),
         phase: egui::TouchPhase::Move,
+        source: egui::MouseWheelSource::Wheel,
         modifiers: egui::Modifiers::NONE,
     });
     harness.run_steps(10);
@@ -795,6 +795,291 @@ fn a_plays_typing_reaches_a_scene_field_scrolled_out_of_the_canvas() {
         "{:?}",
         finished.failure.as_ref().map(play::PlayError::reason)
     );
+}
+
+fn fills_the_name_over(p: &mut Play<'_>) -> PlayResult {
+    p.fill("name", "Ada")?;
+    p.fill("name", "Grace")
+}
+
+/// What `pick` takes of the window's requests to the desktop,
+/// in frames drawn until `done`.
+/// Queue no more than one event for it: each gets a frame of its own,
+/// and only the last one's output can be read.
+fn asked_of_the_desktop(
+    harness: &mut Shell,
+    pick: fn(&egui::OutputCommand) -> Option<&String>,
+    done: impl Fn(&Shell) -> bool,
+) -> Vec<String> {
+    let asked = std::cell::RefCell::new(Vec::new());
+    until(harness, |harness| {
+        let commands = &harness.output().platform_output.commands;
+        asked
+            .borrow_mut()
+            .extend(commands.iter().filter_map(pick).cloned());
+        done(harness)
+    });
+    asked.into_inner()
+}
+
+/// What is left for a middle click to paste.
+fn left_to_paste(harness: &mut Shell, done: impl Fn(&Shell) -> bool) -> Vec<String> {
+    fn settled(command: &egui::OutputCommand) -> Option<&String> {
+        match command {
+            egui::OutputCommand::TextSelectionSettled(text) => Some(text),
+            _ => None,
+        }
+    }
+    asked_of_the_desktop(harness, settled, done)
+}
+
+const GUIDE: &str = "https://example.com/guide";
+
+fn a_link(_: &mut SceneCtx<'_>, ui: &mut egui::Ui) {
+    ui.hyperlink_to("the guide", GUIDE);
+}
+
+fn a_link_whose_click_is_drawn_twice(_: &mut SceneCtx<'_>, ui: &mut egui::Ui) {
+    if ui.hyperlink_to("the guide", GUIDE).clicked() {
+        ui.ctx().request_discard("the link was clicked");
+    }
+}
+
+/// Frames from a click to when [`a_link_followed_late`] opens its link.
+const LATE: u64 = 10;
+
+/// Follows the link some frames after its click,
+/// as a component that hands on its clicks as messages may.
+fn a_link_followed_late(_: &mut SceneCtx<'_>, ui: &mut egui::Ui) {
+    let clicked = egui::Id::unique("clicked in frame");
+    let frame = ui.ctx().cumulative_frame_nr();
+    if ui.link("the guide").clicked() {
+        ui.data_mut(|data| data.insert_temp(clicked, frame));
+    }
+    let Some(clicked) = ui.data(|data| data.get_temp::<u64>(clicked)) else {
+        return;
+    };
+    if frame == clicked + LATE {
+        ui.ctx().open_url(egui::OpenUrl::same_tab(GUIDE));
+    }
+    ui.ctx().request_repaint();
+}
+
+fn clicks_the_link(p: &mut Play<'_>) -> PlayResult {
+    p.click("the guide")
+}
+
+fn link(command: &egui::OutputCommand) -> Option<&String> {
+    match command {
+        egui::OutputCommand::OpenUrl(open) => Some(&open.url),
+        _ => None,
+    }
+}
+
+/// The links opened in frames drawn until `done`.
+fn opened(harness: &mut Shell, done: impl Fn(&Shell) -> bool) -> Vec<String> {
+    asked_of_the_desktop(harness, link, done)
+}
+
+/// Whether the window has drawn `more` frames than now.
+fn drawn(harness: &Shell, more: u64) -> impl Fn(&Shell) -> bool + use<> {
+    let last = harness.ctx.cumulative_frame_nr() + more;
+    move |harness| harness.ctx.cumulative_frame_nr() >= last
+}
+
+#[test]
+fn a_link_opens_for_the_users_click_and_not_for_a_plays() {
+    for scene in [a_link, a_link_whose_click_is_drawn_twice] {
+        let plays = vec![entry("clicks_the_link", clicks_the_link)];
+        let mut harness = shell_at(plays, scene, SHELL_HZ);
+        let plays = &mut harness.state_mut().state.plays;
+        plays.run(KEY, "clicks_the_link");
+        let plays_own = opened(&mut harness, |harness| {
+            let plays = &harness.state().state.plays;
+            !plays.running() && plays.finished().is_some()
+        });
+        let finished = harness.state().state.plays.finished().expect("over");
+        assert!(
+            finished.failure.is_none(),
+            "{:?}",
+            finished.failure.as_ref().map(play::PlayError::reason)
+        );
+        assert_eq!(plays_own, Vec::<String>::new());
+
+        harness.get_by_label("the guide").click();
+        harness.step();
+        let commands = &harness.output().platform_output.commands;
+        let users_own: Vec<_> = commands.iter().filter_map(link).collect();
+        assert_eq!(users_own, [GUIDE]);
+    }
+}
+
+#[test]
+fn a_link_followed_late_does_not_open_for_a_play_paused_since() {
+    let plays = vec![entry("clicks_the_link", clicks_the_link)];
+    let mut harness = shell_at(plays, a_link_followed_late, SHELL_HZ);
+    let plays = &mut harness.state_mut().state.plays;
+    plays.run(KEY, "clicks_the_link");
+    until(&mut harness, |harness| {
+        harness.state().state.plays.running()
+    });
+    harness.state().state.plays.step();
+    let mut plays_own = opened(&mut harness, |harness| harness.state().state.plays.paused());
+    let late = drawn(&harness, LATE + 1);
+    plays_own.extend(opened(&mut harness, late));
+    assert!(harness.state().state.plays.paused());
+    assert_eq!(plays_own, Vec::<String>::new());
+
+    harness.state().state.plays.stop();
+    until_over(&mut harness);
+    harness.run_steps(2);
+    harness.get_by_label("the guide").click();
+    let late = drawn(&harness, LATE + 5);
+    assert_eq!(opened(&mut harness, late), [GUIDE]);
+}
+
+#[test]
+fn what_a_play_selects_is_not_left_for_the_users_middle_click() {
+    let mut harness = shell(vec![entry("fills_the_name_over", fills_the_name_over)]);
+    let plays = &mut harness.state_mut().state.plays;
+    plays.run(KEY, "fills_the_name_over");
+    let left = left_to_paste(&mut harness, |harness| {
+        let plays = &harness.state().state.plays;
+        !plays.running() && plays.finished().is_some()
+    });
+    let finished = harness.state().state.plays.finished().expect("over");
+    assert!(
+        finished.failure.is_none(),
+        "{:?}",
+        finished.failure.as_ref().map(play::PlayError::reason)
+    );
+    assert_eq!(left, Vec::<String>::new());
+}
+
+fn drags_over_the_name(p: &mut Play<'_>) -> PlayResult {
+    p.fill("name", "Ada")?;
+    p.set_pace(crate::play::Pace {
+        drag_frames: 200,
+        ..crate::play::Pace::default()
+    });
+    p.drag("name", [-1000.0, 0.0])
+}
+
+#[test]
+fn what_a_play_stopped_mid_drag_had_selected_is_not_left_either() {
+    let mut harness = shell(vec![entry("drags_over_the_name", drags_over_the_name)]);
+    let plays = &mut harness.state_mut().state.plays;
+    plays.run(KEY, "drags_over_the_name");
+    until(&mut harness, |harness| {
+        let name = harness.get_by_role_and_label(egui::accesskit::Role::TextInput, "name");
+        let before_its_text = |at: egui::Pos2| at.x < name.rect().left();
+        harness.ctx.input(|input| {
+            input.pointer.any_down() && input.pointer.latest_pos().is_some_and(before_its_text)
+        })
+    });
+    harness.state().state.plays.stop();
+    let left = left_to_paste(&mut harness, |harness| {
+        !harness.state().state.plays.running()
+            && !harness.ctx.input(|input| input.pointer.any_down())
+    });
+    assert_eq!(left, Vec::<String>::new());
+}
+
+fn selects_a_label_by_key(p: &mut Play<'_>) -> PlayResult {
+    p.click("night off")?;
+    p.press("Cmd+A")
+}
+
+#[test]
+fn a_label_a_play_selects_as_it_is_stopped_is_not_left_either() {
+    let mut harness = shell(vec![entry(
+        "selects_a_label_by_key",
+        selects_a_label_by_key,
+    )]);
+    let plays = &mut harness.state_mut().state.plays;
+    plays.run(KEY, "selects_a_label_by_key");
+    until(&mut harness, |harness| {
+        harness.ctx.input(|input| input.key_pressed(egui::Key::A))
+    });
+    // egui sends a label's selection one pass after its key,
+    // which is the pass that hears of the stop.
+    harness.key_down(egui::Key::Escape);
+    let left = left_to_paste(&mut harness, |harness| {
+        !harness.state().state.plays.running()
+    });
+    assert_eq!(left, Vec::<String>::new());
+}
+
+/// A shell whose filter reads "count".
+fn filtered() -> Shell {
+    let mut harness = shell(vec![entry("counts_in_three_steps", counts_in_three_steps)]);
+    filter(&harness).focus();
+    filter(&harness).type_text("count");
+    harness.run_steps(2);
+    harness
+}
+
+/// Drag over the filter's text as the user does, for the event that lets go of it.
+fn drag_over_the_filter(harness: &mut Shell) -> egui::Event {
+    filter(harness).click();
+    // Past a double click.
+    harness.run_steps(40);
+    let text = filter(harness).rect();
+    harness.drag_at(text.center());
+    harness.hover_at(text.left_center());
+    harness.step();
+    egui::Event::PointerButton {
+        pos: text.left_center(),
+        button: egui::PointerButton::Primary,
+        pressed: false,
+        modifiers: egui::Modifiers::NONE,
+    }
+}
+
+#[test]
+fn what_the_user_selects_is_left_for_their_middle_click_also_with_a_play_paused_or_over() {
+    fn selected_by_the_user(harness: &mut Shell) -> Vec<String> {
+        let let_go = drag_over_the_filter(harness);
+        harness.event(let_go);
+        left_to_paste(harness, |_| true)
+    }
+    let mut harness = filtered();
+    assert_eq!(selected_by_the_user(&mut harness), ["count"]);
+    pause_after_a_step(&mut harness);
+    assert_eq!(selected_by_the_user(&mut harness), ["count"], "paused");
+    harness.state().state.plays.resume();
+    until_over(&mut harness);
+    assert_eq!(selected_by_the_user(&mut harness), ["count"], "over");
+}
+
+#[test]
+fn what_the_user_is_selecting_as_they_stop_a_paused_play_is_left_too() {
+    for already_over in [false, true] {
+        let mut harness = filtered();
+        pause_after_a_step(&mut harness);
+        let let_go = drag_over_the_filter(&mut harness);
+        // Not `key_down`, which gets a frame of its own:
+        // the first time round, letting go has to share this one.
+        harness.input_mut().events.push(egui::Event::Key {
+            key: egui::Key::Escape,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        });
+        if already_over {
+            harness.step();
+            // Not `until`, which would draw the frame after the run.
+            let asked = std::time::Instant::now();
+            while harness.state().state.plays.running() {
+                assert!(asked.elapsed().as_secs() < 30, "the play never ended");
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+        }
+        harness.event(let_go);
+        let left = left_to_paste(&mut harness, |_| true);
+        assert_eq!(left, ["count"], "already over: {already_over}");
+    }
 }
 
 fn counts_under_a_window(p: &mut Play<'_>) -> PlayResult {
@@ -1980,7 +2265,7 @@ fn the_section_pops_out_into_a_window_of_its_own_and_comes_back() {
     let mut harness = shell(vec![entry("counts_once", counts_once)]);
     let docked = harness.get_by_label("Pop out").rect().top();
     harness.get_by_label("Pop out").click();
-    harness.run_steps(2);
+    harness.run_steps(3);
     assert!(harness.query_by_label("in a window of its own").is_some());
     assert!(
         harness.query_by_label("Counts once").is_some(),
@@ -2539,17 +2824,7 @@ fn resuming_with_a_click_gives_the_scene_its_focus_back() {
 #[test]
 fn escape_while_parked_leaves_the_users_own_drag_alone() {
     let mut harness = shell(vec![entry("counts_in_three_steps", counts_in_three_steps)]);
-    harness
-        .state_mut()
-        .state
-        .plays
-        .run(KEY, "counts_in_three_steps");
-    until(&mut harness, |harness| {
-        harness.state().state.plays.running()
-    });
-    harness.state().state.plays.step();
-    until(&mut harness, |harness| harness.state().state.plays.paused());
-    harness.run_steps(2);
+    pause_after_a_step(&mut harness);
     harness.event(egui::Event::PointerButton {
         pos: egui::pos2(100.0, 400.0),
         button: egui::PointerButton::Primary,

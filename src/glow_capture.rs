@@ -15,7 +15,7 @@ use eframe::{
 use glutin::{
     api::egl::{device::Device, display::Display},
     config::{Api, ConfigSurfaceTypes, ConfigTemplateBuilder},
-    context::{ContextApi, ContextAttributesBuilder, NotCurrentGlContext as _},
+    context::{ContextApi, ContextAttributesBuilder, GlProfile, NotCurrentGlContext as _},
     display::GlDisplay as _,
     surface::{PbufferSurface, SurfaceAttributesBuilder},
 };
@@ -284,20 +284,25 @@ impl GlowCapture {
             .ok_or_else(|| "no config supports offscreen rendering".to_owned())
     }
 
-    /// eframe's own two-step (`glow_integration`): desktop GL, falling back to GLES,
+    /// The first of the contexts eframe tries (`context_attributes_to_try`) that there is,
     /// so a scene sees the same GL headlessly as it does in a window.
     fn context(
         display: &Display,
         config: &glutin::api::egl::config::Config,
     ) -> Result<glutin::api::egl::context::NotCurrentContext, String> {
-        let attributes = ContextAttributesBuilder::new().build(None);
-        let fallback = ContextAttributesBuilder::new()
-            .with_context_api(ContextApi::Gles(None))
-            .build(None);
-        // SAFETY: both attribute sets name no window, which is what a device display supports.
-        unsafe { display.create_context(config, &attributes) }
-            .or_else(|_| unsafe { display.create_context(config, &fallback) })
-            .map_err(|e| format!("context: {e}"))
+        let mut failed = String::new();
+        for attributes in [
+            ContextAttributesBuilder::new(),
+            ContextAttributesBuilder::new().with_context_api(ContextApi::Gles(None)),
+            ContextAttributesBuilder::new().with_profile(GlProfile::Compatibility),
+        ] {
+            // SAFETY: the attributes name no window, which is what a device display supports.
+            match unsafe { display.create_context(config, &attributes.build(None)) } {
+                Ok(context) => return Ok(context),
+                Err(e) => failed = format!("context: {e}"),
+            }
+        }
+        Err(failed)
     }
 
     /// A 1×1 pbuffer to hang the context on, for drivers that won't go surfaceless. Nothing is drawn
@@ -418,7 +423,7 @@ impl egui_kittest::TestRenderer for SharedCapture {
         cc.get_proc_address = Some(capture.loader.clone());
     }
 
-    /// Upload what egui added or changed, then empty the delta — epaint 0.36 asserts on drop
+    /// Upload what egui added or changed, then empty the delta — epaint asserts on drop
     /// that every entry was consumed. The frees are dropped rather than applied: this runs
     /// before `render`, whereas `Painter::paint_and_update_textures` frees after painting —
     /// the output still names them.
@@ -487,7 +492,7 @@ impl GlowCapture {
         unsafe { self.gl.bind_framebuffer(glow::FRAMEBUFFER, None) };
 
         let pixels = image
-            .pixels
+            .pixels()
             .iter()
             .flat_map(|pixel| pixel.to_array())
             .collect();

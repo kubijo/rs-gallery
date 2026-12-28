@@ -131,12 +131,12 @@ pub(crate) fn shown(ctx: &egui::Context, layer: egui::LayerId, rect: egui::Rect)
 }
 
 /// [`guarded`], of what reads labels, quietly, as a wait may ask for one every frame:
-/// accesskit_consumer 0.35 panics on a `labelled_by` naming a node not in the tree.
+/// accesskit_consumer 0.39 panics on a `labelled_by` naming a node not in the tree.
 pub(crate) fn read_tree<T>(body: impl FnOnce() -> T) -> Result<T, String> {
     crate::play::caught(body).map_err(|panic| {
         format!(
             "the accessibility tree can't be read; a widget may be labelled by one \
-             not drawn this frame: {}",
+             hidden or not drawn this frame: {}",
             panic.reason()
         )
     })

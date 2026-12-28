@@ -254,7 +254,7 @@ mod tests {
             egui::Frame::new().inner_margin(24).show(ui, |ui| {
                 mark_root(ui);
                 pane.set(ui.clip_rect().x_range());
-                show(ui, egui::Id::new("prose"), LONG_FENCE);
+                show(ui, egui::Id::unique("prose"), LONG_FENCE);
             });
         });
         harness.run_steps(3);
@@ -314,7 +314,7 @@ mod tests {
                 ui.horizontal_wrapped(|ui| {
                     row.set(ui.max_rect().x_range());
                     ui.label("before");
-                    show(ui, egui::Id::new("prose"), LONG_FENCE);
+                    show(ui, egui::Id::unique("prose"), LONG_FENCE);
                 });
             });
         });

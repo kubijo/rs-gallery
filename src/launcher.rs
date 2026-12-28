@@ -11,12 +11,13 @@ use camino::{Utf8Path, Utf8PathBuf};
 use clap::Parser;
 
 use crate::{
-    HotDylib, RunOptions, SceneSource, Settings,
+    HotDylib, RunOptions, SceneEntry, SceneSource, Settings,
+    crash::{self, LastBuild, parent},
     diagnostic::Diagnostic,
     render, run_with,
-    tree::resolve_scene,
+    tree::{resolve_scene, scene_key},
     update::check_updates,
-    watch::{self, HotStatus, SceneWatcher},
+    watch::{self, BuildFailure, Failures, HotStatus, RebuildCommand, Watching},
 };
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -54,8 +55,11 @@ macro_rules! launch {
 /// `--help` lists the arguments.
 ///
 /// # Panics
-/// If the config can't be read or parsed, or the scenes dylib can't be built or loaded.
-/// A bad argument, an unmatched scene or knob, or a failed render exits with a message instead.
+/// If the scenes dylib can't be built.
+/// A bad argument or config, an unmatched scene
+/// or knob, a `[kotlin]` module that can't be built,
+/// scenes that can't be loaded or a failed render
+/// exits with a message instead.
 pub fn launch(
     package: &str,
     manifest_dir: &str,
@@ -64,35 +68,86 @@ pub fn launch(
 ) -> eframe::Result {
     let cli = Cli::parse();
     crate::render::built_for(Utf8Path::new(manifest_dir));
-    anstream::eprintln!("{}", version_banner());
-    // Before the config is read, so a stale or broken `gallery.toml`
-    // can't stop you finding out that the pinned version is the reason.
+    // A window's parent has said it already.
+    if cli.window_of.is_none() {
+        anstream::eprintln!("{}", version_banner());
+    }
+    // Before the config is read, so that one `--config` names can't stop you
+    // finding out that the pinned version is the reason it is refused.
     if cli.check_updates {
         check_updates();
         return Ok(());
     }
+    if has_parent(&cli)
+        && let Some(result) = parent::run(package)
+    {
+        return result;
+    }
+    let child = cli
+        .window_of
+        .as_ref()
+        .map(|dir| crash::Child::start(dir.as_std_path()));
     let config_path = cli
         .config
         .clone()
         .unwrap_or_else(|| Utf8Path::new(manifest_dir).join("gallery.toml"));
-    let config = gallery_build::Config::read(&config_path).unwrap_or_else(|e| panic!("{e}"));
+    let krate = Crate {
+        package,
+        manifest_dir,
+    };
+    let last = child.as_ref().and_then(crash::Child::last_build);
+    // Where the window's parent keeps
+    // the Kotlin build that last worked.
+    let kept = cli.window_of.as_ref().map(|dir| dir.join("kotlin"));
+    let declared = match &last {
+        Some(last) => Declared::read_or_last(&config_path, last),
+        None => Declared::read(&config_path),
+    };
+    let declared = declared.unwrap_or_else(|reason| fail(&reason.into()));
+    // Before the builds, so that what is edited
+    // while they run is built after them.
+    let watching = (cli.hot && !headless(&cli)).then(|| {
+        let packages = packages(manifest_dir, last.as_ref());
+        let paths = watch_paths(packages.clone(), &declared.config);
+        (packages, Watching::of(&paths))
+    });
+    let (packages, watching) = watching.unzip();
+    let built = match (&last, &kept) {
+        (Some(last), Some(kept)) => Ok(build_again(krate, declared, last, kept)),
+        _ => first_build(krate, declared, headless(&cli), kept.as_deref()),
+    };
+    let catalog = built.unwrap_or_else(|reason| fail(&reason.into()));
+    let build = catalog.last_build(packages.unwrap_or_default());
+    let Declared {
+        config, defaults, ..
+    } = catalog.declared;
     crate::render::use_cursor(config.record.cursor.as_ref());
-
-    let dylib = build_lib(package, manifest_dir, &config.path, headless(&cli));
-    // Made here because both sides are handed it from here: the watcher reports into it,
-    // and the shell draws from it.
-    let hot = HotStatus::new();
-    let mut source = HotDylib::at(dylib, cli.hot).expect("load the freshly built scenes dylib");
+    let mut failed = catalog.failed;
+    let mut source = HotDylib::at(build.dylib.clone(), cli.hot).unwrap_or_else(|e| {
+        let why = format!("There are no scenes to show: the ones built can't be loaded: {e}");
+        if last.is_none() {
+            fail(&why.into())
+        }
+        anstream::eprintln!("gallery: {why}");
+        failed.load = Some(BuildFailure::told(why));
+        HotDylib::unopened(build.dylib.clone(), cli.hot)
+    });
+    // Made here because both sides are handed it from here:
+    // the watcher reports into it, and the shell draws from it.
+    let hot = HotStatus::opened(failed);
+    let shows_builds = cli.hot || !hot.failures().is_empty();
     if cli.hot {
         source.hot = Some(hot.clone());
     }
     let manifest = source.manifest();
     let globals = source.globals();
     let plays = source.plays();
+    if let Some(child) = &child {
+        child.opened_from(&build);
+    }
 
     // Everything above is how scenes get here at all, so a headless run branches only where the window
     // would have opened — before any watcher, which nothing would be left to shut down.
-    let defaults = render::Defaults::of(&config).unwrap_or_else(|reason| fail(&reason.into()));
     if let Some(capture) = shots(&cli, &config.path, &defaults) {
         return match render::render_with_globals(
             &manifest,
@@ -109,15 +164,19 @@ pub fn launch(
         };
     }
 
-    // Matched here rather than mid-frame: a miss can still be reported and exited on.
-    let scene = cli.scene.as_ref().map(|pattern| {
-        resolve_scene(&manifest.scenes, pattern).unwrap_or_else(|reason| fail(&reason))
-    });
-    let watcher = cli.hot.then(|| watch_scenes(manifest_dir, &config, &hot));
+    // Matched here rather than mid-frame:
+    // a miss can still be reported and exited on.
+    let asked = cli.scene.as_deref();
+    let up = child.as_ref().and_then(crash::Child::scene);
+    let scene = opens_on(&manifest.scenes, asked, up, last.is_none());
+    let scene = scene.unwrap_or_else(|reason| fail(&reason));
+    let watcher = watching
+        .map(|watching| watch::spawn(watching, rebuild(manifest_dir, &config.path, &hot), &hot));
     let options = RunOptions {
         frames: cli.frames,
-        scene: scene.map(crate::tree::scene_key),
-        hot: cli.hot.then_some(hot),
+        scene,
+        child,
+        hot: shows_builds.then_some(hot),
         watcher: watcher.clone(),
         prose_scale: defaults.render.prose_scale,
         reader: Some(config.id.clone().unwrap_or_else(|| package.to_owned())),
@@ -131,6 +190,206 @@ pub fn launch(
         watcher.stop_and_join();
     }
     result
+}
+
+/// The key of the scene to open a window on: the one `up` in the window before,
+/// or else what `asked`, the pattern of `--scene`, matches.
+///
+/// # Errors
+/// As [`resolve_scene`], and only in the `first` window:
+/// what the pattern matched may be gone since.
+fn opens_on(
+    scenes: &[SceneEntry],
+    asked: Option<&str>,
+    up: Option<String>,
+    first: bool,
+) -> Result<Option<String>, Diagnostic> {
+    let asked = asked.map(|pattern| resolve_scene(scenes, pattern).map(scene_key));
+    match asked.transpose() {
+        Err(reason) if first => Err(reason),
+        asked => Ok(up.or(asked.unwrap_or_default())),
+    }
+}
+
+/// The crate a catalog's scenes are in.
+#[derive(Clone, Copy)]
+struct Crate<'a> {
+    package: &'a str,
+    manifest_dir: &'a str,
+}
+
+/// What a `gallery.toml` comes to.
+struct Declared {
+    config: gallery_build::Config,
+    /// The text of it.
+    text: String,
+    defaults: render::Defaults,
+    kotlin: Option<&'static crate::kotlin::Catalog>,
+    /// Why it isn't what the file now reads, where it isn't.
+    refused: Option<BuildFailure>,
+}
+
+impl Declared {
+    fn read(path: &Utf8Path) -> Result<Self, String> {
+        let (path, text) = gallery_build::Config::text(path)?;
+        Self::of(path, text)
+    }
+
+    /// As [`read`](Self::read), or what
+    /// the `last` build had where that is refused.
+    ///
+    /// # Errors
+    /// When not even that is accepted any more.
+    fn read_or_last(path: &Utf8Path, last: &LastBuild) -> Result<Self, String> {
+        Self::read(path).or_else(|why| {
+            anstream::eprintln!("gallery: {why}");
+            let last = Self::of(last.config.clone(), last.text.clone())?;
+            Ok(Self {
+                refused: Some(BuildFailure::told(why)),
+                ..last
+            })
+        })
+    }
+
+    fn of(path: Utf8PathBuf, text: String) -> Result<Self, String> {
+        let config = gallery_build::Config::parse(path, &text)?;
+        let defaults = render::Defaults::of(&config)?;
+        // Last, as the process keeps the first it opens.
+        let kotlin = crate::kotlin::open(&config)?;
+        Ok(Self {
+            config,
+            text,
+            defaults,
+            kotlin,
+            refused: None,
+        })
+    }
+}
+
+/// A catalog, built.
+struct Catalog {
+    declared: Declared,
+    dylib: Utf8PathBuf,
+    failed: Failures,
+}
+
+impl Catalog {
+    fn last_build(&self, packages: Vec<Utf8PathBuf>) -> LastBuild {
+        LastBuild {
+            config: self.declared.config.path.clone(),
+            text: self.declared.text.clone(),
+            dylib: self.dylib.clone(),
+            packages,
+        }
+    }
+}
+
+/// Build the scenes and the Kotlin module, side by side.
+fn both<D, M: Send>(
+    kotlin: Option<&'static crate::kotlin::Catalog>,
+    module: impl FnOnce(&'static crate::kotlin::Catalog) -> M + Send,
+    dylib: impl FnOnce() -> D,
+) -> (D, Option<M>) {
+    std::thread::scope(|scope| {
+        let module = kotlin.map(|catalog| scope.spawn(|| module(catalog)));
+        let dylib = dylib();
+        let module = module.map(|module| {
+            if !module.is_finished() {
+                anstream::eprintln!("gallery: building the Kotlin module…");
+            }
+            module.join().expect("the Kotlin build reports its errors")
+        });
+        (dylib, module)
+    })
+}
+
+/// Build the catalog as `declared`, with a copy
+/// of the Kotlin module to be `kept` for [`build_again`].
+///
+/// # Errors
+/// When the Kotlin module doesn't build.
+///
+/// # Panics
+/// As [`build_lib`].
+fn first_build(
+    krate: Crate<'_>,
+    declared: Declared,
+    quiet: bool,
+    kept: Option<&Utf8Path>,
+) -> Result<Catalog, String> {
+    let (path, gradle) = (&declared.config.path, declared.kotlin.is_some());
+    let (dylib, module) = both(
+        declared.kotlin,
+        |kotlin| kotlin.build(kept),
+        || build_lib(krate.package, krate.manifest_dir, path, quiet, gradle),
+    );
+    module.transpose()?;
+    Ok(Catalog {
+        declared,
+        dylib,
+        failed: Failures::default(),
+    })
+}
+
+/// Build it for a window opened again, from the `last` build
+/// and the module `kept` wherever there is no new one:
+/// the window is not to be lost to an edit.
+fn build_again(
+    krate: Crate<'_>,
+    mut declared: Declared,
+    last: &LastBuild,
+    kept: &Utf8Path,
+) -> Catalog {
+    let refused = declared.refused.take();
+    let config = &declared.config.path;
+    let scenes = || {
+        // Cargo would say the same of it. One refused
+        // for its JDK, say, is no concern of the scenes.
+        if refused.is_some() && gallery_build::Config::read(config).is_err() {
+            return Err(None);
+        }
+        rebuild_lib(krate, config).map_err(Some)
+    };
+    let (scenes, module) = both(declared.kotlin, |kotlin| kotlin.build_again(kept), scenes);
+    let (dylib, scenes) = match scenes {
+        Ok(dylib) => (dylib, None),
+        Err(failure) => (last.dylib.clone(), on_last(&last.dylib, failure)),
+    };
+    let kotlin = module.and_then(Result::err).map(BuildFailure::told);
+    Catalog {
+        declared,
+        dylib,
+        failed: Failures {
+            config: refused,
+            scenes,
+            load: None,
+            kotlin,
+        },
+    }
+}
+
+/// The `failure` of the scenes to show over those
+/// of the last `dylib`, which cargo may have cleaned away.
+fn on_last(dylib: &Utf8Path, failure: Option<BuildFailure>) -> Option<BuildFailure> {
+    if dylib.is_file() {
+        anstream::eprintln!("gallery: the scenes are the last ones that built");
+        return failure;
+    }
+    let gone = format!("There are no scenes to show: `{dylib}`, the last build, is gone");
+    anstream::eprintln!("gallery: {gone}");
+    Some(match failure {
+        Some(mut failure) => {
+            failure.add(gone);
+            failure
+        }
+        None => BuildFailure::told(gone),
+    })
+}
+
+/// As [`build_lib`], with all cargo said where that fails.
+fn rebuild_lib(krate: Crate<'_>, config: &Utf8Path) -> Result<Utf8PathBuf, BuildFailure> {
+    let made = watch::build_once(build_command(krate.manifest_dir, config))?;
+    dylib_among(made, krate.package).map_err(BuildFailure::told)
 }
 
 fn version_banner() -> String {
@@ -193,6 +452,14 @@ impl GlideFlag {
         setting.easing(None)?;
         Ok(Self(setting))
     }
+}
+
+/// Whether this run opens its window in a process
+/// of its own, to outlive a crash of it.
+///
+/// Not to draw a counted number of frames: such a run is measured.
+fn has_parent(cli: &Cli) -> bool {
+    !headless(cli) && cli.frames.is_none() && !cli.one_process && cli.window_of.is_none()
 }
 
 /// Whether this run writes to stdout and exits instead of opening a window.
@@ -402,6 +669,15 @@ struct Cli {
     /// Where --capture writes, overriding the recipe's own `out`
     #[arg(long, value_name = "DIR", requires = "capture")]
     out: Option<Utf8PathBuf>,
+
+    /// Open the window in this very process, for a debugger to follow.
+    /// A crash then ends it, where the window otherwise opens again with a report
+    #[arg(long)]
+    one_process: bool,
+
+    /// This process is a window, whose parent shares this directory with it
+    #[arg(long = parent::WINDOW_OF, value_name = "DIR", hide = true)]
+    window_of: Option<Utf8PathBuf>,
 }
 
 /// Build the scenes dylib of `package` once, blocking, so the loader
@@ -412,11 +688,14 @@ struct Cli {
 /// which a screen of `Compiling` lines buries.
 ///
 /// `--quiet` drops that progress and still lets errors through.
+///
+/// `gradle` is whether it builds a module at the same time.
 pub(crate) fn build_lib(
     package: &str,
     manifest_dir: &str,
     config: &Utf8Path,
     quiet: bool,
+    gradle: bool,
 ) -> Utf8PathBuf {
     let mut command = build_command(manifest_dir, config);
     if quiet {
@@ -425,32 +704,25 @@ pub(crate) fn build_lib(
     command
         .arg("--message-format=json-render-diagnostics")
         .stderr(Stdio::inherit());
-    let progress = Progress::start(quiet);
+    let progress = Progress::start(quiet, gradle);
     let built = command.output().ok();
     progress.clear();
     let built = built.filter(|built| built.status.success());
     let built = built.expect("`cargo build --lib` for the scenes dylib failed");
-    let file = crate::hot::dylib_file(&package.replace('-', "_"));
-    let dylib = dylib_in(&built.stdout, &file);
-    let dylib = dylib.filter(|dylib| dylib.is_file());
-    dylib.unwrap_or_else(|| panic!("`cargo build --lib` made no `{file}`; is it a dylib's crate?"))
+    let made = watch::files_made(&built.stdout);
+    dylib_among(made, package).unwrap_or_else(|e| panic!("{e}"))
 }
 
-/// Where cargo put `file`, as it `said` in its JSON messages.
-fn dylib_in(said: &[u8], file: &str) -> Option<Utf8PathBuf> {
-    #[derive(serde::Deserialize)]
-    struct Artifact {
-        filenames: Vec<Utf8PathBuf>,
-    }
-    let lines = said.split(|byte| *byte == b'\n');
-    let artifacts = lines.filter_map(|line| serde_json::from_slice::<Artifact>(line).ok());
-    artifacts
-        .flat_map(|artifact| artifact.filenames)
-        .find(|path| path.file_name() == Some(file))
+/// The scenes dylib of `package` among the files a build `made`.
+fn dylib_among(made: Vec<Utf8PathBuf>, package: &str) -> Result<Utf8PathBuf, String> {
+    let file = crate::hot::dylib_file(&package.replace('-', "_"));
+    let mut dylibs = made.into_iter().filter(|path| path.is_file());
+    let dylib = dylibs.find(|path| path.file_name() == Some(&file));
+    dylib.ok_or_else(|| format!("`cargo build --lib` made no `{file}`; is it a dylib's crate?"))
 }
 
 /// A line saying the scenes are compiling,
-/// rubbed out again when they are.
+/// rubbed out again once they have.
 ///
 /// A quiet build prints nothing for as long
 /// as it takes, which reads as a hang.
@@ -458,18 +730,21 @@ fn dylib_in(said: &[u8], file: &str) -> Option<Utf8PathBuf> {
 /// This goes on stderr, so `--init-capture`'s TOML
 /// on stdout stays pipeable, and only to a terminal,
 /// since a CI log has no cursor to move back over.
+///
+/// It stays when Gradle builds at the same time,
+/// whose first error would go on the end of it.
 struct Progress(bool);
 
 impl Progress {
     const LINE: &'static str = "gallery: compiling scenes…";
 
-    fn start(quiet: bool) -> Self {
+    fn start(quiet: bool, gradle: bool) -> Self {
         let shown = quiet && std::io::stderr().is_terminal();
         if shown {
-            eprint!("{}", Self::LINE);
+            eprint!("{}{}", Self::LINE, if gradle { "\n" } else { "" });
             let _ = std::io::stderr().flush();
         }
-        Self(shown)
+        Self(shown && !gradle)
     }
 
     fn clear(self) {
@@ -509,7 +784,7 @@ fn host_profile() -> Option<String> {
     Some(if dir == "debug" { "dev" } else { dir }.to_owned())
 }
 
-/// Rebuild the scenes dylib on every scene change;
+/// How the scenes dylib is rebuilt on every scene change;
 /// each fresh `.so` is what [`HotDylib`] reloads,
 /// and the cycle between the two is what `hot`
 /// carries to the shell.
@@ -517,21 +792,26 @@ fn host_profile() -> Option<String> {
 /// A build runs as a process group (unix) / job object (windows),
 /// so orderly shutdown takes down its whole tree before eframe
 /// tears down the graphics backends.
-fn watch_scenes(
-    manifest_dir: &str,
-    config: &gallery_build::Config,
-    hot: &HotStatus,
-) -> SceneWatcher {
-    let paths = watch_paths(manifest_dir, &config.hot_watch_paths);
-    // Owned by the closure: it outlives this call,
-    // being what every later rebuild is made from.
+///
+/// It isn't while `config` doesn't parse, as cargo would say the same of it.
+/// A config refused for anything else, such as its JDK,
+/// is told of and doesn't keep the scenes from building.
+fn rebuild(manifest_dir: &str, config: &Utf8Path, hot: &HotStatus) -> RebuildCommand {
     let manifest_dir = manifest_dir.to_owned();
-    let config = config.path.clone();
-    watch::spawn(
-        paths,
-        Box::new(move || build_command(&manifest_dir, &config)),
-        hot,
-    )
+    let (config, hot) = (config.to_owned(), hot.clone());
+    Box::new(move || {
+        let read = gallery_build::Config::read(&config);
+        let checked = read.as_ref().map_err(Clone::clone).and_then(|config| {
+            render::Defaults::of(config)?;
+            crate::kotlin::check(config)
+        });
+        let refused = checked.err();
+        if let Some(why) = &refused {
+            anstream::eprintln!("gallery: {why}");
+        }
+        hot.refuse_config(refused);
+        read.is_ok().then(|| build_command(&manifest_dir, &config))
+    })
 }
 
 /// A cargo command in the crate dir, naming the config
@@ -596,15 +876,21 @@ fn default_config(manifest_dir: &str) -> Utf8PathBuf {
     path.canonicalize_utf8().unwrap_or(path)
 }
 
-fn watch_paths(manifest_dir: &str, configured: &[Utf8PathBuf]) -> Vec<Utf8PathBuf> {
-    let mut paths = match local_package_roots(manifest_dir) {
-        Ok(paths) => paths,
-        Err(e) => {
-            eprintln!("gallery: file watcher: {e}");
-            vec![canonical(Utf8Path::new(manifest_dir))]
-        }
-    };
-    paths.extend(configured.iter().cloned());
+/// The local packages the scenes are built from,
+/// or those of the `last` build where cargo can't say.
+fn packages(manifest_dir: &str, last: Option<&LastBuild>) -> Vec<Utf8PathBuf> {
+    local_package_roots(manifest_dir).unwrap_or_else(|e| {
+        eprintln!("gallery: file watcher: {e}");
+        let last = last.map(|last| last.packages.clone());
+        last.filter(|packages| !packages.is_empty())
+            .unwrap_or_else(|| vec![canonical(Utf8Path::new(manifest_dir))])
+    })
+}
+
+fn watch_paths(mut paths: Vec<Utf8PathBuf>, config: &gallery_build::Config) -> Vec<Utf8PathBuf> {
+    paths.extend(config.hot_watch_paths.iter().cloned());
+    // `--config` can name one outside the packages.
+    paths.push(config.path.clone());
     paths.sort();
     paths.dedup();
     paths.into_iter().fold(Vec::new(), |mut roots, path| {
@@ -675,6 +961,25 @@ mod tests {
     use toml::toml;
 
     use super::*;
+    use crate::test_support::scene;
+
+    #[test]
+    fn a_window_opens_on_the_scene_before_it_or_the_one_asked_for() {
+        let scenes = [scene("dial", "app", false), scene("list", "app", false)];
+        let list = || Some("app::list".to_owned());
+        let on = |asked, up, first| opens_on(&scenes, asked, up, first).ok();
+        assert_eq!(on(None, None, true), Some(None));
+        assert_eq!(on(Some("list"), None, true), Some(list()));
+        assert_eq!(on(Some("gone"), None, true), None, "a miss is reported");
+        assert_eq!(on(Some("dial"), list(), false), Some(list()));
+        assert_eq!(
+            on(Some("list"), None, false),
+            Some(list()),
+            "the window before ended without a scene"
+        );
+        assert_eq!(on(Some("gone"), None, false), Some(None));
+        assert_eq!(on(Some("gone"), list(), false), Some(list()));
+    }
 
     #[test]
     fn a_catalogs_hold_reaches_a_rendered_play_and_leaves_a_timed_recording_be() {
@@ -820,22 +1125,100 @@ mod tests {
     #[test]
     fn the_dylib_is_where_cargo_says_it_put_it() {
         let artifact = |files: &[&str]| {
-            serde_json::json!({ "reason": "compiler-artifact", "filenames": files }).to_string()
+            let fields = serde_json::json!({ "reason": "compiler-artifact", "fresh": true, "filenames": files });
+            fields.to_string()
         };
-        let file = crate::hot::dylib_file("app_gallery");
-        let (apart, other) = (
-            format!("/target/debug/{file}"),
-            "/target/debug/libserde.rlib",
-        );
+        let dir = tempfile::tempdir().expect("a directory");
+        let dir = Utf8Path::from_path(dir.path()).expect("UTF-8");
+        let apart = dir.join(crate::hot::dylib_file("app_gallery"));
+        fs::write(&apart, "").expect("written");
+        let other = "/target/debug/libserde.rlib";
         let said = [
             artifact(&[other]),
             "a line of something else's".to_owned(),
-            artifact(&["/target/debug/libapp_gallery.rlib", &apart]),
+            artifact(&["/target/debug/libapp_gallery.rlib", apart.as_str()]),
             serde_json::json!({ "reason": "build-finished", "success": true }).to_string(),
         ];
-        let found = dylib_in(said.join("\n").as_bytes(), &file);
-        assert_eq!(found, Some(Utf8PathBuf::from(apart)));
-        assert_eq!(dylib_in(artifact(&[other]).as_bytes(), &file), None);
+        let made = watch::files_made(said.join("\n").as_bytes());
+        assert_eq!(dylib_among(made, "app-gallery"), Ok(apart));
+        let error = dylib_among(vec![other.into()], "app-gallery").expect_err("no dylib");
+        assert!(error.contains("is it a dylib's crate?"), "{error}");
+    }
+
+    #[test]
+    fn a_window_opens_again_on_the_last_build_when_there_is_no_new_one() {
+        let dir = tempfile::tempdir().expect("a directory");
+        let dir = Utf8Path::from_path(dir.path()).expect("UTF-8");
+        let krate = Crate {
+            package: "app",
+            manifest_dir: dir.as_str(),
+        };
+        let last = LastBuild {
+            config: dir.join("gallery.toml"),
+            text: r#"scene_globs = ["*.scene.rs"]"#.to_owned(),
+            dylib: dir.join("libapp.so"),
+            packages: vec![dir.to_owned()],
+        };
+        fs::write(&last.dylib, "").expect("written");
+        let manifest = indoc! {r#"
+            [package]
+            name = "app"
+            edition = "2024"
+            [workspace]
+        "#};
+        fs::create_dir(dir.join("src")).expect("a directory");
+        fs::write(dir.join("src/lib.rs"), "").expect("written");
+        let again = |config: &str, manifest: &str| {
+            fs::write(&last.config, config).expect("written");
+            fs::write(dir.join("Cargo.toml"), manifest).expect("written");
+            let declared = Declared::read_or_last(&last.config, &last);
+            let declared = declared.unwrap_or_else(|e| panic!("{e}"));
+            let catalog = build_again(krate, declared, &last, &dir.join("kotlin"));
+            assert_eq!(
+                catalog.last_build(last.packages.clone()),
+                last,
+                "and the window after it can too"
+            );
+            assert_eq!(catalog.declared.config.globs.len(), 1);
+            let said = |failure: Option<BuildFailure>| {
+                let messages = failure.into_iter().flat_map(|failure| failure.messages);
+                messages
+                    .map(|message| message.text)
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            };
+            (said(catalog.failed.config), said(catalog.failed.scenes))
+        };
+
+        let (toml, cargo) = again("scene_globs = [", manifest);
+        assert!(toml.contains("gallery.toml"), "{toml}");
+        assert_eq!(cargo, "");
+        assert!(!dir.join("Cargo.lock").exists(), "cargo wasn't run");
+        assert!(
+            Declared::read(&last.config).is_err(),
+            "a first window has nothing to open on"
+        );
+
+        let (toml, cargo) = again(&last.text, "[package");
+        assert_eq!(toml, "");
+        assert!(cargo.contains("Cargo.toml"), "{cargo}");
+
+        let no_jdk = indoc! {r#"
+            scene_globs = []
+            [kotlin]
+            project = "ui"
+            module = ":catalog"
+            jdk.path = "/not/a/jdk"
+            gradle.path = "/not/gradle"
+        "#};
+        let (toml, cargo) = again(no_jdk, "[package");
+        assert!(toml.contains("[kotlin]"), "{toml}");
+        assert!(cargo.contains("Cargo.toml"), "the scenes were built too");
+
+        fs::remove_file(&last.dylib).expect("removed");
+        let (toml, gone) = again("scene_globs = [", manifest);
+        assert!(toml.contains("gallery.toml"), "{toml}");
+        assert!(gone.contains("no scenes to show"), "{gone}");
     }
 
     #[test]
@@ -1334,9 +1717,18 @@ Language = "English"
         fs::create_dir_all(asset.parent().expect("asset directory")).expect("asset directory");
         fs::write(&asset, "{}").expect("asset");
 
-        let watched = watch_paths(app.as_str(), std::slice::from_ref(&asset));
+        let packages_now = packages(app.as_str(), None);
+        let config = root.join("configs/gallery.toml");
+        let text = indoc! {r#"
+            scene_globs = []
+            hot_watch_paths = ["../shared/palette.json"]
+        "#};
+        fs::create_dir(root.join("configs")).expect("a directory");
+        fs::write(&config, text).expect("written");
+        let declared = gallery_build::Config::read(&config).expect("a config");
+        let watched = watch_paths(packages_now.clone(), &declared);
 
-        for path in [&app, &feature, &ui, &asset] {
+        for path in [&app, &feature, &ui, &asset, &config] {
             assert!(watched.contains(path), "`{path}` is watched: {watched:?}");
         }
         assert!(
@@ -1345,9 +1737,43 @@ Language = "English"
         );
         assert_eq!(
             watched.len(),
-            4,
+            5,
             "registry dependencies have a source and stay out: {watched:?}"
         );
+
+        let last = LastBuild {
+            config: app.join("gallery.toml"),
+            text: String::new(),
+            dylib: app.join("libapp.so"),
+            packages: packages_now.clone(),
+        };
+        fs::write(ui.join("Cargo.toml"), "[package").expect("written");
+        assert_eq!(packages(app.as_str(), Some(&last)), packages_now);
+        assert_eq!(packages(app.as_str(), None), [app]);
+    }
+
+    #[test]
+    fn a_rebuild_runs_no_cargo_on_a_config_it_cannot_read() {
+        let dir = tempfile::tempdir().expect("a directory");
+        let dir = Utf8Path::from_path(dir.path()).expect("UTF-8");
+        let config = dir.join("gallery.toml");
+        let hot = HotStatus::new();
+        let rebuild = rebuild(dir.as_str(), &config, &hot);
+        let rebuilt = |text: &str| {
+            fs::write(&config, text).expect("written");
+            (rebuild().is_some(), hot.failures().len())
+        };
+        assert_eq!(rebuilt("scene_globs = ["), (false, 1));
+        assert_eq!(rebuilt("scene_globs = []"), (true, 0));
+        let refused = indoc! {r#"
+            scene_globs = []
+            [kotlin]
+            project = "ui"
+            module = ":catalog"
+            jdk.path = "/not/a/jdk"
+            gradle.path = "/not/gradle"
+        "#};
+        assert_eq!(rebuilt(refused), (true, 1), "the scenes don't need it");
     }
 
     /// Cargo sets these for the shell binary it launched.

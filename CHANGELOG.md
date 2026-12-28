@@ -5,6 +5,38 @@ so a minor release may carry a breaking change.
 
 ## [Unreleased]
 
+- **Compose Multiplatform composables on a stage**: `ctx.compose_stage` draws one from a Gradle module of the catalog's,
+  named with its JDK and Gradle in `[kotlin]`; on the GPU under glow and under wgpu on Vulkan, else on the CPU. Behind
+  the `kotlin` feature, off by default ([Kotlin](docs/kotlin.md)).
+- **A scene that crashes the window** no longer ends the run: the window opens again with that scene held back and a
+  report in its place, on the last build that worked if the catalog no longer builds. The window of `gallery::launch!`
+  is a child process for this, which `--one-process` turns off for a debugger ([crashes](docs/window.md#crashes)).
+- **A `gallery.toml` that can't be read** is reported as any other bad argument is, with exit code 1, where it panicked.
+  A bare `cargo build` fails on it too, where it built a catalog with no scenes.
+- **`--hot` watches the `gallery.toml` that `--config` names**, wherever it is.
+- **`--hot` says in the window when rebuilt scenes can't be loaded**, where only the terminal did.
+- **A failed build's error stays up under `--hot`** when the scenes of the build before it are loaded late, as in a
+  window that was minimised. It was gone at once.
+- **Closing a `--hot` window as a rebuild starts** stops that rebuild. The run went on until cargo was done.
+- **Headless runs take textures as large as the GPU does**, as a window does. Over 2048 pixels a side, a scene's own
+  texture panicked in a dev build, and a formula or a sheet's panel came out blurred.
+- **A press on an image is held until its release** when a widget turns up before the image meanwhile:
+  `offscreen_input`, `offscreen_input_stage` and `texture_stage` lost it, and never reported the release.
+- **Breaking: `gallery::matchers` is googletest 0.15's.** A matcher a catalog writes itself moves with it, and is handed
+  what it checks by reference.
+- **Breaking: egui 0.38.** Scenes move with it, and so does a host that declares egui itself
+  ([migrating](docs/MIGRATING.md#egui-038)).
+- **The shell keeps its font** when a scene is the first to use a family, as inline code in prose is with monospace. Its
+  labels turned monospace.
+- **The shell's tooltips, lists and dialogs** are in its own font and colours. They were in the catalog's.
+- **What a catalog's style sets for everything** stays off the shell: its text sizes, a font or text colour it forces,
+  the background of text fields, buttons without a frame. Much larger text crashed a dev build's window.
+- **A colour picker in a scene** can be switched between U8 and F in a catalog with globals. It switched straight back.
+- **Scrolling stages in one scene** scroll apart: they shared one position.
+- **A slider or dropdown in the Controls panel** is read out by its knob's name.
+- **A link clicked in the window** opens in the browser: before, nothing happened. One a play clicks still doesn't.
+- **Dependencies**: Rust 1.101, usvg and resvg 0.51, latex-rust 4, quick_cache 1, rusty_h264 1 and walkdir 3.
+
 ## [0.17.2] - 2026-12-07
 
 - **The sidebar's scene filter** has a button at its end that clears it.

@@ -141,7 +141,7 @@ fn scrolling(ctx: &mut SceneCtx, ui: &mut Ui, globals: &Globals) {
     let rows = ctx.slider("rows", 200.0, 0.0, 1000.0, 1.0).get() as usize;
     let row_height = ui.text_style_height(&egui::TextStyle::Body) + ui.spacing().item_spacing.y;
     // Last frame's count: this frame's is not known until the stage below has drawn.
-    let drawn_id = egui::Id::new("scrolling-drawn");
+    let drawn_id = egui::Id::unique("scrolling-drawn");
     let drawn = ui.data(|d| d.get_temp::<usize>(drawn_id).unwrap_or(0));
     ui.label(format!("{drawn} of {rows} rows drawn last frame"));
 

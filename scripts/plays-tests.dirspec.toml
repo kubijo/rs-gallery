@@ -1,4 +1,4 @@
-# What the catalog's tests of `just demo::plays` leave in .tmp/plays/tests/: the report, results, which the script counts,
+# What the catalog's tests of `just demo::plays` leave in .tmp/plays/tests/: the report, results, which the check reads,
 # a video of each play that fails and no other's, and what each snapshot check has to show.
 version = 1
 strict = true

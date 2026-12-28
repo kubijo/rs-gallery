@@ -65,7 +65,7 @@ impl Kept {
     pub(super) fn of(ctx: &egui::Context) -> Arc<Self> {
         ctx.data_mut(|data| {
             let kept =
-                data.get_temp_mut_or_insert_with(egui::Id::new("gallery-prose-kept"), || {
+                data.get_temp_mut_or_insert_with(egui::Id::unique("gallery-prose-kept"), || {
                     Arc::new(Self {
                         trees: shelf(TEXT_SHELF),
                         fences: shelf(TEXT_SHELF),

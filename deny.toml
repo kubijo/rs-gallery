@@ -7,14 +7,17 @@ all-features = true
 [advisories]
 version = 2
 unused-ignored-advisory = "deny"
-# Stated rather than left to the default, which cargo-deny 0.22 narrowed: the dev shell's and a newer one agree.
+# Stated rather than left to the default, which cargo-deny 0.22
+# narrowed: the dev shell's and a newer one agree.
 unmaintained = "all"
-# Unmaintained only: merged into zbus 6. egui 0.36's AT-SPI stack (accesskit_unix → atspi → zbus 5) pins them,
-# and they go with the egui upgrade `outdated.toml` defers, at which point these entries stop matching and fail.
+# Merged into zbus 6, but egui's AT-SPI stack
+# (accesskit_unix → atspi) pins zbus 5 and its crates.
+# Once it moves (https://github.com/AccessKit/accesskit/issues/881),
+# these entries stop matching and fail.
 ignore = [
-    { id = "RUSTSEC-2026-0370", reason = "zvariant, through egui 0.36's accesskit_unix; goes with the egui upgrade" },
-    { id = "RUSTSEC-2026-0371", reason = "zbus_names, through egui 0.36's accesskit_unix; goes with the egui upgrade" },
-    { id = "RUSTSEC-2026-0372", reason = "zvariant_derive, through egui 0.36's accesskit_unix; goes with the egui upgrade" },
+    { id = "RUSTSEC-2026-0370", reason = "zvariant, unmaintained: merged into zbus 6" },
+    { id = "RUSTSEC-2026-0371", reason = "zbus_names, unmaintained: merged into zbus 6" },
+    { id = "RUSTSEC-2026-0372", reason = "zvariant_derive, unmaintained: merged into zbus 6" },
 ]
 
 [licenses]
@@ -34,7 +37,8 @@ allow = [
     "Unicode-3.0",
     "BSL-1.0",
     "CC0-1.0",
-    # webpki-roots' bundled Mozilla CA data (ureq/rustls TLS) — a permissive data license.
+    # webpki-roots' bundled Mozilla CA data
+    # (ureq/rustls TLS) — a permissive data license.
     "CDLA-Permissive-2.0",
     # egui's bundled default fonts.
     "OFL-1.1",

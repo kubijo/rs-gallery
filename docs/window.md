@@ -47,15 +47,43 @@ system's place for an application's data, `~/.local/share/gallery-readers/<id>.r
 name, and for a host that calls `gallery::run` itself, its title. A play runs at the catalog's own scale whatever the
 reader chose, as its test does, and so does a window run for `--frames`, which reads and keeps no choice.
 
+## Crashes
+
+A scene that panics says so on the canvas. One that takes the whole process with it, by a segfault or a panic in a paint
+callback, brings the window back: it opens again on the same scene, whose canvas shows a report in the scene's place.
+
+- **Run again** draws the scene with the knobs it crashed with, **Run with its defaults** without them.
+- **Copy report** copies what is shown: the signal or the panic's message, the knobs, the globals and the running play.
+- **Open the full log** is there when [Kotlin](kotlin.md#when-one-fails) was running and the JVM left a report.
+
+The other scenes work meanwhile. What the scene's own code kept in memory is gone, and so are the window's size and
+place. Where a native crash came from is in the system's core dump, as for any program.
+
+The catalog is built again on the way. If it no longer builds, the window opens on the last build that worked, and a bar
+over the canvas opens what the build said.
+
+For this, `gallery::launch!` runs the window as a child process and waits for it, so the host's own code around the
+macro runs in both. The window's process gets no input: host code that reads stdin before the macro waits there for as
+long as the window's process runs. Ctrl-C and the exit code pass through. A window that ends before it draws a scene
+isn't opened again, unless it was [Kotlin](kotlin.md) that ended it as it started.
+
+To set breakpoints, or look at a crash in a debugger, run without the second process:
+
+```bash
+cargo run -- --one-process
+```
+
+`--frames` runs, and a host that calls `gallery::run` itself, are always one process.
+
 ## Hot reload
 
 A `--hot` run says where it has got to in the window: a chip in the scenes panel's corner follows the cycle — watching,
-changed, building with its elapsed, reloaded — and a failed build puts a bar over the canvas that opens what cargo said.
+changed, building with its elapsed, reloaded — and a failed build puts a bar over the canvas that opens what it said.
 The terminal still gets cargo's output as it always did.
 
-Hot reload watches the gallery crate and every transitive local Cargo path dependency, so changing component code in a
-sibling crate rebuilds without another setting. Non-Cargo inputs can opt in with config-relative paths in
-`gallery.toml`, for example `hot_watch_paths = ["../shared/assets", "../theme.json"]`. These paths do not discover
-scenes; `scene_globs` remains the sole source of scene discovery.
+Hot reload watches the gallery crate, its `gallery.toml` and every transitive local Cargo path dependency, so changing
+component code in a sibling crate rebuilds without another setting. Non-Cargo inputs can opt in with config-relative
+paths in `gallery.toml`, for example `hot_watch_paths = ["../shared/assets", "../theme.json"]`. These paths do not
+discover scenes; `scene_globs` remains the sole source of scene discovery.
 
 A scene's plays run on its canvas too: [Watching a play in the window](plays.md#watching-a-play-in-the-window).

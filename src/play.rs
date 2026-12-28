@@ -21,7 +21,7 @@ use std::{
 
 use camino::Utf8PathBuf;
 use egui::{
-    Event, Key, Modifiers, MouseWheelUnit, PointerButton, Pos2, TouchPhase, Vec2,
+    Event, Key, Modifiers, MouseWheelSource, MouseWheelUnit, PointerButton, Pos2, TouchPhase, Vec2,
     accesskit::{self, Role},
 };
 use kittest::{AccessKitNode, NodeT, Queryable};
@@ -1366,6 +1366,7 @@ impl Play<'_> {
                     unit: MouseWheelUnit::Point,
                     delta: each,
                     phase: TouchPhase::Move,
+                    source: MouseWheelSource::Wheel,
                     modifiers: Modifiers::NONE,
                 }])?;
             }
@@ -1676,6 +1677,31 @@ pub(crate) fn draws(scene: &'static str) {
     LAST_DRAWN.set(Some(scene));
 }
 
+/// Arm the panic hook of this copy of gallery's `std`, once.
+pub(crate) fn hook_panics() {
+    static HOOK: Once = Once::new();
+    HOOK.call_once(|| {
+        let previous = panic::take_hook();
+        panic::set_hook(Box::new(move |info| {
+            // `panicked at src/dial.rs:31:9:`, then the message.
+            crate::crash::panicked(Some(info.to_string()));
+            if QUIET.get() {
+                RAISED_AT.set(info.location().map(SourceAt::from));
+                return;
+            }
+            previous(info);
+            if let Some(scene) = LAST_DRAWN.get()
+                && IN_SCENES_DYLIB.load(Ordering::Relaxed)
+            {
+                eprintln!(
+                    "gallery: scene `{scene}` panicked after it was drawn, most likely in a paint \
+                     callback: unless it catches that itself, the process ends here"
+                );
+            }
+        }));
+    });
+}
+
 /// Run `body`, turning a panic into a [`PlayError`]
 /// that points at the line that raised it.
 ///
@@ -1683,30 +1709,13 @@ pub(crate) fn draws(scene: &'static str) {
 /// A scenes dylib can carry its own `std`, with its own panic hook,
 /// and the hook has to be armed in the copy whose code panics.
 pub(crate) fn caught<T>(body: impl FnOnce() -> T) -> Result<T, PlayError> {
-    static HOOK: Once = Once::new();
-    HOOK.call_once(|| {
-        let previous = panic::take_hook();
-        panic::set_hook(Box::new(move |info| {
-            if QUIET.get() {
-                RAISED_AT.set(info.location().map(SourceAt::from));
-            } else {
-                previous(info);
-                if let Some(scene) = LAST_DRAWN.get()
-                    && IN_SCENES_DYLIB.load(Ordering::Relaxed)
-                {
-                    eprintln!(
-                        "gallery: scene `{scene}` panicked after it was drawn, most likely in a paint \
-                         callback: unless it catches that itself, the process ends here"
-                    );
-                }
-            }
-        }));
-    });
+    hook_panics();
     // A panic some other catch handled can have left its line behind.
     RAISED_AT.take();
     let was = QUIET.replace(true);
     let outcome = panic::catch_unwind(AssertUnwindSafe(body));
     QUIET.set(was);
+    crate::crash::panicked(None);
     outcome.map_err(|panic| {
         let mut error = panicked(panic);
         if error.at.is_none() {

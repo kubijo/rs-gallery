@@ -1,18 +1,26 @@
+import subprocess
+from collections.abc import Callable
 from inspect import cleandoc
 from pathlib import Path
 
 import pytest
+from conftest import StandIn
 
 from gallery_release import cli
 from gallery_release.repo import (
     UNRELEASED,
     VERSION_LINE,
     Level,
-    ReleaseError,
+    ToolError,
+    command,
     date_unreleased,
+    declared_version,
     documented,
+    fresh,
     next_version,
     rewrite,
+    root,
+    run,
     unreleased_notes,
 )
 
@@ -50,6 +58,84 @@ def test_release_runs_every_gate(monkeypatch: pytest.MonkeyPatch, tmp_path: Path
     ]
 
 
+def test_input_that_ends_at_the_question_releases_nothing(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    manifest = tmp_path / "Cargo.toml"
+    manifest.write_text('version = "0.1.0"\n')
+    (tmp_path / "CHANGELOG.md").write_text(CHANGELOG)
+
+    def run(*command: str, cwd: Path, capture: bool = False) -> str:
+        assert capture, "only what reads the repo may run"
+        return "main" if "branch" in command else ""
+
+    def finds(answer: object) -> Callable[..., object]:
+        return lambda *_: answer
+
+    def ends(_: str = "") -> str:
+        raise EOFError
+
+    monkeypatch.setattr(cli, "root", lambda: tmp_path)
+    monkeypatch.setattr(cli, "run", run)
+    monkeypatch.setattr(cli, "declared_version", finds("0.1.0"))
+    monkeypatch.setattr(cli, "check_inheritance", finds(None))
+    monkeypatch.setattr(cli, "already_tagged", finds(False))
+    monkeypatch.setattr("builtins.input", ends)
+    monkeypatch.setattr("sys.argv", ["gallery-release", "tag", "minor"])
+
+    with pytest.raises(SystemExit) as stopped:
+        cli.main()
+
+    assert stopped.value.code == "gallery-release: nothing done"
+    assert manifest.read_text() == 'version = "0.1.0"\n'
+
+
+@pytest.mark.parametrize(
+    ("ends", "code"),
+    [("exit 3", 3), ("kill -KILL $$", "gallery-demo: `sh` was ended: Killed")],
+    ids=["exits", "is-killed"],
+)
+def test_a_command_that_was_killed_could_not_say_so_itself(ends: str, code: int | str):
+    with pytest.raises(SystemExit) as stopped, command("gallery-demo"):
+        subprocess.run(["sh", "-c", ends], check=True)
+    assert stopped.value.code == code
+
+
+def test_a_command_that_must_succeed_says_how_it_did_not(
+    tmp_path: Path, stand_in: StandIn, capfd: pytest.CaptureFixture[str]
+):
+    stand_in("cargo", """echo '{"packages": [{"version": "1.2.3"}]}'""")
+    assert declared_version(tmp_path) == "1.2.3"
+    stand_in("cargo", "echo the manifest is broken >&2; exit 101")
+    with pytest.raises(ToolError, match=r"^`cargo metadata .*` exited with 101$"):
+        declared_version(tmp_path)
+    assert capfd.readouterr().err == "the manifest is broken\n"
+    stand_in("cargo", "kill -KILL $$")
+    with pytest.raises(ToolError, match=r"^`cargo metadata .*` was ended: Killed$"):
+        declared_version(tmp_path)
+
+    stand_in("just", "echo checking")
+    run("just", "dev::validate", cwd=tmp_path)
+    assert capfd.readouterr().out == "checking\n"
+
+    stand_in("git", "kill -KILL $$")
+    with pytest.raises(ToolError, match=r"^`git rev-parse` was ended: Killed$"):
+        root()
+
+
+def test_a_folder_that_cannot_be_emptied_says_why(tmp_path: Path):
+    kept = tmp_path / "out/kept"
+    kept.mkdir(parents=True)
+    (kept / "file").touch()
+    kept.chmod(0o500)
+    try:
+        with pytest.raises(PermissionError, match="kept"):
+            fresh(tmp_path / "out")
+    finally:
+        kept.chmod(0o700)
+    assert not list(fresh(tmp_path / "out").iterdir())
+
+
 def test_a_level_moves_its_own_part_and_resets_what_is_under_it():
     assert next_version("1.4.2", Level.major) == "2.0.0"
     assert next_version("1.4.2", Level.minor) == "1.5.0"
@@ -77,7 +163,7 @@ def test_a_changelog_without_the_section_is_a_fault_rather_than_an_empty_release
 
         ## [0.1.0] - 2026-08-15
     """)
-    with pytest.raises(ReleaseError):
+    with pytest.raises(ToolError):
         unreleased_notes(changelog)
 
 
@@ -126,7 +212,7 @@ def test_a_rewrite_that_did_not_match_exactly_once_is_a_fault(
     path = tmp_path / "Cargo.toml"
     path.write_text(manifest)
 
-    with pytest.raises(ReleaseError):
+    with pytest.raises(ToolError):
         rewrite(path, VERSION_LINE, 'version = "0.2.0"')
 
 

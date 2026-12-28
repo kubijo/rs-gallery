@@ -15,6 +15,7 @@
 //! is the other way in: pass [`Linked`] to [`run`] from your own `main`.
 
 use std::{
+    cell::{Cell, RefCell},
     sync::{
         Arc, Mutex, OnceLock,
         atomic::{AtomicBool, Ordering},
@@ -49,6 +50,7 @@ pub use inventory;
 mod actions;
 mod chrome;
 mod context;
+mod crash;
 mod diagnostic;
 mod fonts;
 mod globals;
@@ -57,6 +59,11 @@ mod handle;
 mod hot;
 mod interactions;
 mod knobs;
+#[cfg(feature = "kotlin")]
+pub mod kotlin;
+#[cfg(not(feature = "kotlin"))]
+#[path = "kotlin/absent.rs"]
+mod kotlin;
 mod launcher;
 mod live;
 mod offscreen;
@@ -88,6 +95,9 @@ use actions::{Log, collecting, render_actions};
 #[doc(hidden)]
 pub use context::__run_scene;
 pub use context::{Checkerboard, Mask, PADDING, SceneCtx, SceneRevision, Stage, StageSpec};
+use crash::Leaving;
+#[doc(hidden)]
+pub use crash::report_panics_to as __report_panics_to;
 pub use globals::{CatalogGlobals, GlobalControls, GlobalEntry, GlobalKey, GlobalLabel};
 use globals::{GlobalState, GlobalWrite};
 pub use handle::{Knob, KnobValue};
@@ -123,7 +133,7 @@ pub use testing::__test_main;
 use tree::{
     TreeNode, breadcrumb, build_tree, fuzzy, node_matches, scene_key, scene_title, visible_scenes,
 };
-use watch::{HotPhase, HotStatus, SceneWatcher, render_build_bar, render_hot_chip};
+use watch::{HotStatus, SceneWatcher, render_build_bar, render_hot_chip};
 
 /// Common imports for scene files: `use gallery::prelude::*;`
 /// then bare `scene_meta!` / `#[scene]`.
@@ -133,6 +143,8 @@ pub mod prelude {
     /// What plays name beyond their own shorthands: `Role::Link`, `Key::Tab`, `Modifiers::SHIFT`.
     pub use egui::{Key, Modifiers, accesskit::Role};
 
+    #[cfg(feature = "kotlin")]
+    pub use crate::args;
     pub use crate::{
         By, Canvas, CatalogGlobals, Checkerboard, GlobalControls, GlobalKey, Icon, ImageInput,
         Knob, MSAA_SAMPLES, Mask, Offscreen, PADDING, Pace, Pad2D, Pad2DSpec, Play, PlayResult,
@@ -297,6 +309,8 @@ pub(crate) struct ShellState {
     knobs: KnobStore,
     targets: TargetStore,
     passes: PassStore,
+    /// Each scene's composables, by scene identity.
+    composed: std::collections::HashMap<String, Option<kotlin::Stages>>,
     actions: Log,
     plays: interactions::Interactions,
     /// The Interactions section shows in a window of its own.
@@ -377,6 +391,10 @@ struct Shutdown {
 /// How long a window has to draw the frame that closes it.
 const CLOSING_GRACE: Duration = Duration::from_millis(500);
 
+/// How long a closed window waits for Kotlin to have started,
+/// which a JVM that waits for a debugger never has.
+const STARTING_GRACE: Duration = Duration::from_secs(3);
+
 impl Shutdown {
     fn install() -> Self {
         let shutdown = Self::default();
@@ -384,11 +402,7 @@ impl Shutdown {
             let target = Arc::new(Mutex::new(None::<Shutdown>));
             let on_signal = target.clone();
             if let Err(error) = ctrlc::set_handler(move || {
-                let shutdown = on_signal
-                    .lock()
-                    .ok()
-                    .and_then(|active| active.as_ref().cloned());
-                if let Some(shutdown) = shutdown {
+                if let Some(shutdown) = Self::of(&on_signal) {
                     shutdown.request();
                 }
             }) {
@@ -402,15 +416,26 @@ impl Shutdown {
         shutdown
     }
 
-    fn request(&self) {
-        self.request_within(CLOSING_GRACE, || std::process::exit(130));
+    /// The running window's, if one is.
+    fn of(target: &Mutex<Option<Self>>) -> Option<Self> {
+        target.lock().ok()?.clone()
     }
 
-    /// Ask the window to close, and `give_up` if no frame of its has seen that within `grace`.
+    fn request(&self) {
+        self.request_within(CLOSING_GRACE, || {
+            crash::leave(Leaving::Closed);
+            kotlin::end(130);
+        });
+    }
+
+    /// Ask the window to close, and `give_up`
+    /// if no frame of its has seen that within `grace`.
     ///
-    /// egui closes a viewport at the end of a frame, and a Wayland compositor asks a window
-    /// that is covered or on another workspace for none: left to the frame alone,
-    /// such a window outlives its Ctrl-C until it is looked at.
+    /// egui closes a viewport at the end of a frame,
+    /// and a Wayland compositor asks a window that
+    /// is covered or on another workspace for none:
+    /// left to the frame alone, such a window
+    /// outlives its Ctrl-C until it is looked at.
     fn request_within(&self, grace: Duration, give_up: impl FnOnce()) {
         self.requested.store(true, Ordering::Release);
         let context = self
@@ -450,9 +475,18 @@ impl Shutdown {
     }
 }
 
-/// How many samples egui's own render pass is configured for, on the window and on the
-/// headless capture alike — the count a pipeline drawing into that pass through an
-/// [`egui_wgpu::Callback`] has to match.
+/// End as on a Ctrl-C: the window
+/// if there is one yet, else the process.
+fn interrupt() {
+    match SIGNAL_TARGET.get().and_then(|target| Shutdown::of(target)) {
+        Some(shutdown) => shutdown.request(),
+        None => std::process::exit(130),
+    }
+}
+
+/// How many samples egui's own render pass is configured for, on the window
+/// and on the headless capture alike — the count a pipeline drawing into
+/// that pass through an [`egui_wgpu::Callback`] has to match.
 ///
 /// egui-wgpu hands a scene the colour format and nothing else, so a pipeline that guessed
 /// the sample count would bind cleanly right up until the number moved under it.
@@ -625,8 +659,8 @@ pub struct Gallery<S: SceneSource> {
     /// Keyed by the scene it was measured on:
     /// just after a switch, it is the last scene's.
     canvas_overflow: Option<(String, f32)>,
-    /// The rebuild cycle to show, `Some` under `--hot`:
-    /// a run with no watcher says nothing.
+    /// The rebuild cycle to show: `Some` under `--hot`,
+    /// and in a window opened again on the last build that worked.
     hot: Option<HotStatus>,
     /// The hot watcher is stopped before eframe
     /// starts tearing its renderers down.
@@ -634,6 +668,9 @@ pub struct Gallery<S: SceneSource> {
     /// Set by SIGINT, SIGTERM, or SIGHUP;
     /// observed on the event-loop thread.
     shutdown: Option<Shutdown>,
+    /// `Some` in a window whose parent
+    /// opens it again after a crash.
+    child: Option<crash::Child>,
     /// `Some` under [`Renderer::Glow`].
     glow: Option<Glow>,
     globals: Option<GlobalState>,
@@ -704,6 +741,7 @@ impl<S: SceneSource> Gallery<S> {
             hot: None,
             watcher: None,
             shutdown: None,
+            child: None,
             glow: gl_loader.zip(gl).map(|(loader, gl)| Glow { loader, gl }),
             globals: None,
             globals_error: None,
@@ -753,17 +791,20 @@ impl<S: SceneSource> Gallery<S> {
 impl<S: SceneSource> eframe::App for Gallery<S> {
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         fonts::follow_proportional(ui.ctx());
-        theme::chrome(ui);
+        fonts::load_families(ui.ctx());
         let signaled = self
             .shutdown
             .as_ref()
             .is_some_and(|shutdown| shutdown.begin_frame(ui.ctx()));
         let native_close = ui.ctx().input(|input| input.viewport().close_requested());
         if signaled || native_close {
+            crash::leave(Leaving::Closed);
             return;
         }
-        // The window's least size is in points, which a zoom makes more or fewer pixels of,
-        // and the window is told it in pixels: once as it opens, and here whenever the zoom moves.
+        // The window's least size is in points,
+        // which a zoom makes more or fewer pixels of,
+        // and the window is told it in pixels:
+        // once as it opens, and here whenever the zoom moves.
         let zoom = ui.ctx().zoom_factor();
         if (zoom - self.least_at_zoom).abs() > f32::EPSILON {
             self.least_at_zoom = zoom;
@@ -829,6 +870,7 @@ impl<S: SceneSource> eframe::App for Gallery<S> {
         #[cfg(debug_assertions)]
         ui.ctx()
             .all_styles_mut(|style| style.debug.show_interactive_widgets = self.state.debug);
+        let mut look = theme::chrome(ui);
 
         if self.window_icon_texture.is_none()
             && let Some(icon) = self.window_icon.as_deref()
@@ -1040,6 +1082,10 @@ impl<S: SceneSource> eframe::App for Gallery<S> {
                     if let Some(hot) = &self.hot {
                         render_hot_chip(ui, ui.max_rect(), hot);
                     }
+                    if kotlin::mark(ui, ui.max_rect(), icons, self.child.is_some()) {
+                        crash::leave(Leaving::Restart);
+                        ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
+                    }
                 });
         } else {
             collapsed_panel(
@@ -1061,8 +1107,12 @@ impl<S: SceneSource> eframe::App for Gallery<S> {
         let renderer = self.settings.renderer.name();
         if let Some(reset) = self.state.plays.poll(ui.ctx(), key.as_deref(), renderer) {
             self.state.knobs.remove(&reset);
+            if let Some(child) = &mut self.child {
+                child.forget(&reset);
+            }
         }
-        // A play draws on the canvas: not the source in its place, nor the build report over it.
+        // A play draws on the canvas: not the source
+        // in its place, nor the build report over it.
         if self.state.plays.running() {
             self.state.show_source = false;
             self.state.show_build = false;
@@ -1130,6 +1180,9 @@ impl<S: SceneSource> eframe::App for Gallery<S> {
         }
 
         // Apply control changes before rendering the preview.
+        if let (Some(child), Some(globals)) = (&mut self.child, &mut self.globals) {
+            child.restore_globals(globals.knobs_mut());
+        }
         self.sync_globals();
 
         // Before the central panel, which takes whatever is left over.
@@ -1148,10 +1201,16 @@ impl<S: SceneSource> eframe::App for Gallery<S> {
                 });
         }
 
+        // Held back for a crash, a scene runs
+        // for its button alone, so it has no plays either.
+        let held = key
+            .as_deref()
+            .zip(self.child.as_ref())
+            .and_then(|(key, child)| child.held(key).cloned());
         // The scene with plays, and what its title reads, for the Interactions section.
         let with_plays = scene
             .zip(key.as_deref())
-            .filter(|(_, key)| self.state.plays.has_plays(key))
+            .filter(|(_, key)| held.is_none() && self.state.plays.has_plays(key))
             .map(|(scene, key)| (key.to_owned(), breadcrumb(scene, &manifest.groups)));
         if self.state.plays_apart
             && let Some((key, title)) = &with_plays
@@ -1280,7 +1339,7 @@ impl<S: SceneSource> eframe::App for Gallery<S> {
                 // the scenes on it are the last that built, not the ones on disk.
                 if let Some(hot) = &self.hot {
                     if playing.is_none() {
-                        self.state.build_bar_up = matches!(hot.phase(), HotPhase::Failed(_));
+                        self.state.build_bar_up = !hot.failures().is_empty();
                     }
                     if self.state.build_bar_up {
                         let top = ui.cursor().top();
@@ -1339,9 +1398,25 @@ impl<S: SceneSource> eframe::App for Gallery<S> {
                         });
                 }
 
+                if let (Some(child), Some(key)) = (&mut self.child, &key) {
+                    let draws =
+                        !self.state.show_source && held.is_none() && self.globals_error.is_none();
+                    let knobs = self.state.knobs.get(key).map_or(&[][..], Vec::as_slice);
+                    let globals = self.globals.as_ref().map_or(&[][..], GlobalState::knobs);
+                    let play = playing.as_ref().map(|playing| playing.name);
+                    child.tell(key, knobs, globals, play, draws && scene.is_some());
+                }
+
                 if self.state.show_source {
                     if let Some(scene) = scene {
                         render_source_view(ui, scene.source);
+                    }
+                } else if let Some(crash) = &held {
+                    if let Some(run) = crash::view::render_crash(ui, crash)
+                        && let Some(child) = &mut self.child
+                    {
+                        child.release(&crash.up.scene, run);
+                        ui.ctx().request_repaint();
                     }
                 } else if let Some(error) = &self.globals_error {
                     ui.colored_label(
@@ -1363,6 +1438,8 @@ impl<S: SceneSource> eframe::App for Gallery<S> {
                         register: Box::new(|texture| frame.register_native_glow_texture(texture)),
                         targets,
                     });
+                    let composed = self.state.composed.entry(key.clone());
+                    let composed = composed.or_insert_with(|| kotlin::stages(true));
                     let globals = self.globals.as_ref();
                     let mut global_writes = Vec::new();
                     let mut overflow = 0.0;
@@ -1380,7 +1457,7 @@ impl<S: SceneSource> eframe::App for Gallery<S> {
                     // On a layer no `Area` made, with no modal one, egui never finds the pointer:
                     // nothing on it scrolls, and a disabled widget shows no tooltip.
                     let scene_layer =
-                        egui::LayerId::new(ui.layer_id().order, egui::Id::new("gallery-scene"));
+                        egui::LayerId::new(ui.layer_id().order, egui::Id::unique("gallery-scene"));
                     let on_own_layer =
                         ui.memory(|memory| memory.top_modal_layer()) == Some(scene_layer);
                     if playing.is_some() || on_own_layer {
@@ -1399,14 +1476,31 @@ impl<S: SceneSource> eframe::App for Gallery<S> {
                             // Each play run starts the widgets
                             // under the scene's `Ui` with fresh memory.
                             ui.push_id(run, |ui| {
-                                let rendered = render_canvas_with(
-                                    ui, scene, store, &pins, gl_deps, wgpu, revision, globals,
-                                );
+                                let rendered = look.lifted(|| {
+                                    render_canvas_with(
+                                        ui,
+                                        scene,
+                                        store,
+                                        &pins,
+                                        gl_deps,
+                                        wgpu,
+                                        composed.as_mut(),
+                                        revision,
+                                        globals,
+                                    )
+                                });
                                 global_writes = rendered.global_writes;
                                 overflow = rendered.overflow;
                             });
                         });
                     });
+                    // Once the scene has declared its knobs,
+                    // for the next frame to draw with.
+                    if let Some(child) = &mut self.child
+                        && child.restore(key, store)
+                    {
+                        ui.ctx().request_repaint();
+                    }
                     self.canvas_overflow = Some((key.clone(), overflow));
                     if let Some(shell_widgets) = shell_widgets {
                         let ctx = ui.ctx();
@@ -1515,6 +1609,7 @@ impl<S: SceneSource> eframe::App for Gallery<S> {
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        crash::leave(Leaving::Closed);
         self.finish_shutdown();
     }
 
@@ -1709,10 +1804,24 @@ pub(crate) fn render_canvas_at(
     revision: SceneRevision,
     globals: Option<&GlobalState>,
 ) -> Rendered {
-    render_canvas_with(ui, scene, store, &[], gl_deps, wgpu, revision, globals)
+    render_canvas_with(
+        ui,
+        scene,
+        store,
+        &[],
+        gl_deps,
+        wgpu,
+        None,
+        revision,
+        globals,
+    )
 }
 
 /// [`render_canvas_at`], holding `pinned` slots against the scene's writes.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "each is a separate borrow of the caller's state"
+)]
 pub(crate) fn render_canvas_pinned(
     ui: &mut egui::Ui,
     scene: &SceneEntry,
@@ -1720,8 +1829,10 @@ pub(crate) fn render_canvas_pinned(
     pinned: &[context::Pin],
     gl_deps: Option<GlDeps<'_>>,
     wgpu: Option<WgpuDeps<'_>>,
+    kotlin: Option<&mut kotlin::Stages>,
     globals: Option<&GlobalState>,
 ) -> Rendered {
+    fonts::load_families(ui.ctx());
     render_canvas_with(
         ui,
         scene,
@@ -1729,6 +1840,7 @@ pub(crate) fn render_canvas_pinned(
         pinned,
         gl_deps,
         wgpu,
+        kotlin,
         SceneRevision::INITIAL,
         globals,
     )
@@ -1745,6 +1857,7 @@ fn render_canvas_with(
     pinned: &[context::Pin],
     gl_deps: Option<GlDeps<'_>>,
     wgpu: Option<WgpuDeps<'_>>,
+    kotlin: Option<&mut kotlin::Stages>,
     revision: SceneRevision,
     globals: Option<&GlobalState>,
 ) -> Rendered {
@@ -1752,10 +1865,13 @@ fn render_canvas_with(
         // A scene draws in the catalog's own colours and type, never the shell's around it,
         // as its captures do; the spacing the shell sets the canvas up with stays.
         let catalogs = ui.ctx().global_style();
-        *ui.visuals_mut() = catalogs.visuals.clone();
-        ui.style_mut().text_styles = catalogs.text_styles.clone();
+        let style = ui.style_mut();
+        style.visuals = catalogs.visuals.clone();
+        style.text_styles = catalogs.text_styles.clone();
+        style.override_font_id = catalogs.override_font_id.clone();
+        style.override_text_style = catalogs.override_text_style.clone();
         let prepared = PaintScope::begin(ui);
-        let _preview_style = globals
+        let mut preview_style = globals
             .is_some()
             .then(|| PreviewContextStyleGuard::new(ui.ctx()));
         let inherited_style = ui.style().clone();
@@ -1763,6 +1879,9 @@ fn render_canvas_with(
             entry
                 .prepare(bytes, ui)
                 .expect("gallery validated catalog globals before rendering");
+        }
+        if let Some(style) = &mut preview_style {
+            style.prepared();
         }
         let content_style = ui.style().clone();
         ui.set_style(inherited_style.clone());
@@ -1789,10 +1908,13 @@ fn render_canvas_with(
                         )),
                     );
                     ctx.pin(pinned);
+                    ctx.lend_kotlin(kotlin);
                     prose::mark_root(ui);
                     (scene.render)(&mut ctx, ui);
                     let panicked = ctx.take_panic();
-                    if let Some(panic) = &panicked {
+                    if let Some(panic) = &panicked
+                        && !panic.in_kotlin
+                    {
                         ui.colored_label(
                             ui.visuals().error_fg_color,
                             format!("The scene panicked: {panic}"),
@@ -1835,27 +1957,45 @@ pub(crate) struct Rendered {
 struct PreviewContextStyleGuard {
     context: egui::Context,
     preference: egui::ThemePreference,
-    dark: Arc<egui::Style>,
-    light: Arc<egui::Style>,
+    /// By theme, to put back.
+    styles: [Arc<egui::Style>; 2],
+    /// By theme, as the scene found them.
+    found: [Arc<egui::Style>; 2],
 }
 
 impl PreviewContextStyleGuard {
     fn new(context: &egui::Context) -> Self {
+        let styles = theme::THEMES.map(|theme| context.style_of(theme));
         Self {
             context: context.clone(),
             preference: context.options(|options| options.theme_preference),
-            dark: context.style_of(egui::Theme::Dark),
-            light: context.style_of(egui::Theme::Light),
+            found: styles.clone(),
+            styles,
         }
+    }
+
+    /// What the globals changed is the catalog's,
+    /// not a click in a colour picker.
+    fn prepared(&mut self) {
+        self.found = theme::THEMES.map(|theme| self.context.style_of(theme));
     }
 }
 
 impl Drop for PreviewContextStyleGuard {
     fn drop(&mut self) {
-        self.context
-            .set_style_of(egui::Theme::Dark, self.dark.clone());
-        self.context
-            .set_style_of(egui::Theme::Light, self.light.clone());
+        for (at, theme) in theme::THEMES.into_iter().enumerate() {
+            let (mut style, found) = (self.styles[at].clone(), &self.found[at]);
+            let mut left = self.context.style_of(theme);
+            let numbers = left.visuals.numeric_color_space;
+            if numbers != found.visuals.numeric_color_space {
+                // A scene that sets a style of its own changes more than a click does.
+                theme::show_numbers_as(&mut left, found.visuals.numeric_color_space);
+                if left == *found {
+                    theme::show_numbers_as(&mut style, numbers);
+                }
+            }
+            self.context.set_style_of(theme, style);
+        }
         self.context.set_theme(self.preference);
     }
 }
@@ -1996,7 +2136,7 @@ fn tree_contains(node: &TreeNode, scenes: &[SceneEntry], key: &str) -> bool {
 
 /// The egui id of the sidebar filter box, so Cmd+F can focus it.
 fn filter_id() -> egui::Id {
-    egui::Id::new("gallery-filter")
+    egui::Id::unique("gallery-filter")
 }
 
 /// Room beside a scene the window is widened for,
@@ -2120,9 +2260,8 @@ fn leaf(
         row,
         chrome::RowState::of(is_selected, here, chrome::RowState::Rest),
     );
-    response.widget_info(|| {
-        egui::WidgetInfo::selected(egui::WidgetType::SelectableLabel, true, is_selected, label)
-    });
+    response
+        .widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, is_selected, label));
     let clicked = response
         .on_hover_cursor(egui::CursorIcon::PointingHand)
         .clicked();
@@ -2242,10 +2381,10 @@ fn collapsed_panel(
             // The rest of the rail opens the panel too, named for it.
             let rail = ui.available_rect_before_wrap();
             let body = ui
-                .interact(rail, ui.id().with("rail-body"), egui::Sense::click())
+                .interact(rail, ui.scope_id().with("rail-body"), egui::Sense::click())
                 .on_hover_cursor(egui::CursorIcon::PointingHand)
                 .on_hover_text(tooltip);
-            body.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, name));
+            body.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, name));
             if body.clicked() {
                 *open = true;
             }
@@ -2277,12 +2416,12 @@ fn panel_toggle(ui: &mut egui::Ui, label: &str, dir: Caret, caret_right: bool) -
         let response = header
             .interact(
                 bounds,
-                header.id().with("panel-toggle"),
+                header.scope_id().with("panel-toggle"),
                 egui::Sense::click(),
             )
             .on_hover_cursor(egui::CursorIcon::PointingHand);
         response.widget_info(|| {
-            egui::WidgetInfo::labeled(egui::WidgetType::Button, header.is_enabled(), label)
+            egui::WidgetInfo::labeled(egui::Role::Button, header.is_enabled(), label)
         });
         // The caret's middle a caret's half in from the bar's padding,
         // the title at the padding: as far in as every other header's title.
@@ -2428,7 +2567,8 @@ fn install_context(cc: &eframe::CreationContext<'_>, setup: impl FnOnce(&egui::C
 /// two profiles comparable; `scene` is the one to measure, already
 /// resolved to a whole key — the launcher matches the pattern while
 /// it can still report a miss and exit, rather than from inside the first frame.
-/// `hot` is the rebuild cycle the launcher's watcher reports into;
+/// `hot` is the rebuild cycle the launcher's watcher reports into,
+/// or the failed build a window was opened again in spite of;
 /// `watcher` is the work itself, owned by the app so it can
 /// be joined before graphics teardown.
 #[derive(Default)]
@@ -2443,6 +2583,8 @@ pub(crate) struct RunOptions {
     pub(crate) reader: Option<String>,
     /// Whether the window takes its reader's choice from the last run and keeps it for the next.
     pub(crate) remembers: bool,
+    /// `Some` in a window whose parent opens it again after a crash.
+    pub(crate) child: Option<crash::Child>,
 }
 
 pub(crate) fn run_with<S: SceneSource + 'static>(
@@ -2476,46 +2618,95 @@ pub(crate) fn run_with<S: SceneSource + 'static>(
     }
     let kept_at = options.reader.as_deref().and_then(reader_storage);
     let remembers = options.remembers && kept_at.is_some();
-    eframe::run_native(
-        title,
-        eframe::NativeOptions {
-            viewport,
+    // Always a path: given none, eframe makes a directory by the window's title
+    // as it starts. A file is made only by a save, which a window that forgets skips.
+    let persistence_path = kept_at.or_else(|| reader_storage("unnamed"));
+    let warming_up = Cell::new(None);
+    let app: eframe::AppCreator<'_> = Box::new(|cc| {
+        install_context(cc, setup);
+        kotlin::redraw(cc);
+        // Only where a parent opens the window again if that ends it.
+        warming_up.set(options.child.as_ref().and_then(kotlin::warm_up));
+        // `cc.get_proc_address` is `Some` under glow — the version-agnostic GL loader
+        // that reaches scenes as `SceneCtx::gl_loader`. `cc.gl` is gallery's
+        // own context for `offscreen` FBOs.
+        let mut gallery =
+            Gallery::new(source, settings, cc.get_proc_address.clone(), cc.gl.clone());
+        gallery.frames_left = options.frames;
+        if let Some(scale) = options.prose_scale {
+            gallery.prose_scale = scale;
+        }
+        gallery.remembers = remembers;
+        let catalogs = gallery.prose_scale;
+        gallery.prose_choice = cc
+            .storage
+            .filter(|_| remembers)
+            .and_then(|kept| eframe::get_value::<Option<f32>>(kept, PROSE_CHOICE_KEY))
+            .flatten()
+            .filter(|scale| prose::SCALES.contains(scale))
+            // One the catalog has since made its own is no choice over it.
+            .filter(|scale| (scale - catalogs).abs() >= f32::EPSILON);
+        gallery.scene_request = options.scene;
+        gallery.hot = options.hot;
+        gallery.watcher = options.watcher;
+        gallery.shutdown = Some(shutdown);
+        gallery.child = options.child;
+        Ok(Box::new(gallery))
+    });
+    let app = RefCell::new(Some(app));
+    let open = |wgpu_setup| {
+        let mut native = eframe::NativeOptions {
+            viewport: viewport.clone(),
             renderer,
             multisampling,
             persist_window: false,
-            // Always a path: given none, eframe makes a directory by the window's title
-            // as it starts. A file is made only by a save, which a window that forgets skips.
-            persistence_path: kept_at.or_else(|| reader_storage("unnamed")),
+            persistence_path: persistence_path.clone(),
+            // A capture has only the catalog's fonts,
+            // and the window shows what a capture will.
+            system_font_fallback: false,
             ..Default::default()
-        },
-        Box::new(|cc| {
-            install_context(cc, setup);
-            // `cc.get_proc_address` is `Some` under glow — the version-agnostic GL loader
-            // that reaches scenes as `SceneCtx::gl_loader`. `cc.gl` is gallery's
-            // own context for `offscreen` FBOs.
-            let mut gallery =
-                Gallery::new(source, settings, cc.get_proc_address.clone(), cc.gl.clone());
-            gallery.frames_left = options.frames;
-            if let Some(scale) = options.prose_scale {
-                gallery.prose_scale = scale;
+        };
+        native.wgpu_options.wgpu_setup = wgpu_setup;
+        let app = |cc: &eframe::CreationContext<'_>| {
+            let app = app.take().expect("BUG: a second window");
+            app(cc)
+        };
+        eframe::run_native(title, native, Box::new(app))
+    };
+    let usual = eframe::egui_wgpu::WgpuSetup::without_display_handle();
+    let shared = (renderer == eframe::Renderer::Wgpu)
+        .then(|| kotlin::shared_with_skia(&usual))
+        .flatten();
+    let opened = shared.and_then(|shared| {
+        let gpu = shared.adapter.get_info().name;
+        match open(shared.into()) {
+            // It was picked before there was a window to ask about.
+            Err(eframe::Error::Wgpu(why)) if app.borrow().is_some() => {
+                kotlin::not_shared(format!("{gpu} can't show the window: {why}"));
+                None
             }
-            gallery.remembers = remembers;
-            let catalogs = gallery.prose_scale;
-            gallery.prose_choice = cc
-                .storage
-                .filter(|_| remembers)
-                .and_then(|kept| eframe::get_value::<Option<f32>>(kept, PROSE_CHOICE_KEY))
-                .flatten()
-                .filter(|scale| prose::SCALES.contains(scale))
-                // One the catalog has since made its own is no choice over it.
-                .filter(|scale| (scale - catalogs).abs() >= f32::EPSILON);
-            gallery.scene_request = options.scene;
-            gallery.hot = options.hot;
-            gallery.watcher = options.watcher;
-            gallery.shutdown = Some(shutdown);
-            Ok(Box::new(gallery))
-        }),
-    )
+            opened => Some(opened),
+        }
+    });
+    let opened = opened.unwrap_or_else(|| open(usual));
+    // If the process ends next, its libraries clean up
+    // what Kotlin may still be starting with.
+    if let Some(warming_up) = warming_up.take() {
+        join_within(STARTING_GRACE, warming_up);
+    }
+    opened
+}
+
+/// Wait for `thread` to end, for `grace` at most.
+fn join_within(grace: Duration, thread: std::thread::JoinHandle<()>) {
+    let until = Instant::now() + grace;
+    while !thread.is_finished() {
+        if Instant::now() >= until {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    _ = thread.join();
 }
 
 /// Register one catalog-global type for [`Linked`]. Invoke at crate root.
@@ -2585,7 +2776,7 @@ macro_rules! scenes_dylib {
     };
 }
 
-/// A scenes dylib's plays, and the entry point that sends its actions to the host.
+/// A scenes dylib's plays, and the entry points that send its actions and its panics to the host.
 #[doc(hidden)]
 #[macro_export]
 macro_rules! __gallery_shared_exports {
@@ -2600,6 +2791,11 @@ macro_rules! __gallery_shared_exports {
         #[unsafe(no_mangle)]
         pub fn __gallery_report_actions_to(host: fn(::std::string::String)) {
             $crate::__report_actions_to(host);
+        }
+
+        #[unsafe(no_mangle)]
+        pub fn __gallery_report_panics_to(host: fn(::std::option::Option<::std::string::String>)) {
+            $crate::__report_panics_to(host);
         }
     };
 }
@@ -2841,17 +3037,58 @@ mod tests {
         assert!(shutdown.context.lock().expect("shutdown context").is_none());
     }
 
+    #[test]
+    fn a_thread_that_never_ends_is_not_waited_for_beyond_its_grace() {
+        let stuck = std::thread::spawn(|| std::thread::sleep(Duration::from_secs(20)));
+        let began = Instant::now();
+        join_within(Duration::from_millis(20), stuck);
+        assert!(began.elapsed() < Duration::from_secs(10));
+    }
+
+    #[test]
+    fn a_thread_that_ends_within_its_grace_is_waited_for() {
+        let ended = Arc::new(AtomicBool::new(false));
+        let ending = ended.clone();
+        let thread = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(50));
+            ending.store(true, Ordering::Release);
+        });
+        join_within(Duration::from_mins(1), thread);
+        assert!(ended.load(Ordering::Acquire));
+    }
+
     /// Renderer independence lets a scene's GL library keep its own glow version;
     /// only the raw proc-address loader crosses to eframe's glow.
     ///
-    /// The femtovg demo leans on that — femtovg 0.20.4 links glow 0.16
-    /// against eframe's glow 0.17 — and a test-only `glow = "0.16"` dev-dependency
+    /// The femtovg demo leans on that — femtovg 0.29.1 links glow 0.18
+    /// against eframe's glow 0.17 — and a test-only `glow = "0.18"` dev-dependency
     /// (the version femtovg pulls) drops it into our lockfile.
     ///
     /// Guard that the two stay distinct: were a bump to align them, cargo would
     /// collapse to a single glow and the demo would quietly stop proving anything.
     #[test]
     fn femtovg_demo_pins_a_glow_version_distinct_from_eframe() {
+        let glow_versions = locked_versions("glow");
+        assert!(
+            glow_versions.len() >= 2,
+            "femtovg and eframe should resolve distinct glow versions, but the lockfile has only \
+             {glow_versions:?} — a bump may have aligned them, so the femtovg demo no longer \
+             demonstrates glow-version independence"
+        );
+    }
+
+    /// Without eframe's `clipboard` feature, copy and paste
+    /// stay inside the window, and nothing says so.
+    #[test]
+    fn the_window_shares_the_systems_clipboard() {
+        assert!(
+            !locked_versions("smithay-clipboard").is_empty(),
+            "only that feature brings in Wayland's clipboard"
+        );
+    }
+
+    /// The versions of the crate `name` in our lockfile.
+    fn locked_versions(name: &str) -> std::collections::BTreeSet<String> {
         #[derive(serde::Deserialize)]
         struct Lock {
             package: Vec<Package>,
@@ -2867,18 +3104,8 @@ mod tests {
             "/Cargo.lock"
         )))
         .expect("Cargo.lock is valid TOML");
-        let glow_versions: std::collections::BTreeSet<&str> = lock
-            .package
-            .iter()
-            .filter(|pkg| pkg.name == "glow")
-            .map(|pkg| pkg.version.as_str())
-            .collect();
-        assert!(
-            glow_versions.len() >= 2,
-            "femtovg and eframe should resolve distinct glow versions, but the lockfile has only \
-             {glow_versions:?} — a bump may have aligned them, so the femtovg demo no longer \
-             demonstrates glow-version independence"
-        );
+        let named = lock.package.into_iter().filter(|pkg| pkg.name == name);
+        named.map(|pkg| pkg.version).collect()
     }
 
     #[test]
@@ -2896,8 +3123,8 @@ mod tests {
         );
         let ours = style.spacing.button_padding;
         assert!(
-            ours.x > egui_default.x && ours.y > egui_default.y,
-            "button padding {ours:?} should exceed egui's default {egui_default:?}"
+            ours.x >= egui_default.x && ours.y > egui_default.y,
+            "button padding {ours:?} should be roomier than egui's default {egui_default:?}"
         );
         assert_eq!(
             style.visuals.interact_cursor,
@@ -2938,6 +3165,131 @@ mod tests {
             harness.query_by_label("Fit width").is_none(),
             "nor on the first frame after the switch, before the narrow one is measured"
         );
+    }
+
+    /// The shell around one scene, in the fonts a window has.
+    fn shell_around(
+        render: fn(&mut SceneCtx<'_>, &mut egui::Ui),
+    ) -> egui_kittest::Harness<'static, Gallery<Fixed>> {
+        shell_set_up(|_| {}, render)
+    }
+
+    /// [`shell_around`], in a catalog with a setup of its own.
+    fn shell_set_up(
+        setup: fn(&egui::Context),
+        render: fn(&mut SceneCtx<'_>, &mut egui::Ui),
+    ) -> egui_kittest::Harness<'static, Gallery<Fixed>> {
+        let scenes = vec![SceneEntry {
+            render,
+            ..scene("shown", "m", true)
+        }];
+        let mut harness = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(1280.0, 750.0))
+            .build_eframe(|cc| {
+                install_context(cc, setup);
+                let source = Fixed(scenes, Vec::new());
+                Gallery::new(source, Settings::new(Renderer::Wgpu), None, None)
+            });
+        harness.run();
+        harness
+    }
+
+    /// What is drawn in the catalog's face, by its text.
+    fn in_the_catalogs_face(harness: &egui_kittest::Harness<'_, Gallery<Fixed>>) -> Vec<String> {
+        let texts = harness.output().shapes.iter().filter_map(|clipped| {
+            let egui::Shape::Text(text) = &clipped.shape else {
+                return None;
+            };
+            let face = &text.galley.job.sections.first()?.format.font_id.family;
+            (*face == egui::FontFamily::Proportional).then(|| text.galley.text().to_owned())
+        });
+        texts.collect()
+    }
+
+    #[test]
+    fn what_opens_over_the_shell_is_in_its_face() {
+        fn only_knobs(ctx: &mut SceneCtx<'_>, _: &mut egui::Ui) {
+            let _ = ctx.select("density", &["Cozy", "Roomy"], 0);
+            let _ = ctx.color("accent", egui::Color32::RED);
+        }
+        let hint = "What the scene reports happening";
+        let mut harness = shell_around(only_knobs);
+        assert_eq!(in_the_catalogs_face(&harness), [""; 0], "the shell itself");
+
+        harness.get_by_label("Actions").hover();
+        harness.run();
+        assert!(harness.query_by_label(hint).is_some(), "a tooltip is open");
+        assert_eq!(in_the_catalogs_face(&harness), [""; 0], "a tooltip");
+
+        harness.get_by_role(egui::Role::ComboBox).click();
+        harness.run();
+        assert!(harness.query_by_label("Roomy").is_some(), "a list is open");
+        assert_eq!(in_the_catalogs_face(&harness), [""; 0], "a dropdown's list");
+
+        harness.key_press(egui::Key::Escape);
+        harness.run();
+        harness.get_by_role(egui::Role::ColorWell).click();
+        harness.run();
+        assert!(
+            egui::Popup::is_any_open(&harness.ctx),
+            "the colours are open"
+        );
+        assert_eq!(in_the_catalogs_face(&harness), [""; 0], "a colour's picker");
+    }
+
+    #[test]
+    fn a_colour_pickers_numbers_stay_as_they_were_switched() {
+        fn accent(ctx: &mut SceneCtx<'_>, _: &mut egui::Ui) {
+            let _ = ctx.color("accent", egui::Color32::RED);
+        }
+        let mut harness = shell_around(accent);
+        harness.get_by_role(egui::Role::ColorWell).click();
+        harness.run();
+        harness.get_by_label("U8").click();
+        harness.run();
+        assert!(harness.query_by_label("F").is_some());
+    }
+
+    #[test]
+    fn what_opens_over_a_scene_is_in_the_catalogs_face() {
+        fn hinted(_: &mut SceneCtx<'_>, ui: &mut egui::Ui) {
+            ui.button("hinted").on_hover_text("the scene's own hint");
+        }
+        let mut harness = shell_around(hinted);
+        harness.get_by_label("hinted").hover();
+        harness.run();
+        assert_eq!(
+            in_the_catalogs_face(&harness),
+            ["hinted", "the scene's own hint"]
+        );
+    }
+
+    #[test]
+    fn a_catalogs_type_is_on_its_scenes_alone() {
+        fn larger(ctx: &egui::Context) {
+            ctx.all_styles_mut(|style| {
+                for font in style.text_styles.values_mut() {
+                    font.size *= 1.5;
+                }
+            });
+        }
+        fn forced(ctx: &egui::Context) {
+            ctx.all_styles_mut(|style| {
+                style.override_font_id = Some(egui::FontId::proportional(17.0));
+                style.override_text_style = Some(egui::TextStyle::Small);
+            });
+        }
+        fn kept(_: &mut SceneCtx<'_>, ui: &mut egui::Ui) {
+            let (here, catalogs) = (ui.style(), ui.ctx().global_style());
+            let kept = here.text_styles == catalogs.text_styles
+                && here.override_font_id == catalogs.override_font_id
+                && here.override_text_style == catalogs.override_text_style;
+            ui.label(if kept { "kept" } else { "lost" });
+        }
+        for setup in [larger, forced] {
+            let harness = shell_set_up(setup, kept);
+            assert_eq!(in_the_catalogs_face(&harness), ["kept"]);
+        }
     }
 
     /// A source over a fixed manifest, standing in for the scenes dylib.
@@ -3154,7 +3506,7 @@ mod tests {
                 )
             });
             let position = harness.get_by_label(label).rect().center();
-            let key = egui::Id::new((egui::ViewportId::ROOT, "gallery-window-menu-pass"));
+            let key = egui::Id::unique((egui::ViewportId::ROOT, "gallery-window-menu-pass"));
             assert_eq!(harness.ctx.data(|data| data.get_temp::<u64>(key)), None);
             let frame = harness.ctx.cumulative_frame_nr();
             harness.input_mut().events.extend([
@@ -3493,7 +3845,7 @@ mod tests {
             let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect));
             child.set_clip_rect(rect);
             child.painter().rect_filled(rect, 0.0, ESCAPE);
-            egui::Area::new(egui::Id::new("scene-escape-area"))
+            egui::Area::new(egui::Id::unique("scene-escape-area"))
                 .fixed_pos(rect.min)
                 .show(ui.ctx(), |ui| {
                     ui.set_clip_rect(rect);
@@ -3591,6 +3943,7 @@ mod tests {
             ui.ctx().set_theme(egui::Theme::Light);
             ui.ctx().style_mut_of(egui::Theme::Dark, |style| {
                 style.spacing.button_padding.x = 123.0;
+                style.visuals.numeric_color_space = egui::style::NumericColorSpace::Linear;
             });
         }
     }
@@ -3658,6 +4011,41 @@ mod tests {
             Arc::ptr_eq(&context.style_of(egui::Theme::Dark), &original_dark),
             "preview setup must not replace a shell style"
         );
+    }
+
+    #[test]
+    fn under_globals_a_colour_pickers_numbers_are_the_readers_not_a_scenes() {
+        use egui::style::NumericColorSpace::{self, GammaByte, Linear};
+
+        fn clicked(_: &mut SceneCtx<'_>, ui: &mut egui::Ui) {
+            ui.ctx()
+                .all_styles_mut(|style| style.visuals.numeric_color_space = Linear);
+        }
+        fn restyled(_: &mut SceneCtx<'_>, ui: &mut egui::Ui) {
+            ui.ctx().set_visuals(egui::Visuals::light());
+        }
+        let after = |render, numbers: NumericColorSpace| {
+            let context = egui::Context::default();
+            context.style_mut_of(egui::Theme::Light, |style| {
+                style.visuals.numeric_color_space = numbers;
+                style.visuals.window_fill = egui::Color32::RED;
+            });
+            let entry = GlobalEntry::of::<LightPreview>();
+            let globals = GlobalState::new(entry, SceneRevision::INITIAL).expect("serializable");
+            let shown = SceneEntry {
+                render,
+                ..scene("shown", "preview", true)
+            };
+            let mut output = context.run_ui(egui::RawInput::default(), |ui| {
+                let (revision, globals) = (SceneRevision::INITIAL, Some(&globals));
+                render_canvas_at(ui, &shown, &mut Vec::new(), None, None, revision, globals);
+            });
+            output.textures_delta.clear();
+            let style = context.style_of(egui::Theme::Light);
+            style.visuals.numeric_color_space
+        };
+        assert_eq!(after(clicked, GammaByte), Linear, "a click stays");
+        assert_eq!(after(restyled, Linear), Linear, "a scene's style does not");
     }
 
     #[test]
@@ -3830,6 +4218,71 @@ mod tests {
             harness.query_by_label("saved to disk").is_some(),
             "the line the scene reported is on screen"
         );
+    }
+
+    /// The families egui has loaded: it asks a provider for its fonts of each.
+    #[derive(Clone, Default)]
+    struct Loaded(Arc<std::sync::Mutex<Vec<egui::FontFamily>>>);
+
+    impl egui::epaint::text::FontProvider for Loaded {
+        fn fonts_for_family(
+            &self,
+            family: &egui::FontFamily,
+        ) -> Vec<egui::epaint::text::FontInsert> {
+            self.0.lock().unwrap().push(family.clone());
+            Vec::new()
+        }
+    }
+
+    #[test]
+    fn every_font_family_is_loaded_before_a_scene_draws() {
+        fn keeps_what_is_loaded(_: &mut SceneCtx<'_>, ui: &mut egui::Ui) {
+            ui.data_mut(|data| {
+                let loaded: Loaded = data.get_temp(egui::Id::unique("loaded")).unwrap();
+                let now = loaded.0.lock().unwrap().clone();
+                data.get_temp_mut_or_insert_with(egui::Id::unique("at first"), || now);
+            });
+        }
+        let shown = SceneEntry {
+            render: keeps_what_is_loaded,
+            ..scene("view", "m", true)
+        };
+        let recording = |ctx: &egui::Context| {
+            fonts::install(ctx);
+            let loaded = Loaded::default();
+            ctx.data_mut(|data| data.insert_temp(egui::Id::unique("loaded"), loaded.clone()));
+            ctx.set_font_providers(vec![Arc::new(loaded)]);
+        };
+        let check = |ctx: &egui::Context, by: &str| {
+            let mut at_first: Vec<egui::FontFamily> = ctx
+                .data(|data| data.get_temp(egui::Id::unique("at first")))
+                .expect("the scene was drawn");
+            at_first.sort();
+            let mut families = ctx.fonts(|fonts| fonts.families());
+            families.sort();
+            assert_eq!(at_first, families, "by {by}");
+        };
+
+        let window = Gallery::new(
+            Fixed(vec![shown], vec![group("m", "Group")]),
+            Settings::new(Renderer::Wgpu),
+            None,
+            None,
+        );
+        let mut harness = egui_kittest::Harness::builder().build_eframe(|cc| {
+            recording(&cc.egui_ctx);
+            window
+        });
+        harness.run_steps(2);
+        check(&harness.ctx, "the window");
+
+        let ctx = egui::Context::default();
+        recording(&ctx);
+        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            render_canvas_pinned(ui, &shown, &mut Vec::new(), &[], None, None, None, None);
+        });
+        output.textures_delta.clear();
+        check(&ctx, "a capture");
     }
 
     /// A shell over one scene, for the tests that only want a window to look at.

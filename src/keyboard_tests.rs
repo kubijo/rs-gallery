@@ -21,7 +21,7 @@ struct Observed {
 
 fn observed(ctx: &egui::Context) -> Observed {
     ctx.data_mut(|data| {
-        data.get_temp_mut_or_default::<Observed>(Id::new("key-test"))
+        data.get_temp_mut_or_default::<Observed>(Id::unique("key-test"))
             .clone()
     })
 }
@@ -43,8 +43,7 @@ fn content(ctx: &mut SceneCtx<'_>, ui: &mut egui::Ui, salt: &str, claims: bool) 
     seen.revision = Some(ctx.scene_revision());
     let (_, rect) = ui.allocate_space(egui::vec2(180.0, 50.0));
     let response = ui.interact(rect, ui.make_persistent_id(salt), egui::Sense::click());
-    response
-        .widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Other, true, "Capture keys"));
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Unknown, true, "Capture keys"));
     if response.clicked() {
         response.request_focus();
     }
@@ -110,7 +109,7 @@ fn content(ctx: &mut SceneCtx<'_>, ui: &mut egui::Ui, salt: &str, claims: bool) 
         seen.discard = false;
         ui.ctx().request_discard("exercise a second layout pass");
     }
-    ui.data_mut(|data| data.insert_temp(Id::new("key-test"), seen));
+    ui.data_mut(|data| data.insert_temp(Id::unique("key-test"), seen));
 }
 
 struct Source {
@@ -326,6 +325,31 @@ fn the_filter_clears_from_a_button_inside_it_while_it_holds_text() {
 }
 
 #[test]
+fn the_filter_writes_its_text_at_the_middle_of_its_row() {
+    let harness = shell();
+    let field = harness
+        .ctx
+        .read_response(crate::filter_id())
+        .expect("the sidebar shows the filter")
+        .rect;
+    let hint = harness
+        .output()
+        .shapes
+        .iter()
+        .find_map(|shape| match &shape.shape {
+            egui::Shape::Text(text) if text.galley.text() == "Filter scenes" => {
+                Some(text.galley.rect.translate(text.pos.to_vec2()))
+            }
+            _ => None,
+        })
+        .expect("an empty filter says what it is for");
+    assert!(
+        (hint.center().y - field.center().y).abs() <= 1.0,
+        "the text at {hint:?} is off the middle of {field:?}"
+    );
+}
+
+#[test]
 fn text_fields_traverse_and_code_editor_indents_without_switching_scenes() {
     let mut harness = shell();
     click(&mut harness, "Capture keys");
@@ -502,7 +526,7 @@ fn a_discarded_layout_does_not_repeat_scene_or_gallery_key_actions() {
     let mut harness = shell();
     click(&mut harness, "Capture keys");
     harness.ctx.data_mut(|data| {
-        data.get_temp_mut_or_default::<Observed>(Id::new("key-test"))
+        data.get_temp_mut_or_default::<Observed>(Id::unique("key-test"))
             .discard = true
     });
     press(&mut harness, Key::Tab, Modifiers::NONE);
@@ -510,7 +534,7 @@ fn a_discarded_layout_does_not_repeat_scene_or_gallery_key_actions() {
     assert_eq!(selected(&harness), "keys::capture");
     press(&mut harness, Key::Escape, Modifiers::NONE);
     harness.ctx.data_mut(|data| {
-        data.get_temp_mut_or_default::<Observed>(Id::new("key-test"))
+        data.get_temp_mut_or_default::<Observed>(Id::unique("key-test"))
             .discard = true
     });
     press(&mut harness, Key::Tab, Modifiers::NONE);

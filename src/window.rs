@@ -108,7 +108,7 @@ fn title_bar_inner(
 
     let title_font = egui::FontId::new(
         theme::size::WINDOW_TITLE_TEXT,
-        theme::shell_family(ui, crate::fonts::SHELL),
+        theme::shell_family(ui.ctx(), crate::fonts::SHELL),
     );
     let title_width = ui
         .painter()
@@ -156,9 +156,7 @@ fn title_bar_inner(
             egui::Sense::click_and_drag(),
         )
         .on_hover_and_drag_cursor(egui::CursorIcon::Grab);
-    drag.widget_info(|| {
-        egui::WidgetInfo::labeled(egui::WidgetType::Other, true, "Window title bar")
-    });
+    drag.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Unknown, true, "Window title bar"));
 
     let minimize_rect =
         egui::Rect::from_min_size(controls.min, egui::vec2(ACTION_W, rect.height()));
@@ -248,7 +246,7 @@ pub(crate) const BORDER: f32 = 1.0;
 fn outer_border(ctx: &egui::Context) {
     let layer = egui::LayerId::new(
         egui::Order::Foreground,
-        egui::Id::new((ctx.viewport_id(), "gallery-window-border")),
+        egui::Id::unique((ctx.viewport_id(), "gallery-window-border")),
     );
     ctx.layer_painter(layer).rect_stroke(
         ctx.viewport_rect(),
@@ -270,7 +268,7 @@ fn title_double_clicked(ui: &egui::Ui, response: &egui::Response) -> bool {
     });
     let clicked = primary_clicked && pointer.is_some_and(|pointer| response.rect.contains(pointer));
     let clicked_elsewhere = primary_clicked && !clicked;
-    let key = egui::Id::new((ui.ctx().viewport_id(), "previous-title-click"));
+    let key = egui::Id::unique((ui.ctx().viewport_id(), "previous-title-click"));
     if clicked_elsewhere {
         ui.data_mut(|data| data.remove_temp::<TitleClick>(key));
         return false;
@@ -407,7 +405,7 @@ pub(crate) fn apply(
         Action::ShowMenu(position) => {
             // A discarded layout pass replays
             // the same input; dispatch at most once.
-            let key = egui::Id::new((ctx.viewport_id(), "gallery-window-menu-pass"));
+            let key = egui::Id::unique((ctx.viewport_id(), "gallery-window-menu-pass"));
             let frame = ctx.cumulative_frame_nr();
             let already_sent = ctx.data_mut(|data| {
                 let previous = data.get_temp::<u64>(key);
@@ -442,12 +440,12 @@ pub(crate) fn shell_window<R>(
     body: impl FnOnce(&mut egui::Ui) -> R,
 ) -> (bool, R) {
     let (title, maximized) = state(ui.ctx(), fallback_title);
-    theme::chrome(ui);
+    let _look = theme::chrome(ui);
     let mut action = None;
     let inner = egui::CentralPanel::default()
         .frame(egui::Frame::NONE.fill(theme::surface::PANEL))
         .show(ui, |ui| {
-            action = egui::Panel::top(ui.id().with("gallery-window-titlebar"))
+            action = egui::Panel::top(ui.scope_id().with("gallery-window-titlebar"))
                 .exact_size(TITLE_BAR_H)
                 .frame(egui::Frame::NONE)
                 .show(ui, |ui| {
@@ -547,7 +545,7 @@ fn hand_over(ctx: &egui::Context, command: egui::ViewportCommand) {
 }
 
 fn handed_over(viewport: egui::ViewportId) -> egui::Id {
-    egui::Id::new((viewport, "gallery-window-handed-over"))
+    egui::Id::unique((viewport, "gallery-window-handed-over"))
 }
 
 /// Where a pointer handed to the compositor is.
@@ -637,7 +635,7 @@ fn corner_grip(ctx: &egui::Context, lit: bool) {
     const INSET: f32 = 2.0;
     let layer = egui::LayerId::new(
         egui::Order::Foreground,
-        egui::Id::new((ctx.viewport_id(), "gallery-window-grip")),
+        egui::Id::unique((ctx.viewport_id(), "gallery-window-grip")),
     );
     let color = if lit {
         theme::text::FAINT
@@ -736,6 +734,18 @@ mod tests {
 
     const BOUNDS: egui::Rect =
         egui::Rect::from_min_max(egui::Pos2::ZERO, egui::Pos2::new(200.0, 120.0));
+
+    #[test]
+    fn what_opens_over_a_window_beside_the_main_one_has_the_shells_look() {
+        let icons = Icons::load();
+        let ctx = egui::Context::default();
+        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let popups = |ui: &mut egui::Ui| ui.global_style().visuals.window_fill;
+            let (_, fill) = shell_window(ui, "Performance", None, &icons, popups);
+            assert_eq!(fill, theme::surface::RAISED);
+        });
+        output.textures_delta.clear();
+    }
 
     #[test]
     fn corners_take_precedence_over_edges() {

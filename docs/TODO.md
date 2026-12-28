@@ -18,3 +18,21 @@ splits its samples by crate and by function. What is left is in the analysis:
 - [ ] A scene-versus-shell headline in `analyze`, `gallery N% · scene N% · epaint N% · wgpu N%`, from the sampled
   stacks: a sample has the scene's entry function on its stack or it doesn't. Tessellation and GPU submission stay
   unsplit, as egui does both once a frame for every shape together.
+
+## Tooling
+
+### Gradle's outdated versions in nix-tools
+
+`just dev::outdated` asks Gradle by hand what [nix-tools](https://github.com/kubijo/nix-tools) could offer every
+repository.
+
+- [ ] Extend nix-tools, with the prompt below.
+- [ ] Use it here: drop `scripts/compose/outdated/` and the Gradle half of `tools/src/gallery_release/outdated.py`.
+
+```text
+Extend nix-tools with an `outdated` provider for Gradle version catalogs (`gradle/libs.versions.toml`), libraries and
+plugins both. Propose the options' names and shape first, and wait for approval before implementing. Gradle and the JDK
+come from the consumer, as `nodejs` does. rs-gallery asks Gradle itself, so that the project's repositories and
+credentials apply (scripts/compose/outdated/build.gradle.kts). Cover every option in the tests, the coverage audit, the
+reference and the changelog, as the existing ones are.
+```

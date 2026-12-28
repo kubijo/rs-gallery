@@ -101,7 +101,7 @@ fn marker(ui: &mut egui::Ui, width: f32, number: Option<u32>, task: Option<(bool
     let ink = Ink::of(ui, BODY_SIZE);
     if let Some((checked, said)) = task {
         response.widget_info(|| {
-            egui::WidgetInfo::selected(egui::WidgetType::Checkbox, false, checked, &said)
+            egui::WidgetInfo::selected(egui::Role::CheckBox, false, checked, &said)
         });
         let icon = if checked {
             &TASK_ICONS.0

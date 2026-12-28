@@ -45,8 +45,12 @@ fn typeset(source: &str, display: bool, ink: egui::Color32) -> Result<(Typeset, 
     let image = latex_rust::render_svg_with_metrics(&laid, font, &options)
         .map_err(|why| why.to_string())?;
     let points = |length: &latex_rust::Dim| f32::from_bits(length.to_ieee32_bits());
-    let drawing = usvg::Tree::from_data(image.svg.as_bytes(), &usvg::Options::default())
-        .map_err(|why| why.to_string())?;
+    let drawing = usvg::Tree::from_data(
+        image.svg.as_bytes(),
+        &usvg::Options::default(),
+        &usvg::Resolvers::default(),
+    )
+    .map_err(|why| why.to_string())?;
     let set = Typeset {
         drawing,
         size: egui::vec2(points(&image.width_pt), points(&image.height_pt)),
@@ -215,8 +219,8 @@ pub(super) fn math_piece(ui: &mut egui::Ui, source: &str, set: Set<'_>) {
     let (rect, response) = ui.allocate_exact_size(size, sense);
     response.widget_info(|| {
         let what = match set.link {
-            Some(_) => egui::WidgetType::Link,
-            None => egui::WidgetType::Label,
+            Some(_) => egui::Role::Link,
+            None => egui::Role::Label,
         };
         egui::WidgetInfo::labeled(what, true, source)
     });
@@ -238,9 +242,7 @@ pub(super) fn math_block(ui: &mut egui::Ui, id: egui::Id, source: &str) {
             egui::ScrollArea::horizontal().id_salt(id).show(ui, |ui| {
                 let size = egui::vec2(across, formula.size().y);
                 let (rect, response) = ui.allocate_exact_size(size, egui::Sense::hover());
-                response.widget_info(|| {
-                    egui::WidgetInfo::labeled(egui::WidgetType::Label, true, source)
-                });
+                response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, source));
                 let drawn = egui::Rect::from_center_size(rect.center(), formula.size());
                 formula.paint(ui, drawn.min);
             });

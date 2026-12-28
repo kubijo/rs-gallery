@@ -76,32 +76,32 @@ const ROOT_ID: &str = "gallery-prose-root";
 /// Mark `ui` as the column a scene is drawn into,
 /// edge to edge of its pane but for a margin.
 pub(crate) fn mark_root(ui: &egui::Ui) {
-    let root = ui.id().value();
-    ui.data_mut(|data| data.insert_temp(egui::Id::new(ROOT_ID), root));
+    let root = ui.scope_id().value();
+    ui.data_mut(|data| data.insert_temp(egui::Id::unique(ROOT_ID), root));
 }
 
 fn is_root(ui: &egui::Ui) -> bool {
-    let root: Option<u64> = ui.data(|data| data.get_temp(egui::Id::new(ROOT_ID)));
-    root == Some(ui.id().value())
+    let root: Option<u64> = ui.data(|data| data.get_temp(egui::Id::unique(ROOT_ID)));
+    root == Some(ui.scope_id().value())
 }
 
 /// Have prose drawn in `ctx` from here on
 /// set its type at `scale` times its size.
 pub(crate) fn set_scale(ctx: &egui::Context, scale: f32) {
-    ctx.data_mut(|data| data.insert_temp(egui::Id::new(SCALE_ID), scale));
+    ctx.data_mut(|data| data.insert_temp(egui::Id::unique(SCALE_ID), scale));
 }
 
 /// What [`set_scale`] last left in `ctx`.
 #[cfg(test)]
 pub(crate) fn scale_set(ctx: &egui::Context) -> Option<f32> {
-    ctx.data(|data| data.get_temp(egui::Id::new(SCALE_ID)))
+    ctx.data(|data| data.get_temp(egui::Id::unique(SCALE_ID)))
 }
 
 /// What the type and the room between blocks are
 /// multiplied by: what [`set_scale`] left, or 1.
 /// A fill's padding and inset stay as they are.
 fn scale(ui: &egui::Ui) -> f32 {
-    let set: Option<f32> = ui.data(|data| data.get_temp(egui::Id::new(SCALE_ID)));
+    let set: Option<f32> = ui.data(|data| data.get_temp(egui::Id::unique(SCALE_ID)));
     set.filter(|scale| SCALES.contains(scale)).unwrap_or(1.0)
 }
 
@@ -378,9 +378,9 @@ mod tests {
         }
         harness.get_by_label_contains("Stage::Fit.mask(Mask::Circle)");
 
-        // egui 0.36 reports a link whose text can be selected as a label,
-        // so what tells it apart is what a click on it asks of the platform.
-        harness.get_by_label("the guide").click();
+        harness
+            .get_by_role_and_label(egui::Role::Link, "the guide")
+            .click();
         let mut opened = Vec::new();
         for _ in 0..3 {
             harness.step();
@@ -400,7 +400,7 @@ mod tests {
                 if let Some(scale) = scale {
                     set_scale(ui.ctx(), scale);
                 }
-                show(ui, egui::Id::new("prose"), "A line of copy.");
+                show(ui, egui::Id::unique("prose"), "A line of copy.");
             });
             harness.run_steps(3);
             harness.get_by_label("A line of copy.").rect().height()
@@ -423,7 +423,7 @@ mod tests {
         let mut harness = Harness::new_ui(|ui| {
             pane.set(ui.available_width());
             let long = "word ".repeat(120);
-            show(ui, egui::Id::new("prose"), &long);
+            show(ui, egui::Id::unique("prose"), &long);
         });
         harness.run_steps(3);
         let paragraph = harness.get_by_label_contains("word word").rect();
@@ -492,7 +492,7 @@ mod tests {
         let mut harness = Harness::new_ui(|ui| {
             ui.horizontal_wrapped(|ui| {
                 ui.label("before");
-                show(ui, egui::Id::new("prose"), "## Under the row");
+                show(ui, egui::Id::unique("prose"), "## Under the row");
             });
         });
         harness.run_steps(3);
@@ -565,7 +565,7 @@ mod tests {
         let mut harness = Harness::new_ui(|ui| {
             ui.horizontal_wrapped(|ui| {
                 ui.label("before");
-                show(ui, egui::Id::new("prose"), "A paragraph of prose.");
+                show(ui, egui::Id::unique("prose"), "A paragraph of prose.");
                 ui.label("after");
             });
         });

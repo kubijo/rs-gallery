@@ -193,7 +193,7 @@ mod tests {
                 let a = 1;
                 ```
             "};
-            show(ui, egui::Id::new("prose"), page);
+            show(ui, egui::Id::unique("prose"), page);
         });
         harness.ctx.set_visuals(egui::Visuals::light());
         harness.run_steps(3);

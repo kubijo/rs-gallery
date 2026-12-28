@@ -164,7 +164,7 @@ fn backdrops(ctx: &mut SceneCtx, ui: &mut Ui) {
 /// Four quadrants of four colours, so a corner
 /// the mask covers is a colour that goes missing.
 fn quadrants(ui: &Ui) -> egui::TextureHandle {
-    let id = egui::Id::new("stage-mask-quadrants");
+    let id = egui::Id::unique("stage-mask-quadrants");
     if let Some(kept) = ui.data(|data| data.get_temp::<egui::TextureHandle>(id)) {
         return kept;
     }

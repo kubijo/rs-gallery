@@ -584,6 +584,60 @@ fn a_folded_stage_costs_no_gl_and_keeps_its_target() {
     );
 }
 
+/// The label says that the press was seen,
+/// and turns up above the image that it holds.
+#[test]
+fn a_press_on_an_offscreen_image_is_held_until_its_release() {
+    const SIZE: [u32; 2] = [64, 64];
+
+    fn kept() -> egui::Id {
+        egui::Id::unique("kept")
+    }
+    fn below_a_label(ui: &mut egui::Ui, show: impl FnOnce(&mut egui::Ui) -> crate::ImageInput) {
+        let seen = ui.data(|data| data.get_temp::<Vec<crate::Pointer>>(kept()));
+        let mut seen = seen.unwrap_or_default();
+        if !seen.is_empty() {
+            ui.label("pressed");
+        }
+        let shown = show(ui);
+        seen.extend(shown.pointers);
+        ui.data_mut(|data| {
+            data.insert_temp(kept(), seen);
+            data.insert_temp(kept(), shown.response.rect);
+        });
+    }
+    fn bare(ctx: &mut crate::SceneCtx<'_>, ui: &mut egui::Ui) {
+        below_a_label(ui, |ui| ctx.offscreen_input(ui, SIZE, |_| {}));
+    }
+    fn staged(ctx: &mut crate::SceneCtx<'_>, ui: &mut egui::Ui) {
+        below_a_label(ui, |ui| {
+            ctx.offscreen_input_stage(ui, crate::Stage::Fit, SIZE, |_| {})
+                .expect("an open stage")
+        });
+    }
+    for (name, mut harness) in [
+        ("bare", staged_harness(bare, "bare")),
+        ("staged", staged_harness(staged, "staged")),
+    ] {
+        let image = harness.ctx.data(|data| data.get_temp::<egui::Rect>(kept()));
+        let center = image.expect("an image").center();
+        harness.drag_at(center);
+        harness.run_steps(2);
+        harness.drop_at(center);
+        harness.run_steps(2);
+        let seen = harness
+            .ctx
+            .data(|data| data.get_temp::<Vec<crate::Pointer>>(kept()));
+        assert!(
+            matches!(
+                seen.as_deref(),
+                Some([crate::Pointer::Down { .. }, crate::Pointer::Up { .. }])
+            ),
+            "{name}: {seen:?}"
+        );
+    }
+}
+
 /// A scene may make fewer calls on a later frame — one behind a toggle — and the targets
 /// it stops asking for are kept for when it asks again, rather than freed under
 /// a `TextureId` eframe gives no way to release.

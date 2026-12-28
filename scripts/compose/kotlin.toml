@@ -1,0 +1,6 @@
+[kotlin]
+project = "ui"
+module = ":catalog"
+jdk.env = "JAVA_HOME"
+gradle.env = "GRADLE"
+hang = 5

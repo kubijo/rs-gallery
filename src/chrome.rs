@@ -269,9 +269,7 @@ impl<'a> IconCell<'a> {
 
     fn paint(self, ui: &egui::Ui, cell: egui::Rect, response: egui::Response) -> egui::Response {
         let enabled = ui.is_enabled();
-        response.widget_info(|| {
-            egui::WidgetInfo::labeled(egui::WidgetType::Button, enabled, self.label)
-        });
+        response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, self.label));
         let hot = response.hovered() || response.is_pointer_button_down_on();
         if self.shown || hot || response.has_focus() {
             let fill = if hot { Some(self.hot) } else { self.rest };
@@ -389,7 +387,7 @@ impl<'a> TextCell<'a> {
         let enabled = ui.is_enabled();
         let selected = self.selected;
         response.widget_info(|| {
-            egui::WidgetInfo::selected(egui::WidgetType::Button, enabled, selected, self.text)
+            egui::WidgetInfo::selected(egui::Role::Button, enabled, selected, self.text)
         });
         let hot = response.hovered();
         let ink = match self.look {
@@ -435,10 +433,10 @@ pub(crate) fn tinted_icon_button<'a>(
     text: &'a str,
     style: impl FnOnce(egui::Button<'a>) -> egui::Button<'a>,
 ) -> egui::Response {
-    let id = ui.make_persistent_id(("icon", text));
-    let atom = egui::Atom::custom(id, egui::Vec2::splat(size::ICON));
+    let salt = egui::IdSalt::new("icon");
+    let atom = egui::Atom::custom(salt, egui::Vec2::splat(size::ICON));
     let shown = style(egui::Button::new((atom, text)).gap(space::INLINE)).atom_ui(ui);
-    if let Some(rect) = shown.rect(id) {
+    if let Some(rect) = shown.rect(salt) {
         icon.paint(ui.painter(), rect, tint);
     }
     shown.response
@@ -457,23 +455,24 @@ pub(crate) fn search_field(
     shortcut: egui::KeyboardShortcut,
 ) -> egui::Response {
     let focused = ui.memory(|memory| memory.has_focus(id));
-    let loupe_id = id.with("loupe");
-    let clear_id = id.with("clear");
+    let loupe = egui::IdSalt::new("loupe");
+    let cross = egui::IdSalt::new("clear");
     let clearable = !text.is_empty();
     let mut field = egui::TextEdit::singleline(text)
         .id(id)
         .hint_text(hint.to_owned())
-        .prefix(egui::Atom::custom(loupe_id, egui::Vec2::splat(size::GLYPH)))
+        .prefix(egui::Atom::custom(loupe, egui::Vec2::splat(size::GLYPH)))
         .frame(
             egui::Frame::NONE
                 .fill(surface::SUNKEN)
                 .inner_margin(egui::Margin::symmetric(space::INSET as i8, 0)),
         )
         .min_size(egui::vec2(0.0, size::ROOMY_ROW))
-        .vertical_align(egui::Align::Center)
+        // egui 0.38's default style aligns every text field to its top.
+        .align(egui::Align2::LEFT_CENTER)
         .desired_width(f32::INFINITY);
     if clearable {
-        field = field.suffix(egui::Atom::custom(clear_id, egui::Vec2::splat(size::ICON)));
+        field = field.suffix(egui::Atom::custom(cross, egui::Vec2::splat(size::ICON)));
     } else if !focused {
         let is_mac = ui.ctx().os() == egui::os::OperatingSystem::Mac;
         let keys = shortcut.format(&egui::ModifierNames::NAMES, is_mac);
@@ -486,10 +485,10 @@ pub(crate) fn search_field(
         })
         .inner;
     let ink = if focused { text::NORMAL } else { text::FAINT };
-    if let Some(at) = shown.response.rect(loupe_id) {
+    if let Some(at) = shown.response.rect(loupe) {
         icons.search.paint(ui.painter(), at, ink);
     }
-    let clear_at = shown.response.rect(clear_id);
+    let clear_at = shown.response.rect(cross);
     let mut response = shown.response.response;
     if let Some(at) = clear_at {
         // Interacted after the field, so it lies on top and wins the click.
@@ -497,11 +496,10 @@ pub(crate) fn search_field(
         let target =
             egui::Rect::from_x_y_ranges(at.left()..=response.rect.right(), response.rect.y_range());
         let button = ui
-            .interact(target, clear_id, egui::Sense::click())
+            .interact(target, id.with("clear"), egui::Sense::click())
             .on_hover_cursor(egui::CursorIcon::PointingHand);
-        button.widget_info(|| {
-            egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), clear)
-        });
+        button
+            .widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), clear));
         let ink = if button.hovered() {
             text::NORMAL
         } else {
@@ -664,7 +662,7 @@ fn small_letters_sink(ui: &egui::Ui, style: egui::TextStyle) -> f32 {
 pub(crate) fn title_font(ui: &egui::Ui) -> egui::FontId {
     egui::FontId::new(
         size::TITLE_TEXT,
-        theme::shell_family(ui, crate::fonts::SHELL_TITLE),
+        theme::shell_family(ui.ctx(), crate::fonts::SHELL_TITLE),
     )
 }
 

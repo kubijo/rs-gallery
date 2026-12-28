@@ -29,6 +29,8 @@ fn sizes(ctx: &mut SceneCtx, ui: &mut Ui) {
             ("stop", &icons.stop),
             ("step", &icons.step),
             ("restart", &icons.restart),
+            #[cfg(feature = "kotlin")]
+            ("reload", &icons.reload),
             ("reset", &icons.reset),
             ("passed", &icons.passed),
             ("failed", &icons.failed),

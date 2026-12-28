@@ -24,11 +24,14 @@ A play runs in three places: a [capture](#capturing-a-play), which keeps the pic
 ## What a play does
 
 A bare string is a label; `By` narrows by role, a label fragment or a value when that alone is ambiguous, and
-`By::button()`, `slider()`, `checkbox()`, `combo_box()` and `text_input()` start from a role. A gesture waits, a frame
-at a time, for exactly one widget to match, and fails naming what was on screen if none does; `set_wait_frames` sets how
-long, 60 frames by default. A play's frame is a 60th of a second of the scene's clock (`PLAY_FRAME_SECONDS`), headless
-and in the window alike, so the default wait is a second of it wherever the play runs; a recording's frames are its own,
-at the rate it records.
+`By::button()`, `slider()`, `checkbox()`, `combo_box()` and `text_input()` start from a role, and `By::new().role(…)`
+from any other. A slider's number field has the slider's name, so a play means one of them by its role:
+`By::slider().label("Volume")`.
+
+A gesture waits, a frame at a time, for exactly one widget to match, and fails naming what was on screen if none does;
+`set_wait_frames` sets how long, 60 frames by default. A play's frame is a 60th of a second of the scene's clock
+(`PLAY_FRAME_SECONDS`), headless and in the window alike, so the default wait is a second of it wherever the play runs;
+a recording's frames are its own, at the rate it records.
 
 | Call                   | Does                                                             |
 | ---------------------- | ---------------------------------------------------------------- |
@@ -83,12 +86,13 @@ reported through `gallery::action`, for a `wait_for` or an `expect_value` to rea
 | `to_be_disabled`, `to_be_enabled`            | as named                                  |
 | `to_be_checked`, `to_be_partially_checked`   | a checkbox is on, or mixed                |
 | `to_be_selected`, `to_be_expanded`           | as named                                  |
-| `to_be_visible`, `to_be_hidden`              | it has a place on screen, or none         |
+| `to_be_visible`, `to_be_hidden`              | it has a place on screen; none, or absent |
 
 [`checks.scene.rs`](../template/checks.scene.rs) is the reference: a form whose play passes every matcher in turn.
-egui's own widgets report a placeholder, focus, disabled, checked and a value; none reports a description, expanded or
-hidden, and `add_visible(false, …)` keeps a widget in the tree as shown. A widget that has them says so itself, as that
-scene's do: `ui.ctx().accesskit_node_builder(response.id, |node| node.set_expanded(open))`.
+egui's own widgets report a placeholder, focus, disabled, checked and a value, the text of `on_hover_text` as their
+description, and a `CollapsingHeader` whether it is expanded; one drawn with `add_visible(false, …)` is absent. A widget
+that has more to say does it itself, as that scene's do:
+`ui.ctx().accesskit_node_builder(response.id, |node| node.set_expanded(open))`.
 
 `.not()` expects the opposite, and `.because("…")` puts the check in the play's own words. A plain value means equality;
 anything else is one of googletest's matchers, re-exported as `gallery::matchers`:
@@ -130,8 +134,8 @@ whole `log`, each check with what it expected and found; `failed_shots` adds the
 A capture makes pictures and recordings, at whatever size, scale and knobs its shots ask for. What a play expects still
 has to hold, as that is also how a play waits; its [snapshots](snapshots.md) are not compared, and its log says so.
 
-Screenshots show the pointer where the play left it, as `egui_kittest` draws it. It stays in the final shot too: the
-hover it marks is the state a hover play exists to capture.
+Screenshots show no pointer, as a real one doesn't; a [recording](recording.md) draws it. What it does shows in both: a
+play that ends on a hover leaves the widget hovered in the final shot.
 
 [`form.scene.rs`](../template/form.scene.rs) and [`keyboard.scene.rs`](../template/keyboard.scene.rs) carry plays to
 start from.
@@ -147,14 +151,14 @@ screen.
 
 While a play runs, the window is the play's: the scene's header turns orange in place of its toggles and names the play,
 its step and its progress; the canvas is outlined; the play's pointer is drawn where it is, as a recording draws it,
-pressed while it holds a button; none of your pointer or keyboard reaches the window, and its shortcuts wait. Space
-pauses the play once its gesture is over, Space again resumes it, and Esc stops it. Paused, your pointer works anywhere
-but the canvas: Resume, Step to the next step's end, Restart and Stop are buttons then, and once the play is over, Run
-again repeats it and Reset clears it. The canvas never moves under a play that is going: the panels around it and the
-window keep their size, and can be sized again while it is paused, as a play resumed aims afresh. The panels stay open
-and the global knobs hold still until it is over. A play takes over with nothing of yours held down, lets go of what it
-held when it stops, and hands your modifiers back. New scene code under `--hot` runs the last play again. Pop out moves
-the section into a window of its own, whose buttons work while the play goes on.
+pressed while it holds a button; none of your pointer or keyboard reaches the window, and its shortcuts wait. A link the
+play clicks isn't opened. Space pauses the play once its gesture is over, Space again resumes it, and Esc stops it.
+Paused, your pointer works anywhere but the canvas: Resume, Step to the next step's end, Restart and Stop are buttons
+then, and once the play is over, Run again repeats it and Reset clears it. The canvas never moves under a play that is
+going: the panels around it and the window keep their size, and can be sized again while it is paused, as a play resumed
+aims afresh. The panels stay open and the global knobs hold still until it is over. A play takes over with nothing of
+yours held down, lets go of what it held when it stops, and hands your modifiers back. New scene code under `--hot` runs
+the last play again. Pop out moves the section into a window of its own, whose buttons work while the play goes on.
 
 A step in the run's log is a button: a click stands the play paused at that step's end. For a step already over the play
 runs again from the start, at full speed whatever its pace is set to; for one still ahead it plays on from where it is.
@@ -190,6 +194,8 @@ What egui, egui-winit or the platform leave out of gallery's reach:
 - A clipboard shortcut a live play took is let go of by a release of any key that makes it, as egui-winit's cut, copy
   and paste events don't say which key did: Ctrl+C held past the play's end, Ctrl let go of and Insert tapped (on
   Windows; a dedicated Copy key elsewhere) lets C's next repeat type "c".
+- A link a live play clicked opens in the browser if its component only follows it once the play is over, more than a
+  frame later: it can't be told from one you clicked.
 - A pointer gesture looks for what covers its widget among egui's areas, by their rects. A widget that a bare `Area`
   places outside its own rect, as `ui.place` can, isn't seen over what lies beneath it there: a gesture aimed at the
   widget beneath goes to it instead, and the play fails at its next check, not at the gesture.

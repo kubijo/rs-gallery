@@ -62,6 +62,7 @@ pub(super) fn draw_with_globals(
             targets: Vec::new(),
             wgpu,
             passes: Vec::new(),
+            composed: crate::kotlin::stages(false),
             wanted: egui::Vec2::ZERO,
             global_write_error: None,
             actions: None,
@@ -857,9 +858,12 @@ pub(super) struct Canvas {
     /// `Some` only under a wgpu capture — [`SceneCtx::render_state`](crate::SceneCtx::render_state),
     /// as the window's `Frame` carries it.
     pub(super) wgpu: Option<eframe::egui_wgpu::RenderState>,
-    /// This scene's cached `render_pass` targets, as the shell keeps them per scene.
+    /// This scene's cached `render_pass` targets,
+    /// as the shell keeps them per scene.
     pub(super) passes: Vec<crate::PassTarget>,
-    /// What the last frame's content came to, the popups and windows over it apart: see [`drawn`].
+    pub(super) composed: Option<crate::kotlin::Stages>,
+    /// What the last frame's content came to, the popups
+    /// and windows over it apart: see [`drawn`].
     pub(super) wanted: egui::Vec2,
     /// The first scene write to a catalog global that could not land, failing the shot.
     pub(super) global_write_error: Option<String>,
@@ -871,7 +875,8 @@ pub(super) struct Canvas {
     pub(super) clock: Option<Clock>,
     /// Where frames go while a recording is open.
     pub(super) recording: Option<Recording>,
-    /// The first panic the scene raised, failing the shot.
+    /// The first panic of the scene, or failure of a composable
+    /// in it: either fails the shot.
     pub(super) scene_panic: Option<crate::context::ScenePanic>,
     /// What keeps the panics of its play off the terminal.
     pub(super) quieten: Option<crate::play::Quieten>,
@@ -892,6 +897,7 @@ impl eframe::App for Canvas {
             targets,
             wgpu,
             passes,
+            composed,
             wanted,
             global_write_error,
             actions,
@@ -928,6 +934,7 @@ impl eframe::App for Canvas {
                         pinned,
                         gl_deps,
                         wgpu_deps,
+                        composed.as_mut(),
                         globals.as_ref(),
                     ));
                 });

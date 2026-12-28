@@ -1,0 +1,20 @@
+# `just demo::embeds`: a composable that throws half drawn,
+# between two of another, which have to come out the same.
+#
+# They share a GPU context, which must not be left
+# with half a drawing for a texture that is gone.
+report = "broken.json"
+size = "400x300"
+
+[[shot]]
+name = "before-broken"
+scene = "compose_rendering::Grey"
+
+[[shot]]
+name = "broken"
+scene = "compose_failures::Throws Drawing"
+play = "a_press_breaks_its_drawing"
+
+[[shot]]
+name = "after-broken"
+scene = "compose_rendering::Grey"

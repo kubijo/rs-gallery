@@ -25,7 +25,7 @@ scene_meta! { title: "Shell / Panels" }
 /// Values are kept against the `Ui`, not the shell's store.
 #[scene(default)]
 fn knobs(ctx: &mut SceneCtx, ui: &mut Ui) {
-    let posed = ui.id().with("shell-scenes-knobs");
+    let posed = ui.scope_id().with("shell-scenes-knobs");
     let mut knobs = ui.data_mut(|d| d.get_temp_mut_or_insert_with(posed, every_kind).clone());
 
     shell_stage(ctx, ui, egui::vec2(330.0, 640.0), |ui| {

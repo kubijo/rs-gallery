@@ -9,7 +9,7 @@ pub(super) const MEASURE: f32 = BODY_SIZE * MEASURE_IN_EMS;
 
 /// `text` drawn at the top of an 800-point pane.
 pub(super) fn drawn(text: &'static str) -> Harness<'static> {
-    let mut harness = Harness::new_ui(move |ui| show(ui, egui::Id::new("prose"), text));
+    let mut harness = Harness::new_ui(move |ui| show(ui, egui::Id::unique("prose"), text));
     harness.run_steps(3);
     harness
 }
@@ -116,7 +116,7 @@ pub(super) fn drawn_in(width: f32, text: &'static str) -> (f32, Harness<'static>
     let mut harness = Harness::new_ui(move |ui| {
         let column = egui::Layout::top_down(egui::Align::Min);
         let block = ui.allocate_ui_with_layout(egui::vec2(width, 0.0), column, |ui| {
-            show(ui, egui::Id::new("prose"), text);
+            show(ui, egui::Id::unique("prose"), text);
         });
         *seen.lock().expect("the width") = block.response.rect.width();
     });

@@ -1,9 +1,9 @@
 import json
-import subprocess
 from inspect import cleandoc
 from pathlib import Path
 
 import pytest
+from conftest import StandIn
 
 from gallery_release import outdated
 
@@ -66,40 +66,78 @@ def test_exceptions_require_reasons():
         outdated.check_updates([], [exception])
 
 
-@pytest.mark.parametrize("returncode", [0, 1])
-def test_command_preserves_cargo_errors_and_applies_repo_policy(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, returncode: int
+EXCEPTED = cleandoc("""
+    [[exceptions]]
+    packages = ["egui"]
+    project = "0.36.2"
+    latest = "0.37.0"
+    reason = "Keep scenes compatible."
+""")
+KOTLIN = dependency(name="kotlin", project="2.4.0", latest="2.5.0")
+
+# What each tool has to be asked, else it exits with 99.
+ASKED = {
+    "cargo": '[ "$TMPDIR $*" = "$PWD/.tmp outdated --root-deps-only --format json" ]',
+    "gradle": 'case "$GRADLE_USER_HOME $*" in '
+    '"$PWD/.tmp/gradle "*" --project-dir=scripts/compose/outdated "*) ;; *) false ;; esac',
+}
+
+
+@pytest.mark.parametrize(
+    ("policy", "crates", "modules", "ends", "expected", "told"),
+    [
+        ("", [], [], {}, 0, []),
+        ("", [dependency()], [], {}, 1, ["error: egui:"]),
+        (EXCEPTED, [dependency()], [], {}, 0, ["note: egui:"]),
+        (EXCEPTED, [dependency()], [KOTLIN], {}, 1, ["note: egui:", "error: kotlin:"]),
+        ("", [], [], {"cargo": "exit 1"}, 1, []),
+        ("", [], [], {"gradle": "exit 2"}, 2, []),
+        ("", [], [], {"cargo": "kill -KILL $$"}, "gallery-outdated: `cargo` was ended: Killed", []),
+    ],
+    ids=[
+        "clean",
+        "egui-is-outdated",
+        "egui-is-excepted",
+        "kotlin-is-outdated",
+        "cargo-fails",
+        "gradle-fails",
+        "cargo-is-killed",
+    ],
+)
+def test_command_keeps_its_tools_errors_and_applies_repo_policy(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    stand_in: StandIn,
+    capsys: pytest.CaptureFixture[str],
+    policy: str,
+    crates: list[outdated.Dependency],
+    modules: list[outdated.Dependency],
+    ends: dict[str, str],
+    expected: int | str,
+    told: list[str],
 ) -> None:
-    (tmp_path / "outdated.toml").write_text(
-        cleandoc("""
-            [[exceptions]]
-            packages = ["egui"]
-            project = "0.36.2"
-            latest = "0.37.0"
-            reason = "Keep scenes compatible."
-        """)
-    )
+    (tmp_path / "outdated.toml").write_text(policy)
+    for tool, found in (("cargo", crates), ("gradle", modules)):
+        says = f"echo '{json.dumps({'dependencies': found})}'"
+        stand_in(tool, f"{ASKED[tool]} || exit 99\n{says}\n{ends.get(tool, '')}")
     monkeypatch.setattr(outdated, "root", lambda: tmp_path)
-
-    def run(
-        command: list[str], *, cwd: Path, env: dict[str, str], text: bool, stdout: int, check: bool
-    ) -> subprocess.CompletedProcess[str]:
-        assert command == [
-            "cargo",
-            "outdated",
-            "--root-deps-only",
-            "--ignore",
-            "glow",
-            "--format",
-            "json",
-        ]
-        assert cwd == tmp_path
-        assert env["TMPDIR"] == str(tmp_path / ".tmp")
-        return subprocess.CompletedProcess(
-            command, returncode, stdout=json.dumps({"dependencies": [dependency()]})
-        )
-
-    monkeypatch.setattr(outdated.subprocess, "run", run)
+    monkeypatch.setenv("GRADLE", "gradle")
+    monkeypatch.delenv("GRADLE_USER_HOME", raising=False)
+    monkeypatch.setattr("sys.argv", ["gallery-outdated"])
     with pytest.raises(SystemExit) as stopped:
         outdated.main()
-    assert stopped.value.code == returncode
+    assert stopped.value.code == expected
+    # The reason for an exception is indented under it.
+    said = [line.split() for line in capsys.readouterr().out.splitlines() if line[0] != " "]
+    assert [f"{verdict} {name}" for verdict, name, *_ in said] == told
+
+
+@pytest.mark.parametrize(("argument", "code"), [("--help", 0), ("--fix", 2)])
+def test_an_argument_does_not_start_the_check(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, argument: str, code: int
+) -> None:
+    monkeypatch.setattr(outdated, "root", lambda: tmp_path)
+    monkeypatch.setattr("sys.argv", ["gallery-outdated", argument])
+    with pytest.raises(SystemExit) as stopped:
+        outdated.main()
+    assert stopped.value.code == code

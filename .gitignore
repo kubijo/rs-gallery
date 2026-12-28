@@ -9,6 +9,13 @@ target/
 # `just demo::shell-scenes`
 shell-scenes/Cargo.lock
 
+# Gradle's caches and builds,
+# and an IDE's of the same modules
+.gradle/
+.kotlin/
+scripts/compose/ui/**/bin/
+scripts/compose/ui/**/build/
+
 # uv's resolved environment and python caches
 *.pyc
 .venv/

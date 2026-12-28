@@ -16,6 +16,7 @@ use crate::GlobalKey;
 use crate::globals::{GlobalState, GlobalWrite, Writable};
 use crate::handle::{Knob, KnobValue, Pending};
 use crate::knobs::{ChoiceStyle, KnobState, Pad2D, Pad2DSpec, Span};
+use crate::kotlin;
 use crate::offscreen::{GlDeps, ImageInput, Offscreen, StageTexture};
 use crate::pass::{ScenePass, WgpuDeps};
 
@@ -64,11 +65,15 @@ pub struct SceneCtx<'a> {
     /// what its mask is inscribed in, for the pointer
     /// on an image to be told by the circle that was painted.
     staged_content: egui::Rect,
-    /// Counts this frame's `offscreen` calls,
-    /// so each keeps its own render target.
+    /// Counts this frame's `offscreen`, `render_pass`
+    /// and `compose_stage` calls, so each keeps its own render target.
     offscreens: usize,
     gl: Option<GlDeps<'a>>,
     wgpu: Option<WgpuDeps<'a>>,
+    /// Behind a pointer and never left out, for this type
+    /// to be laid out alike in a window and a scenes dylib
+    /// of which only one was built with the `kotlin` feature.
+    kotlin: Option<&'a mut kotlin::Stages>,
     stage_styles: Option<StageStyles>,
 }
 
@@ -76,8 +81,17 @@ pub struct SceneCtx<'a> {
 #[derive(Clone, PartialEq, Debug)]
 pub(crate) struct ScenePanic {
     pub(crate) message: String,
-    /// The scene's own line that panicked.
+    /// The catalog's own line it came from.
     pub(crate) at: Option<crate::play::SourceAt>,
+    /// Whether a composable failed rather than the scene;
+    /// its stage says so already.
+    pub(crate) in_kotlin: bool,
+}
+
+impl ScenePanic {
+    pub(crate) fn verb(&self) -> &'static str {
+        if self.in_kotlin { "failed" } else { "panicked" }
+    }
 }
 
 impl std::fmt::Display for ScenePanic {
@@ -105,6 +119,7 @@ pub fn __run_scene(
         ctx.panicked = Some(ScenePanic {
             message: error.reason().to_owned(),
             at: error.at().cloned(),
+            in_kotlin: false,
         });
     }
 }
@@ -475,8 +490,13 @@ impl<'a> SceneCtx<'a> {
             offscreens: 0,
             gl,
             wgpu,
+            kotlin: None,
             stage_styles,
         }
+    }
+
+    pub(crate) fn lend_kotlin(&mut self, kotlin: Option<&'a mut kotlin::Stages>) {
+        self.kotlin = kotlin;
     }
 
     #[doc(hidden)]
@@ -520,7 +540,7 @@ impl<'a> SceneCtx<'a> {
     ///
     /// Images and raw HTML have no look here and show as their text.
     pub fn prose(&mut self, ui: &mut egui::Ui, text: &str) {
-        let id = ui.id().with(("gallery-prose", self.proses));
+        let id = ui.scope_id().with(("gallery-prose", self.proses));
         self.proses += 1;
         crate::prose::show(ui, id, text);
     }
@@ -601,7 +621,7 @@ impl<'a> SceneCtx<'a> {
         let Some(widest) = sizes.iter().map(|size| size.x).reduce(f32::max) else {
             return;
         };
-        let id = ui.id().with(("gallery-matrix", self.stages));
+        let id = ui.scope_id().with(("gallery-matrix", self.stages));
         // What one cell costs the row: a stage's box at the widest of them,
         // and the gap before the next column.
         let boxed = Stage::Fit.outer_size(egui::vec2(widest, 0.0)).x;
@@ -693,9 +713,7 @@ impl<'a> SceneCtx<'a> {
                 };
                 let toggle = crate::caret(ui, direction);
                 let center_y = toggle.rect.center().y;
-                toggle.widget_info(|| {
-                    egui::WidgetInfo::labeled(egui::WidgetType::Button, true, action)
-                });
+                toggle.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, action));
                 if toggle.on_hover_text(action).clicked() {
                     open = !open;
                     ui.data_mut(|d| d.insert_temp(id, open));
@@ -754,6 +772,7 @@ impl<'a> SceneCtx<'a> {
                 let inside = (available - padding.sum()).max(egui::Vec2::ZERO);
                 let scrolling = |ui: &mut egui::Ui| {
                     egui::ScrollArea::vertical()
+                        .id_salt(id)
                         .show(ui, |ui| {
                             egui::Frame::new()
                                 .inner_margin(padding)
@@ -812,7 +831,7 @@ impl<'a> SceneCtx<'a> {
     ///
     /// One stroke as wide as the ring from the circle to the stage's farthest corner,
     /// which egui antialiases at the circle's edge as a mesh of that ring would not be.
-    /// egui strokes a circle outwards from its radius (`Shape::Circle` in epaint 0.36's
+    /// egui strokes a circle outwards from its radius (`Shape::Circle` in epaint's
     /// tessellator takes its stroke `.outside()`), so the circle's own radius is the one given.
     fn cover_outside_circle(ui: &egui::Ui, stage: egui::Rect, content: egui::Rect, opacity: f32) {
         let center = content.center();
@@ -846,7 +865,7 @@ impl<'a> SceneCtx<'a> {
     }
 
     fn stage_id(ui: &egui::Ui, at: usize) -> egui::Id {
-        ui.id().with(("gallery-stage", at))
+        ui.scope_id().with(("gallery-stage", at))
     }
 
     /// Whether the stage this call is about to make is open — the id [`stage`](Self::stage)
@@ -884,9 +903,10 @@ impl<'a> SceneCtx<'a> {
     ) -> Option<ImageInput> {
         let size = size.into();
         let spec = stage.into();
+        let id = Self::stage_id(ui, self.stages).with("pointer");
         let response = self.staged(ui, spec, size, draw, egui::Sense::click_and_drag())?;
         let shows = (spec.mask, self.staged_content);
-        let pointers = crate::offscreen::pointer(ui, response.id, response.rect, size, shows);
+        let pointers = crate::offscreen::pointer(ui, id, response.rect, size, shows);
         Some(ImageInput { response, pointers })
     }
 
@@ -931,6 +951,7 @@ impl<'a> SceneCtx<'a> {
         let spec = stage.into();
         // The hint is not the content the mask was asked for, and would be lost under it.
         let spec = if empty { spec.mask(Mask::Rect) } else { spec };
+        let id = Self::stage_id(ui, self.stages).with("pointer");
         let mut response = None;
         self.stage(ui, spec, |ui| {
             response = Some(if empty {
@@ -954,7 +975,7 @@ impl<'a> SceneCtx<'a> {
         // would hand back coordinates in an image that does not exist.
         let pointers = if adopted.is_interactive() && !empty {
             let shows = (spec.mask, self.staged_content);
-            crate::offscreen::pointer(ui, response.id, response.rect, shown, shows)
+            crate::offscreen::pointer(ui, id, response.rect, shown, shows)
         } else {
             Vec::new()
         };
@@ -1015,6 +1036,87 @@ impl<'a> SceneCtx<'a> {
             });
         });
         shown
+    }
+
+    /// Draw the Compose Multiplatform composable
+    /// that `@Embed` names `embed`, from the Gradle module
+    /// of `[kotlin]` in `gallery.toml`: see `docs/kotlin.md`.
+    /// Needs gallery's `kotlin` feature.
+    ///
+    /// [`Stage::Fit`] is as large as it makes itself,
+    /// in what width there is; any other stage keeps its own size,
+    /// with the composable at its top left.
+    /// Its state outlives the frame, and its clock is the scene's.
+    ///
+    /// ```ignore
+    /// let on = ctx.toggle("on", true);
+    /// let shown = ctx.compose_stage(ui, Stage::Fit, "setting", args! { title: "Wi-Fi", on: on.get() });
+    /// if let Some(changed) = shown.event("onChange") {
+    ///     on.set(changed);
+    /// }
+    /// ```
+    ///
+    /// One that throws, or is called with what it doesn't take,
+    /// shows why on its stage and fails a headless run.
+    /// It is tried again once `args` or its room change.
+    ///
+    /// Calls are told apart by their order, counted along
+    /// with those of [`offscreen`](Self::offscreen)
+    /// and [`render_pass`](Self::render_pass).
+    /// Leaving one out gives its place to the next,
+    /// and its state too if both are of one `embed`.
+    #[cfg(feature = "kotlin")]
+    pub fn compose_stage(
+        &mut self,
+        ui: &mut egui::Ui,
+        stage: impl Into<StageSpec>,
+        embed: &str,
+        args: kotlin::Args,
+    ) -> kotlin::Composed {
+        let spec = stage.into();
+        // Claimed though it may be folded, as in `staged`.
+        let at = self.offscreens;
+        self.offscreens += 1;
+        // Taken for the closure, as `stage` has the rest of `self`.
+        let mut kotlin = self.kotlin.take();
+        let (mut gl, mut wgpu) = (self.gl.take(), self.wgpu.take());
+        // Words are not what the mask was asked for,
+        // and would be lost under it.
+        let words = kotlin.as_ref().is_none_or(|kotlin| kotlin.in_words(at));
+        let mask = if words { Mask::Rect } else { spec.mask };
+        let revision = self.revision;
+
+        let mut shown = Ok(kotlin::Composed::default());
+        self.stage(ui, spec.mask(mask), |ui| {
+            let Some(kotlin) = &mut kotlin else {
+                let missing = "compose_stage() needs a `[kotlin]` table in gallery.toml";
+                ui.colored_label(egui::Color32::YELLOW, missing);
+                return;
+            };
+            let call = kotlin::Call {
+                at,
+                embed,
+                args,
+                fit: spec.size == Stage::Fit,
+                mask: spec.mask,
+                revision,
+            };
+            let gl = gl.as_mut().map(kotlin::Targets::Gl);
+            let targets = gl.or_else(|| wgpu.as_mut().map(kotlin::Targets::Wgpu));
+            shown = kotlin.show(ui, targets, call);
+            if let Err(failure) = &shown {
+                kotlin.tell(ui, at, failure);
+            }
+        });
+        if kotlin.as_ref().is_some_and(|k| k.in_words(at) != words) {
+            // The mask was chosen by what the last frame showed.
+            ui.ctx().request_repaint();
+        }
+        (self.kotlin, self.gl, self.wgpu) = (kotlin, gl, wgpu);
+        shown.unwrap_or_else(|failure| {
+            self.panicked.get_or_insert(failure);
+            kotlin::Composed::default()
+        })
     }
 
     /// The wgpu render state — `Some` only under [`Renderer::Wgpu`](crate::Renderer::Wgpu),
@@ -1184,10 +1286,11 @@ impl<'a> SceneCtx<'a> {
         draw: impl FnOnce(&Offscreen),
     ) -> ImageInput {
         let size = size.into();
+        let id = ui.scope_id().with(("gallery-offscreen", self.offscreens));
         let response = self.shown(ui, size, draw, egui::Sense::click_and_drag());
         let pointers = if self.gl.is_some() {
             let shows = (Mask::Rect, response.rect);
-            crate::offscreen::pointer(ui, response.id, response.rect, size, shows)
+            crate::offscreen::pointer(ui, id, response.rect, size, shows)
         } else {
             Vec::new()
         };
@@ -2525,7 +2628,7 @@ mod tests {
         let drawn = std::cell::Cell::new(egui::Rect::NOTHING);
         let image = on_canvas(|ctx, ui| {
             if as_texture {
-                let id = egui::Id::new("face-texture");
+                let id = egui::Id::unique("face-texture");
                 // Loaded outside `data_mut`: both take the context's lock.
                 let kept = ui.data(|data| data.get_temp::<egui::TextureHandle>(id));
                 let texture = kept.unwrap_or_else(|| {
@@ -2689,6 +2792,47 @@ mod tests {
         assert!(
             at_the_box_corner.is_empty(),
             "under the mask: {at_the_box_corner:?}"
+        );
+    }
+
+    #[test]
+    fn a_press_on_an_image_is_still_held_once_a_widget_turns_up_above() {
+        let image = std::cell::Cell::new(egui::Rect::NOTHING);
+        let above = std::cell::Cell::new(false);
+        let seen = std::cell::RefCell::new(Vec::new());
+        let mut harness = egui_kittest::Harness::new_ui(|ui| {
+            let mut knobs = Vec::new();
+            let mut ctx = SceneCtx::new(&mut knobs, None, None);
+            if above.get() {
+                ui.label("pressed");
+            }
+            let texture = StageTexture::new(egui::TextureId::User(0), [100_u32, 100]).interactive();
+            let shown = ctx
+                .texture_stage(ui, Stage::Fit, texture)
+                .expect("an open stage");
+            image.set(shown.response.rect);
+            seen.borrow_mut().extend(shown.pointers);
+        });
+        harness.step();
+        let pos = image.get().center();
+        for pressed in [true, false] {
+            harness.input_mut().events.push(egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            });
+            harness.step();
+            above.set(true);
+            harness.step();
+        }
+        let seen = seen.borrow();
+        assert!(
+            matches!(
+                seen[..],
+                [crate::Pointer::Down { .. }, crate::Pointer::Up { .. }]
+            ),
+            "{seen:?}"
         );
     }
 
@@ -2887,5 +3031,41 @@ mod tests {
             took.get(),
             room.get()
         );
+    }
+
+    #[test]
+    fn scrolling_stages_in_one_scene_scroll_apart() {
+        use egui_kittest::kittest::Queryable as _;
+
+        let mut harness = egui_kittest::Harness::new_ui(|ui| {
+            let mut knobs = Vec::new();
+            let mut ctx = SceneCtx::new(&mut knobs, None, None);
+            for list in ["first", "second"] {
+                let stage = Stage::Fixed(egui::vec2(200.0, 80.0)).scrollable();
+                ctx.stage(ui, stage, |ui| {
+                    for row in 0..40 {
+                        ui.label(format!("{list} {row}"));
+                    }
+                });
+            }
+        });
+        harness.run_steps(2);
+        let top = |harness: &egui_kittest::Harness<'_>, row| harness.get_by_label(row).rect().top();
+        let (first, second) = (top(&harness, "first 0"), top(&harness, "second 0"));
+
+        harness.get_by_label("first 1").hover();
+        harness.event(egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: egui::vec2(0.0, -40.0),
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Wheel,
+            modifiers: egui::Modifiers::NONE,
+        });
+        harness.run_steps(10);
+        assert!(
+            top(&harness, "first 0") < first,
+            "the one under the pointer scrolls"
+        );
+        assert_eq!(top(&harness, "second 0"), second, "the other stays");
     }
 }

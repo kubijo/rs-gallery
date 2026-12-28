@@ -3,7 +3,7 @@
 
 use gallery::prelude::*;
 
-use super::shell_stage;
+use super::{panel_stage, shell_stage};
 
 use crate::{
     Caret, caret,
@@ -230,6 +230,48 @@ fn stepped(ctx: &mut SceneCtx, ui: &mut Ui) {
     );
 }
 
+/// What opens over the panels, held open:
+/// a tooltip, a dropdown's list and a colour's picker.
+#[scene("popups", order = 7)]
+fn popups(ctx: &mut SceneCtx, ui: &mut Ui) {
+    panel_stage(ctx, ui, egui::vec2(620.0, 460.0), |ui| {
+        let mut opener = |x: f32, name: &str| {
+            let at = ui.max_rect().min + egui::vec2(x, space::ITEM);
+            ui.put(
+                egui::Rect::from_min_size(at, egui::vec2(90.0, 22.0)),
+                egui::Button::new(name),
+            )
+        };
+        let (tooltip, list, picker) = (
+            opener(10.0, "Perf"),
+            opener(190.0, "regular"),
+            opener(300.0, "accent"),
+        );
+        egui::Tooltip::for_widget(&tooltip).show(|ui| ui.label("Performance window (⌘B)"));
+        // The style and both widths
+        // are those egui's dropdown and colour button set.
+        egui::Popup::menu(&list)
+            .open(true)
+            .width(list.rect.width())
+            .style(egui::style::StyleModifier::default())
+            .show(|ui| {
+                ui.set_min_width(ui.available_width());
+                for (weight, picked) in [("light", false), ("regular", true), ("bold", false)] {
+                    _ = ui.selectable_label(picked, weight);
+                }
+            });
+        egui::Popup::menu(&picker).open(true).show(|ui| {
+            ui.spacing_mut().slider_width = 275.0;
+            let mut colour = accent::SCENE;
+            egui::color_picker::color_picker_color32(
+                ui,
+                &mut colour,
+                egui::color_picker::Alpha::BlendOrAdditive,
+            );
+        });
+    });
+}
+
 /// A list's rows, painted edge to edge: how each stands is all its fill says,
 /// and a name too long for its row is cut short.
 #[scene("rows", order = 3)]
@@ -248,9 +290,8 @@ fn rows(ctx: &mut SceneCtx, ui: &mut Ui) {
     let height = size::ROOMY_ROW;
     #[expect(clippy::cast_precision_loss, reason = "a handful of rows")]
     let tall = height * rows.len() as f32;
-    shell_stage(ctx, ui, egui::vec2(180.0, tall), |ui| {
+    panel_stage(ctx, ui, egui::vec2(180.0, tall), |ui| {
         ui.spacing_mut().item_spacing.y = 0.0;
-        ui.painter().rect_filled(ui.max_rect(), 0.0, surface::PANEL);
         for (state, name) in rows {
             let (row, _) = ui.allocate_exact_size(
                 egui::vec2(ui.available_width(), height),

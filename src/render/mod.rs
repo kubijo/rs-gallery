@@ -69,8 +69,6 @@ pub(crate) use self::log_view::LogMode;
 use self::log_view::LogView;
 pub(crate) use self::overlay::Corner;
 pub(crate) use self::play_driver::{read_tree, shown};
-#[cfg(test)]
-pub(crate) use self::session::Cursorless;
 use self::snapshot::{Looks, Seen, component, play_file, play_path};
 pub(crate) use self::snapshot::{Snapshots, Update, built_for, reference_path};
 use self::{

@@ -1,0 +1,301 @@
+{
+  "requests": [
+    {
+      "type": "Compose",
+      "content": {
+        "stage": 4294967295,
+        "embed": "primary-button",
+        "args": [
+          {
+            "name": "flag(true)",
+            "value": {
+              "type": "Flag",
+              "content": true
+            }
+          },
+          {
+            "name": "whole(-2147483648)",
+            "value": {
+              "type": "Whole",
+              "content": -2147483648
+            }
+          },
+          {
+            "name": "wide(9223372036854775807)",
+            "value": {
+              "type": "Wide",
+              "content": 9223372036854775807
+            }
+          },
+          {
+            "name": "real(0.5)",
+            "value": {
+              "type": "Real",
+              "content": 1056964608
+            }
+          },
+          {
+            "name": "real(nan)",
+            "value": {
+              "type": "Real",
+              "content": 2143289344
+            }
+          },
+          {
+            "name": "precise(-1.25)",
+            "value": {
+              "type": "Precise",
+              "content": -4615063718147915776
+            }
+          },
+          {
+            "name": "precise(-inf)",
+            "value": {
+              "type": "Precise",
+              "content": -4503599627370496
+            }
+          },
+          {
+            "name": "text(\"„quoted“ \\\" \\\\ 🦀\")",
+            "value": {
+              "type": "Text",
+              "content": "„quoted“ \" \\ 🦀"
+            }
+          },
+          {
+            "name": "colour(4281298910)",
+            "value": {
+              "type": "Colour",
+              "content": 4281298910
+            }
+          },
+          {
+            "name": "default",
+            "value": {
+              "type": "Default"
+            }
+          }
+        ],
+        "pointers": [
+          {
+            "type": "Move",
+            "content": {
+              "x": 1.5,
+              "y": -2.5
+            }
+          },
+          {
+            "type": "Down",
+            "content": {
+              "x": 1.5,
+              "y": -2.5
+            }
+          },
+          {
+            "type": "Up",
+            "content": {
+              "x": 1.5,
+              "y": -2.5
+            }
+          },
+          {
+            "type": "Cancel"
+          },
+          {
+            "type": "Leave"
+          },
+          {
+            "type": "Scroll",
+            "content": {
+              "at": {
+                "x": 1.5,
+                "y": -2.5
+              },
+              "by": {
+                "x": 1.5,
+                "y": -2.5
+              }
+            }
+          }
+        ],
+        "copies": true,
+        "room": {
+          "width": 640,
+          "height": 4294967295
+        },
+        "fit": true,
+        "scale": 1.5,
+        "seconds": 12.75,
+        "animates": true
+      }
+    },
+    {
+      "type": "Paint",
+      "content": {
+        "stage": 7,
+        "size": {
+          "width": 640,
+          "height": 4294967295
+        },
+        "target": {
+          "type": "Gl",
+          "content": {
+            "context": 0,
+            "name": 3
+          }
+        }
+      }
+    },
+    {
+      "type": "Paint",
+      "content": {
+        "stage": 7,
+        "size": {
+          "width": 640,
+          "height": 4294967295
+        },
+        "target": {
+          "type": "Vulkan",
+          "content": {
+            "context": 1,
+            "handle": -9223372036854775808
+          }
+        }
+      }
+    },
+    {
+      "type": "Paint",
+      "content": {
+        "stage": 7,
+        "size": {
+          "width": 640,
+          "height": 4294967295
+        },
+        "target": {
+          "type": "Memory"
+        }
+      }
+    },
+    {
+      "type": "Forget",
+      "content": 7
+    },
+    {
+      "type": "WarmUp"
+    }
+  ],
+  "replies": [
+    {
+      "type": "Composed",
+      "content": {
+        "size": {
+          "width": 40,
+          "height": 40
+        },
+        "callbacks": [
+          "onClick",
+          "onMove"
+        ],
+        "events": [
+          {
+            "name": "onMove",
+            "values": [
+              {
+                "type": "Flag",
+                "content": true
+              },
+              {
+                "type": "Whole",
+                "content": -2147483648
+              },
+              {
+                "type": "Wide",
+                "content": 9223372036854775807
+              },
+              {
+                "type": "Real",
+                "content": 1056964608
+              },
+              {
+                "type": "Real",
+                "content": 2143289344
+              },
+              {
+                "type": "Precise",
+                "content": -4615063718147915776
+              },
+              {
+                "type": "Precise",
+                "content": -4503599627370496
+              },
+              {
+                "type": "Text",
+                "content": "„quoted“ \" \\ 🦀"
+              },
+              {
+                "type": "Colour",
+                "content": 4281298910
+              },
+              {
+                "type": "Default"
+              }
+            ]
+          },
+          {
+            "name": "onClick",
+            "values": []
+          }
+        ],
+        "links": [
+          "https://example.com/guide?a=1&b=ž"
+        ],
+        "copied": "two\n\"lines\"",
+        "cursor": "NorthEast",
+        "stale": true,
+        "scrolled": false,
+        "wakes": 0.25
+      }
+    },
+    {
+      "type": "Composed",
+      "content": {
+        "size": {
+          "width": 40,
+          "height": 40
+        },
+        "callbacks": [
+          "onClick",
+          "onMove"
+        ],
+        "events": [],
+        "links": [],
+        "copied": null,
+        "cursor": "Arrow",
+        "stale": false,
+        "scrolled": false,
+        "wakes": null
+      }
+    },
+    {
+      "type": "Done"
+    },
+    {
+      "type": "Failed",
+      "content": {
+        "message": "no luck",
+        "file": "Button.kt",
+        "line": 12,
+        "stack": "java.lang.IllegalStateException: no luck"
+      }
+    },
+    {
+      "type": "Failed",
+      "content": {
+        "message": "nothing is marked",
+        "file": null,
+        "line": null,
+        "stack": null
+      }
+    }
+  ]
+}

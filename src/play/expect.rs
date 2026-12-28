@@ -52,27 +52,29 @@ fn text(phrase: impl std::fmt::Display) -> String {
     crate::style::plain(&phrase.to_string())
 }
 
+// `Copy` leaves a `String` to `Text` below,
+// or a matcher for both would be ambiguous.
 impl<T: Debug + Copy, M: Matcher<T>> Expected<T, ByValue> for M {
     fn holds(&self, actual: &T) -> bool {
-        self.matches(*actual).is_match()
+        self.matches(actual).is_match()
     }
     fn describe(&self, holds: bool) -> String {
         text(Matcher::describe(self, sense(holds)))
     }
     fn explain(&self, actual: &T) -> String {
-        text(self.explain_match(*actual))
+        text(self.explain_match(actual))
     }
 }
 
 impl<M: for<'a> Matcher<&'a str>> Expected<String, Text> for M {
     fn holds(&self, actual: &String) -> bool {
-        self.matches(actual.as_str()).is_match()
+        self.matches(&actual.as_str()).is_match()
     }
     fn describe(&self, holds: bool) -> String {
         text(Matcher::<&str>::describe(self, sense(holds)))
     }
     fn explain(&self, actual: &String) -> String {
-        text(self.explain_match(actual.as_str()))
+        text(self.explain_match(&actual.as_str()))
     }
 }
 
