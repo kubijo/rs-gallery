@@ -26,7 +26,8 @@ A play runs in three places: a [capture](#capturing-a-play), which keeps the pic
 A bare string is a label; `By` narrows by role, a label fragment or a value when that alone is ambiguous, and
 `By::button()`, `slider()`, `checkbox()`, `combo_box()` and `text_input()` start from a role, and `By::new().role(…)`
 from any other. A slider's number field has the slider's name, so a play means one of them by its role:
-`By::slider().label("Volume")`.
+`By::slider().label("Volume")`. What is in a composable [from Kotlin](kotlin.md#in-plays-and-snapshots) is found the
+same way.
 
 A gesture waits, a frame at a time, for exactly one widget to match, and fails naming what was on screen if none does;
 `set_wait_frames` sets how long, 60 frames by default. A play's frame is a 60th of a second of the scene's clock
@@ -59,9 +60,14 @@ would take the gesture instead.
 
 Each gesture is a fixed sequence of frames — a click is a move, a frame held still to see what lies under the pointer, a
 press, a release and a frame to settle — so a play draws the same frames on any machine. Drags ease in and out.
-`set_pace` sets how many frames drags, scrolls and typing take, and whether gestures aim off-centre: quick and dead
-centre by default, `Pace::showcase()` for a recording someone watches (at 60 fps, a drag in ¾ s, 20 characters a second,
-each gesture near its widget's middle at a point its label fixes).
+`set_pace` sets how many frames drags, scrolls and typing take, how many the scene rests after each gesture, and whether
+gestures aim off-centre: quick and dead centre by default, `Pace::showcase()` for a recording someone watches (at 60
+fps, a drag in ¾ s, 20 characters a second, ½ s of rest, each gesture near its widget's middle at a point its label
+fixes).
+
+Two clicks in a row are a double click at the default pace. At `Pace::showcase()` they are two single ones, as egui
+allows 0.3 s between them and the rest is longer: set `rest_frames: 0` for the pair.
+[Slowed in the window](#watching-a-play-in-the-window), they are two single ones at any pace.
 
 `step` names part of the script and takes the blame for any panic in it. `set_knob` holds its knob over whatever the
 recipe set. A held scene knob, the recipe's or the play's, refuses the scene's own `set`; a `set_knob` value that never
@@ -167,10 +173,11 @@ before it and Step. Resume, Step, a pause or a stop on the way there end the err
 
 A play is over in a second or two, too fast to follow, so the section's header has a slider to slow it by, its speed
 shown on hover: at a half, a quarter or an eighth each of the play's frames takes two, four or eight times as long, and
-the play rests before each gesture and at each step's end. Its clicks stay clicks, and it draws the frames it would at
-full speed. A click on the speed it reads, or a double click on the slider, goes back to full speed. The pace can be
-changed while a play is paused, or from the popped-out window as it goes. It is the window's alone and lasts as long as
-the window is open: a test, a capture and a recording run as they always did.
+the play rests before each gesture and at each step's end. The rest that `set_pace` puts after a gesture isn't slowed. A
+click stays a click, and the play draws the frames it would at full speed. A click on the speed it reads, or a double
+click on the slider, goes back to full speed. The pace can be changed while a play is paused, or from the popped-out
+window as it goes. It is the window's alone and lasts as long as the window is open: a test, a capture and a recording
+run as they always did.
 
 A live run is for watching and debugging; the headless run's verdict is the one that counts. At full speed a play's
 frame takes a 60th of a second of the window's clock on any display, as many of its frames as that is, so a scene that

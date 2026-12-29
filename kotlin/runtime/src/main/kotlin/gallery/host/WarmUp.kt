@@ -26,7 +26,7 @@ internal fun warmUp(): ByteArray {
             embed = "",
             args = emptyList(),
             pointers = emptyList(),
-            copies = false,
+            keys = emptyList(),
             room = room,
             fit = false,
             scale = 1f,

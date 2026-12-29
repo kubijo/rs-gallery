@@ -2,7 +2,9 @@
 //! see [`SceneCtx::compose_stage`](crate::SceneCtx::compose_stage).
 
 mod gradle;
+mod keys;
 pub(crate) mod mark;
+mod nodes;
 #[cfg(not(target_vendor = "apple"))]
 mod queue;
 mod runtimes;
@@ -22,10 +24,11 @@ use std::{
 
 use eframe::egui_wgpu::{RenderState, WgpuSetup, WgpuSetupExisting};
 use egui::emath::GuiRounding as _;
+use keys::Leaving;
 pub(crate) use vm::{Catalog, redraw};
 pub use wire::Value;
-use wire::{Arg, Canvas, Cursor, Event, Failure, Framebuffer, Image, Layout, Moment, Pointed};
-use wire::{Reply, Request, Size, Spot, Target, Turn};
+use wire::{Arg, Canvas, Cursor, Event, Failure, Focus, Framebuffer, Image, Layout, Moment};
+use wire::{Node, Pointed, Reply, Request, Size, Spot, Target, Turn};
 
 use crate::{GlLoader, Mask, Pointer, SceneRevision};
 use crate::{context::ScenePanic, crash, live, offscreen, offscreen::GlDeps, pass::WgpuDeps};
@@ -426,11 +429,20 @@ struct ComposeStage {
     /// Whether it last came to no size,
     /// and so to a hint that says so.
     empty: bool,
-    /// Whether the last press was on it.
-    pressed: bool,
     /// Where it was last told the pointer is,
     /// if over it or held by it.
     pointed: Option<Spot>,
+    nodes: Vec<Node>,
+    /// What has the keys on it, as Compose last said.
+    focus: Focus,
+    /// Where Compose takes them to be: it is told
+    /// when egui has them anywhere else.
+    /// Not `focus` for one that asks for them again
+    /// each time it is told that they are elsewhere.
+    told: Focus,
+    /// Whether it asked for them in the last frame,
+    /// not having them.
+    asked: bool,
 }
 
 impl Drop for ComposeStage {
@@ -508,8 +520,11 @@ impl Stages {
             pixels: None,
             failed: None,
             empty: false,
-            pressed: false,
             pointed: None,
+            nodes: Vec::new(),
+            focus: Focus::Elsewhere,
+            told: Focus::Elsewhere,
+            asked: false,
         });
         let shown = match &stage.failed {
             Some((_, failure)) => Err(failure.clone()),
@@ -566,7 +581,10 @@ impl ComposeStage {
         // Under the stage's own id. egui's would change
         // with the number of widgets before it, and a pointer
         // at rest on the image then counts as gone for a frame.
-        let mut response = ui.interact(rect, self.of.0, egui::Sense::click_and_drag());
+        //
+        // It takes no focus: what is on it does.
+        let sense = egui::Sense::CLICK | egui::Sense::DRAG;
+        let mut response = ui.interact(rect, self.of.0, sense);
         response.set_intrinsic_size(points);
         response.widget_info(|| {
             egui::WidgetInfo::labeled(egui::Role::Image, ui.is_enabled(), call.embed)
@@ -578,11 +596,29 @@ impl ComposeStage {
         let mut events = std::mem::take(&mut layout.events);
         let mut stale = layout.stale;
         let pointers = pointers(ui, &response, rect, size, call.mask, &mut self.pointed);
-        let copies = self.copies(ui, &response, &pointers);
-        if copies || !pointers.is_empty() {
+        // egui takes the keys off a node for a click
+        // of any button, as that is on the image.
+        let clicked = response.contains_pointer() && ui.input(|input| input.pointer.any_click());
+        let pressed = clicked
+            || pointers
+                .iter()
+                .any(|at| matches!(at, Pointed::Down(_) | Pointed::Up(_)));
+        let left = self.leave_to_press(ui, &response);
+        self.keep_for_escape(ui);
+        let had = self.focused(ui);
+        let keys = match had {
+            Focus::Elsewhere => Vec::new(),
+            Focus::On(_) | Focus::Whole => keys::typed(ui),
+        };
+        // It may have moved them on since it asked.
+        let kept = self.asked && had != Focus::Elsewhere && had == self.focus;
+        let confirmed = (kept && layout.focus != Focus::Elsewhere).then_some(layout.focus);
+        let given = confirmed.or((left || had != self.told).then_some(had));
+        if given.is_some() || !pointers.is_empty() || !keys.is_empty() {
             let moment = Moment {
+                focus: given,
                 pointers,
-                copies,
+                keys,
                 ..moment.clone()
             };
             layout = self.compose(ui.ctx(), moment)?;
@@ -596,6 +632,31 @@ impl ComposeStage {
             }
         }
         wake(ui, &layout);
+        keys::take(ui, &layout.taken);
+        let has = layout.focus;
+        // By itself it takes them from no widget of egui's:
+        // a menu that closes gives them back to its button.
+        let is_eguis = had == Focus::Elsewhere && ui.memory(|memory| memory.focused().is_some());
+        let moves = has != self.focus;
+        let follows = match given {
+            Some(Focus::Elsewhere) => false,
+            Some(Focus::On(_) | Focus::Whole) => true,
+            None => moves && !is_eguis,
+        };
+        let moved = ui.is_enabled() && (pressed || follows);
+        if given == Some(Focus::Elsewhere) && !moved {
+            self.told = Focus::Elsewhere;
+        } else if moved || moves {
+            self.told = has;
+        }
+        // One that asked for the keys is told in the next frame
+        // if it has them: a menu it opens takes them only then.
+        // Refused, it can still get them there, by a Tab that lands on it.
+        self.asked = moves && has != Focus::Elsewhere && !pressed && had == Focus::Elsewhere;
+        if self.asked {
+            ui.ctx().request_repaint();
+        }
+        self.show_nodes(ui, rect, had, has, moved);
         let (texture, uv) = self.paint(ui, targets, call.at, size, stale)?;
         ui.painter().image(texture, rect, uv, egui::Color32::WHITE);
         // The arrow is also what Compose has
@@ -607,38 +668,148 @@ impl ComposeStage {
         Ok(composed(Some(response), layout.callbacks, events))
     }
 
-    /// Whether a copy asked for in this frame is of what
-    /// is selected on it, rather than in a widget of egui's.
-    fn copies(&mut self, ui: &egui::Ui, response: &egui::Response, pointers: &[Pointed]) -> bool {
-        let elsewhere = |focused: &egui::Id| *focused != response.id;
-        let focused = ui.memory(|memory| memory.focused()).filter(elsewhere);
-        if pointers.iter().any(|at| matches!(at, Pointed::Down(_))) {
-            self.pressed = true;
-            // egui has it give the keys up for a click,
-            // and a drag that selects is none.
-            if let Some(focused) = focused {
-                ui.memory_mut(|memory| memory.surrender_focus(focused));
-            }
-        } else if focused.is_some()
-            || ui.input(|input| {
-                // Another button only counts elsewhere:
-                // a label's text can be selected with any.
-                let pointer = &input.pointer;
-                pointer.primary_pressed() || pointer.any_pressed() && !response.contains_pointer()
-            })
-        {
-            self.pressed = false;
+    /// The widget that has egui's focus
+    /// while `focus` has the keys on the stage.
+    fn widget(&self, focus: Focus) -> Option<egui::Id> {
+        match focus {
+            Focus::Elsewhere => None,
+            Focus::On(node) => Some(nodes::widget(self.of.0, node)),
+            Focus::Whole => Some(self.of.0.with("whole")),
         }
-        self.pressed && ui.input(|input| input.events.contains(&egui::Event::Copy))
+    }
+
+    /// What egui has the keys go to on the stage.
+    fn focused(&self, ui: &egui::Ui) -> Focus {
+        let focused = ui.memory(|memory| memory.focused());
+        // Asked first, as what has them may be gone from the nodes.
+        if focused == self.widget(self.focus) {
+            return self.focus;
+        }
+        let node = focused.and_then(|focused| nodes::of(self.of.0, &self.nodes, focused));
+        node.map_or(Focus::Elsewhere, Focus::On)
+    }
+
+    /// Have a press that isn't on `image` take the keys away,
+    /// and say whether there is one.
+    ///
+    /// egui waits for a click to do so, and a drag
+    /// that selects a label's text to copy is none.
+    fn leave_to_press(&self, ui: &egui::Ui, image: &egui::Response) -> bool {
+        let pressed = ui.input(|input| input.pointer.any_pressed());
+        let left = pressed && !image.contains_pointer();
+        if left && let Some(widget) = self.widget(self.focused(ui)) {
+            ui.memory_mut(|memory| memory.surrender_focus(widget));
+        }
+        left
+    }
+
+    /// Have the keys stay for an Escape, for Compose to be asked first.
+    ///
+    /// egui takes them away for one in the frame after they moved,
+    /// as a widget can't lock them until it has had them for a frame.
+    fn keep_for_escape(&self, ui: &egui::Ui) {
+        if let Some(widget) = self.widget(self.focus)
+            && ui.input(|input| input.key_pressed(egui::Key::Escape))
+        {
+            ui.memory_mut(|memory| {
+                if memory.focused().is_none() && memory.had_focus_last_frame(widget) {
+                    memory.request_focus(widget);
+                }
+            });
+        }
+    }
+
+    /// Lay what is on the stage over its image at `rect`,
+    /// and have egui agree with Compose on what `has` the keys,
+    /// in place of what `had` them, where that `moved`.
+    fn show_nodes(
+        &mut self,
+        ui: &mut egui::Ui,
+        rect: egui::Rect,
+        had: Focus,
+        has: Focus,
+        moved: bool,
+    ) {
+        use egui::FocusDirection::{Next, Previous};
+
+        let layer = ui.layer_id();
+        let (had, widget) = (self.widget(had), self.widget(has));
+        let leaving = had.and(widget).and_then(|widget| {
+            // egui has queued a Tab from when it had the keys.
+            ui.memory_mut(|memory| memory.move_focus(egui::FocusDirection::None));
+            keys::leaving(ui).map(|leaving| (leaving, widget))
+        });
+        let leave_by = |ui: &egui::Ui, widget, direction| {
+            ui.memory_mut(|memory| {
+                // From here, though another had it as the frame began.
+                memory.request_focus(widget);
+                memory.move_focus(direction);
+                memory.interested_in_focus(widget, layer);
+            });
+        };
+        // egui goes back to the widget added last,
+        // and on to the one added next.
+        if let Some((Leaving::Previous, widget)) = leaving {
+            leave_by(ui, widget, Previous);
+        }
+        // So it does past a node that Tab came to,
+        // and that Compose refused the keys.
+        let refused = had.is_some() && widget.is_none();
+        let via = ui.memory(|memory| memory.focused_via());
+        if let Some(via @ (Next | Previous)) = via.filter(|_| refused) {
+            ui.memory_mut(|memory| memory.move_focus(via));
+            // egui goes back only as the next frame begins.
+            ui.ctx().request_repaint();
+        }
+        let over = nodes::Over {
+            stage: self.of.0,
+            image: rect,
+        };
+        over.add(ui, &self.nodes);
+        // A list that scrolls has other nodes where the last were.
+        ui.ctx().allow_widget_id_changes_in(rect);
+        if has == Focus::Whole {
+            let sense = egui::Sense::focusable_noninteractive();
+            ui.interact(rect, self.of.0.with("whole"), sense);
+        }
+        ui.memory_mut(|memory| match (widget, had) {
+            (Some(widget), _) if moved => memory.request_focus(widget),
+            (None, Some(had)) if moved => memory.surrender_focus(had),
+            _ => {}
+        });
+        match leaving {
+            Some((Leaving::Next, widget)) => leave_by(ui, widget, Next),
+            Some((Leaving::Dropped, widget)) => {
+                ui.memory_mut(|memory| memory.surrender_focus(widget));
+            }
+            Some((Leaving::Previous, _)) | None => {}
+        }
+        if let Some(widget) = widget {
+            // Which of these keys it takes, Compose says.
+            let every = egui::EventFilter {
+                tab: true,
+                horizontal_arrows: true,
+                vertical_arrows: true,
+                escape: true,
+            };
+            ui.memory_mut(|memory| memory.set_focus_lock_filter(widget, every));
+        }
+        self.focus = has;
+        if self.focused(ui) != self.told {
+            ui.ctx().request_repaint();
+        }
     }
 
     /// Its layout in `moment`, once the links it followed
     /// and the text it copied are egui's to deal with.
-    fn compose(&self, ctx: &egui::Context, moment: Moment) -> Result<Layout, Failure> {
+    fn compose(&mut self, ctx: &egui::Context, moment: Moment) -> Result<Layout, Failure> {
         let stage = self.id;
         let moment = Moment { stage, ..moment };
         match self.host.ask(&Request::Compose(moment), None)? {
             Reply::Composed(mut layout) => {
+                if let Some(nodes) = layout.nodes.take() {
+                    self.nodes = nodes;
+                }
                 for link in layout.links.drain(..) {
                     ctx.open_url(egui::OpenUrl::same_tab(link));
                 }
@@ -756,8 +927,9 @@ fn moment(ui: &egui::Ui, call: &Call<'_>) -> Moment {
         stage: 0,
         embed: call.embed.to_owned(),
         args: call.args.0.clone(),
+        focus: None,
         pointers: Vec::new(),
-        copies: false,
+        keys: Vec::new(),
         room,
         fit: call.fit,
         scale,

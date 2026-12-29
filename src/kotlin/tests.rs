@@ -1,6 +1,8 @@
 //! Stages over a host that is no JVM: it answers
 //! as it is told, and keeps what it was asked.
 
+mod focus;
+
 use std::{
     cell::{Cell, RefCell},
     collections::VecDeque,
@@ -13,7 +15,10 @@ use std::{
 
 use egui_kittest::{Harness, kittest::Queryable as _};
 
-use super::{wire::Pointed::*, *};
+use super::{
+    wire::{Area, Held, Keyed, Pointed::*, Press, Range, Role, Toggled},
+    *,
+};
 use crate::{SceneCtx, Stage, StageSpec};
 
 const SIDE: u32 = 40;
@@ -40,7 +45,44 @@ fn still() -> Layout {
         cursor: Cursor::Arrow,
         stale: false,
         scrolled: false,
+        taken: Vec::new(),
+        focus: Focus::Elsewhere,
+        nodes: None,
         wakes: None,
+    }
+}
+
+/// One that can have the keys, along
+/// the top left of its stage.
+fn node(id: i32, role: Role, label: &str) -> Node {
+    let bounds = Area {
+        left: 4,
+        top: 4,
+        right: 24,
+        bottom: 14,
+    };
+    Node {
+        id,
+        role,
+        label: Some(label.to_owned()),
+        description: None,
+        value: None,
+        range: None,
+        toggled: None,
+        selected: None,
+        disabled: false,
+        fixed: false,
+        focusable: true,
+        bounds,
+        shown: bounds,
+        children: Vec::new(),
+    }
+}
+
+fn press(key: &str) -> Press {
+    Press {
+        key: key.to_owned(),
+        held: Vec::new(),
     }
 }
 
@@ -94,13 +136,13 @@ impl Host for Stub {
     }
 }
 
-/// A scene over `stub`, drawn a frame at a time.
+/// A scene over `host`, drawn a frame at a time.
 fn scene<'a>(
-    stub: &'static Stub,
+    host: &'static dyn Host,
     mut scene: impl FnMut(&mut SceneCtx<'_>, &mut egui::Ui) + 'a,
 ) -> Harness<'a> {
     let mut stages = Stages {
-        host: stub,
+        host,
         kept: HashMap::new(),
         in_window: true,
     };
@@ -376,79 +418,6 @@ fn links_a_composable_follows_are_eguis_to_open() {
     let both = vec![following(&["before the pointer"]), following(&["under it"])];
     let both = opened(&mut harness, both);
     assert_eq!(both, ["before the pointer", "under it"]);
-}
-
-#[test]
-fn a_copy_is_of_the_stage_pressed_last() {
-    let stub = Stub::answering([]);
-    let mut harness = scene(stub, |ctx, ui| {
-        let _ = ctx.compose_stage(ui, Stage::Fit, "first", Args::new());
-        let _ = ctx.compose_stage(ui, Stage::Fit, "second", Args::new());
-        let _ = ui.button("egui's");
-        ui.add(egui::Label::new("a label").selectable(true));
-    });
-    let copied_from = |harness: &mut Harness<'_>| {
-        stub.take();
-        harness.event(egui::Event::Copy);
-        harness.step();
-        let asked = stub.take();
-        let copies = moments(&asked).into_iter().filter(|moment| moment.copies);
-        copies
-            .map(|moment| moment.embed.clone())
-            .collect::<Vec<_>>()
-    };
-    let press = |harness: &mut Harness<'_>, label: &str| {
-        let at = harness.get_by_label(label).rect().center();
-        harness.event(egui::Event::PointerMoved(at));
-        harness.step();
-        for pressed in [true, false] {
-            harness.event(primary(at, pressed));
-            harness.step();
-        }
-    };
-    assert_eq!(copied_from(&mut harness), [""; 0], "nothing pressed");
-    for embed in ["first", "second"] {
-        press(&mut harness, embed);
-        assert_eq!(copied_from(&mut harness), [embed]);
-        assert_eq!(copied_from(&mut harness), [embed], "again");
-    }
-    harness.get_by_label("egui's").focus();
-    harness.step();
-    assert_eq!(copied_from(&mut harness), [""; 0], "egui's has the keys");
-    press(&mut harness, "first");
-    press(&mut harness, "egui's");
-    assert_eq!(copied_from(&mut harness), [""; 0], "pressed elsewhere");
-
-    harness.get_by_label("egui's").focus();
-    harness.step();
-    let start = harness.get_by_label("first").rect().center();
-    for event in [
-        egui::Event::PointerMoved(start),
-        primary(start, true),
-        egui::Event::PointerMoved(start + egui::vec2(15.0, 0.0)),
-        primary(start + egui::vec2(15.0, 0.0), false),
-    ] {
-        harness.event(event);
-        harness.step();
-    }
-    let selected = copied_from(&mut harness);
-    assert_eq!(selected, ["first"], "a drag takes the keys");
-
-    let secondary = |pos| egui::Event::PointerButton {
-        pos,
-        button: egui::PointerButton::Secondary,
-        pressed: true,
-        modifiers: egui::Modifiers::NONE,
-    };
-    for (label, expected) in [("first", vec!["first"]), ("a label", vec![])] {
-        let at = harness.get_by_label(label).rect().center();
-        harness.event(egui::Event::PointerMoved(at));
-        harness.step();
-        harness.event(secondary(at));
-        harness.step();
-        let copied = copied_from(&mut harness);
-        assert_eq!(copied, expected, "a right click on {label}");
-    }
 }
 
 #[test]
@@ -1027,6 +996,8 @@ fn every_message_is_as_kotlins_tests_have_it() {
     struct Messages {
         requests: Vec<Request>,
         replies: Vec<Reply>,
+        /// What a [`Press`] can name.
+        keys: Vec<String>,
     }
 
     let path = concat!(
@@ -1036,6 +1007,10 @@ fn every_message_is_as_kotlins_tests_have_it() {
     let messages = Messages {
         requests: every_request(),
         replies: every_reply(),
+        keys: egui::Key::ALL
+            .iter()
+            .map(|key| key.name().to_owned())
+            .collect(),
     };
     let mut written = serde_json::to_string_pretty(&messages).expect("JSON");
     written.push('\n');
@@ -1065,6 +1040,25 @@ fn every_value() -> Vec<Value> {
         Value::Colour(0xFF2F_6FDE),
         Value::Default,
     ]
+}
+
+/// A node with something to say in every field.
+fn every_word() -> Node {
+    Node {
+        description: Some("in seconds".to_owned()),
+        value: Some("half a minute".to_owned()),
+        range: Some(Range {
+            value: 30.5,
+            min: 0.0,
+            max: 60.0,
+        }),
+        toggled: Some(Toggled::Mixed),
+        selected: Some(false),
+        disabled: true,
+        fixed: true,
+        children: vec![node(3, Role::Label, "Timeout")],
+        ..node(i32::MIN, Role::Slider, "Timeout")
+    }
 }
 
 fn every_request() -> Vec<Request> {
@@ -1097,7 +1091,18 @@ fn every_request() -> Vec<Request> {
                 Leave,
                 Scroll(Turn { at: spot, by: spot }),
             ],
-            copies: true,
+            focus: Some(Focus::On(i32::MAX)),
+            keys: vec![
+                Keyed::Down(Press {
+                    key: "Tab".to_owned(),
+                    held: vec![Held::Ctrl, Held::Meta, Held::Alt, Held::Shift],
+                }),
+                Keyed::Up(press("A")),
+                Keyed::Typed("ž\u{1F980}".to_owned()),
+                Keyed::Copy,
+                Keyed::Cut,
+                Keyed::Paste("two\n\"lines\"".to_owned()),
+            ],
             room: size,
             fit: true,
             scale: 1.5,
@@ -1125,7 +1130,14 @@ fn every_reply() -> Vec<Reply> {
         copied: Some("two\n\"lines\"".to_owned()),
         cursor: Cursor::NorthEast,
         stale: true,
+        taken: vec![true, false],
+        focus: Focus::On(-1),
+        nodes: Some(vec![every_word(), node(2, Role::Group, "")]),
         wakes: Some(0.25),
+        ..still()
+    };
+    let selecting = Layout {
+        focus: Focus::Whole,
         ..still()
     };
     let failure = Failure {
@@ -1134,6 +1146,7 @@ fn every_reply() -> Vec<Reply> {
     };
     vec![
         Reply::Composed(layout),
+        Reply::Composed(selecting),
         Reply::Composed(still()),
         Reply::Done,
         Reply::Failed(failure),

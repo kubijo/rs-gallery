@@ -43,7 +43,8 @@ fn a_callback_writes_a_knob(p: &mut Play) -> PlayResult {
 #[play(knobs)]
 fn a_disabled_button_is_not_pressed(p: &mut Play) -> PlayResult {
     p.set_knob("enabled", false);
-    p.click("primary-button")?;
+    p.expect("Save").to_be_disabled()?;
+    p.click("Save")?;
     p.idle(5)?;
     p.expect("pressed 0×").to_exist()
 }

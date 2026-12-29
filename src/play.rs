@@ -429,6 +429,10 @@ pub(crate) trait PlayDriver {
     /// or among the characters a `fill` types, what the user does while paused would break it.
     fn gesture(&mut self, _going: bool) {}
 
+    /// The rest after a gesture begins (`going`) or ends.
+    /// A live run never slows it: it is long enough to follow as it is.
+    fn rest(&mut self, _going: bool) {}
+
     /// The play's log entry `index` began, or ended as `entry` now says.
     fn logged(&mut self, index: usize, entry: &Entry);
 
@@ -828,6 +832,8 @@ pub struct Pace {
     pub scroll_frames: u32,
     /// Frames each typed character takes; 0 types the whole text in one.
     pub frames_per_char: u32,
+    /// Frames the scene runs on after each gesture, for a watcher to follow.
+    pub rest_frames: u32,
     /// Whether pointer gestures aim off a widget's middle, at a point its label fixes.
     pub off_centre: bool,
 }
@@ -838,6 +844,7 @@ impl Default for Pace {
             drag_frames: DRAG_FRAMES,
             scroll_frames: SCROLL_FRAMES,
             frames_per_char: 0,
+            rest_frames: 0,
             off_centre: false,
         }
     }
@@ -845,13 +852,16 @@ impl Default for Pace {
 
 impl Pace {
     /// About as a person goes, at 60 frames a second:
-    /// a drag in ¾ s, a scroll in ⅓ s, 20 characters a second, and aimed off-centre.
+    /// a drag in ¾ s, a scroll in ⅓ s, 20 characters a second,
+    /// ½ s of rest after each gesture, and aimed off-centre.
+    /// A recording of it needs no `hold`.
     #[must_use]
     pub const fn showcase() -> Self {
         Self {
             drag_frames: 45,
             scroll_frames: 20,
             frames_per_char: 3,
+            rest_frames: 30,
             off_centre: true,
         }
     }
@@ -1438,7 +1448,12 @@ impl Play<'_> {
         self.driver.gesture(true);
         let done = self.entered(What::Gesture { label }, at, body);
         self.driver.gesture(false);
-        done
+        done?;
+        // Once the gesture is over, as a live run can't pause within one.
+        self.driver.rest(true);
+        let rested = (0..self.pace.rest_frames).try_for_each(|_| self.frame(Vec::new()));
+        self.driver.rest(false);
+        rested.map_err(|error| error.located(at))
     }
 
     /// Move the pointer onto `at`, which `by` found, and follow the widget until it stays put,

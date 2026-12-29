@@ -1,0 +1,23 @@
+[
+  {
+    "role": "Image",
+    "label": "address",
+    "children": [
+      {
+        "role": "TextInput",
+        "label": "Name",
+        "value": "Ada"
+      },
+      {
+        "role": "TextInput",
+        "label": "Town",
+        "value": "Turin"
+      },
+      {
+        "role": "Button",
+        "label": "Save",
+        "focused": true
+      }
+    ]
+  }
+]

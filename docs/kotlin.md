@@ -105,9 +105,16 @@ and its port. One a play clicks isn't opened.
 Over a composable the pointer looks as Compose has it, such as a hand over a link or as `Modifier.pointerHoverIcon`
 says.
 
-Text in a `SelectionContainer` is selected by dragging over it, and the usual shortcut copies it from the stage you
-pressed last. What a composable puts on `LocalClipboard` itself goes on yours too, as text, though it can't read what is
-there; the older `LocalClipboardManager` does nothing. While a play runs in the window, no composable copies.
+Text in a `SelectionContainer` is selected by dragging over it, and copied, as text in a field is, by the usual
+shortcut. What a composable puts on `LocalClipboard` itself goes on yours too, as text, but it always finds that empty;
+the older `LocalClipboardManager` does nothing. While a play runs in the window, no composable copies.
+
+The keys go to the component you click. From there Tab goes on to the next, and after the composable's last to the
+scene's next widget. A field of several lines types the tab, and Ctrl+Tab leaves it. In the window, Tab goes on that way
+from a stage or a text field alone; from anywhere else it [changes the scene](scenes.md#keyboard-ownership). Escape
+closes a menu or a dialog of the composable's.
+
+A composable that opens a menu or asks for the focus by itself doesn't take the keys from a widget of egui's.
 
 State belongs to the call's place among the scene's `compose_stage`, `offscreen` and `render_pass` calls. When a scene
 leaves one out, the next one takes its place, and its state too if both show the same composable.
@@ -117,6 +124,29 @@ scrolls, `fillMaxHeight()` then has nothing to fill: for a divider as tall as it
 `Modifier.height(IntrinsicSize.Min)`, or the stage a size. One that itself scrolls up and down, such as a `LazyColumn`,
 fails there and needs a stage with a size, as Compose won't scroll what has no limit to its height. For a composable
 that adapts to its window, that room is the window.
+
+## In plays and snapshots
+
+A [play](plays.md) finds what is in a composable as it finds egui's own widgets, and an
+[AccessKit snapshot](snapshots.md#comparing-what-a-scene-says) has it too:
+
+```rust
+#[play(address)]
+fn is_filled_and_saved(p: &mut Play) -> PlayResult {
+    p.fill("Name", "Ada")?;
+    p.press("Tab")?;
+    p.expect("Save").to_be_focused()?;
+    p.press("Enter")?;
+    p.expect_action("saved Ada")
+}
+```
+
+A component goes by what Compose tells assistive technology of it: its text, else its `contentDescription`, with its
+role, value and state. One that says nothing, such as a `Canvas`, is found once it has a
+`Modifier.semantics { contentDescription = "…" }`. A Material field goes by its label, and by its placeholder after that
+while it shows, for which there is `By::text_input().label_contains("Name")`.
+
+The composable as a whole is an image by the name it is embedded under, for a play to click or scroll in the middle of.
 
 ## How it is drawn
 
@@ -164,9 +194,11 @@ report says when a crash was probably one, if the JVM was running.
 
 ## Limits
 
-- **Keys** don't reach a composable, other than to copy, and of the pointer's buttons only the primary one does.
+- **Input methods**, as for Japanese, don't write into a field, nor on macOS does an accent typed with a key of its own.
+- **Of the pointer's buttons** only the primary one reaches a composable.
+- **A screen reader** reads what is in a composable and moves the focus there, but can't press or change it.
 - **A cursor made from an image** fails its stage with a `HeadlessException`, as the JVM runs without a desktop.
-- **A play** sees a composable as one widget, by the name it is embedded under, and not what is inside.
+- **A play** that clicks what a menu or a dialog of Compose's covers clicks that instead, and isn't told.
 - **`--hot`** doesn't watch the module: use **Restart gallery** after changing it.
 - **Popups and dialogs** are cut off at the stage's edge, and a `Stage::Fit` doesn't grow for them. One with nothing but
   a dialog comes to 0×0: give it a size. On a `Stage::Fit`, a list in one that is open from the first frame starts no

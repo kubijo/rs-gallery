@@ -448,6 +448,82 @@ fn pause_after_a_step(harness: &mut Shell) {
     harness.run_steps(2);
 }
 
+fn counts_and_rests_long(p: &mut Play<'_>) -> PlayResult {
+    p.set_pace(crate::play::Pace {
+        rest_frames: 100_000,
+        ..crate::play::Pace::default()
+    });
+    p.click("Count")
+}
+
+#[test]
+fn a_play_pauses_while_it_rests_after_a_gesture() {
+    let mut harness = shell(vec![entry("counts_and_rests_long", counts_and_rests_long)]);
+    let plays = &mut harness.state_mut().state.plays;
+    plays.run(KEY, "counts_and_rests_long");
+    until(&mut harness, |harness| {
+        harness.query_by_label("1 clicked").is_some()
+    });
+    // Past the click's own last frames, which a pause waits for.
+    let drawn = harness.state().state.plays.spans().len();
+    until(&mut harness, |harness| {
+        let plays = &harness.state().state.plays;
+        assert!(plays.finished().is_none(), "it rests");
+        plays.spans().len() > drawn + 10
+    });
+    harness.state().state.plays.pause();
+    until(&mut harness, |harness| harness.state().state.plays.paused());
+    harness.state().state.plays.stop();
+    until_over(&mut harness);
+}
+
+fn counts_twice_and_rests(p: &mut Play<'_>) -> PlayResult {
+    p.set_pace(crate::play::Pace {
+        rest_frames: 10,
+        ..crate::play::Pace::default()
+    });
+    p.click("Count")?;
+    p.click("Count")
+}
+
+#[test]
+fn a_slowed_play_rests_as_long_after_a_gesture_as_at_full_speed() {
+    let run_at = |slow: u32| {
+        let mut harness = shell(vec![entry(
+            "counts_twice_and_rests",
+            counts_twice_and_rests,
+        )]);
+        harness.state().state.plays.slow(slow);
+        harness
+            .state_mut()
+            .state
+            .plays
+            .run(KEY, "counts_twice_and_rests");
+        until_over(&mut harness);
+        let plays = &harness.state().state.plays;
+        let finished = plays.finished().expect("over");
+        assert!(finished.failure.is_none());
+        let window_frame = f64::from(1.0 / SHELL_HZ);
+        let at_full_speed = |span: &Option<crate::live::Span>| {
+            span.is_some_and(|span| span.to_last < window_frame / 2.0)
+        };
+        let quick = plays
+            .spans()
+            .iter()
+            .filter(|span| at_full_speed(span))
+            .count();
+        (finished.frames, quick)
+    };
+    let (own, _) = run_at(1);
+    let (slowed_own, quick) = run_at(8);
+    assert_eq!(slowed_own, own, "the play draws the frames it always did");
+    assert_eq!(
+        quick,
+        2 * 10,
+        "its two rests, and nothing else, at full speed"
+    );
+}
+
 #[test]
 fn paused_a_play_draws_nothing_and_a_step_runs_exactly_one_more() {
     let mut harness = shell(vec![entry("counts_in_three_steps", counts_in_three_steps)]);

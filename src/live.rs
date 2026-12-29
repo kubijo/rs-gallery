@@ -220,6 +220,7 @@ impl Bridge {
                     pointer: None,
                     modifiers: egui::Modifiers::NONE,
                     gestures: 0,
+                    resting: false,
                     frames: 0,
                     failed: None,
                 };
@@ -1501,6 +1502,8 @@ pub(crate) struct LiveDriver {
     /// How many gestures are going on, nested;
     /// a pause waits for none to be.
     gestures: u32,
+    /// Whether the play rests after a gesture, by its own pace.
+    resting: bool,
     /// The frames the play has drawn, as it counts them,
     /// for a run it couldn't count to the end.
     frames: u32,
@@ -1578,12 +1581,18 @@ impl LiveDriver {
     }
 
     /// Draw idle frames until the play's frame has taken its span of the window's clock:
-    /// one frame at 60 Hz, two at 120 Hz, more slowed. The span is read anew each frame,
-    /// as a reader may change the pace, and ends at the frame starting nearest it.
+    /// one frame at 60 Hz, two at 120 Hz, more slowed, except in the rest after a gesture.
+    /// The span is read anew each frame, as a reader may change the pace,
+    /// and ends at the frame starting nearest it.
     /// Each is taken in turn, as a frame's tree is told by what changed since the last.
     /// Whether it was paced: a replay on its way to a step is not.
     fn pace(&mut self, pacing: &mut Pacing) -> Result<bool, String> {
-        while let Some(span) = self.bridge.span() {
+        while let Some(slowed) = self.bridge.span() {
+            let span = if self.resting {
+                f64::from(crate::play::PLAY_FRAME_SECONDS)
+            } else {
+                slowed
+            };
             if pacing.spanned(span) {
                 return Ok(true);
             }
@@ -1812,6 +1821,10 @@ impl PlayDriver for LiveDriver {
             // while still going on, too soon to pause.
             self.park_here();
         }
+    }
+
+    fn rest(&mut self, going: bool) {
+        self.resting = going;
     }
 
     fn logged(&mut self, index: usize, entry: &Entry) {
@@ -2136,6 +2149,7 @@ mod tests {
             pointer: Some(INSIDE),
             modifiers,
             gestures: 0,
+            resting: false,
             frames: 0,
             failed: None,
         }
