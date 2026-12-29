@@ -1,4 +1,4 @@
-# `just demo::embeds`: composables as they are, and two recorded.
+# `just demo::embeds`: composables as they are, and some recorded.
 # No `out`: the check passes one per renderer under .tmp/embeds/.
 report = "report.json"
 size = "400x300"
@@ -40,6 +40,18 @@ name = "button-pressed"
 scene = "compose_button::Knobs"
 play = "a_callback_writes_a_knob"
 record = { fps = 30, format = "mp4" }
+
+[[shot]]
+name = "form-filled"
+scene = "compose_keyboard::Fields"
+play = "tab_goes_through_the_stage_and_on"
+record = { fps = 60, hold = 0, format = "mp4" }
+
+[[shot]]
+name = "menu-used"
+scene = "compose_keyboard::Menu"
+play = "a_menu_is_used_by_keyboard"
+record = { fps = 60, hold = 0, format = "mp4" }
 
 [[shot]]
 name = "list-scrolled"

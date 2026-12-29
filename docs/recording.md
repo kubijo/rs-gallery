@@ -44,6 +44,9 @@ machine renders. egui's own animations and the text cursor's blink, off for stil
 A play clicks in a couple of frames, too fast to follow, so its recording pauses on each step's last frame for `hold`
 seconds (`--record-hold`). The pause is only in the file: the play draws the same frames whether it records or not.
 
+That stops animations too. To keep them going, have the play rest instead, as `Pace::showcase()` does after each gesture
+([plays](plays.md)), and record it with `record = { fps = 60, hold = 0 }`. Only a `glide` still stops them.
+
 A gesture moves the pointer in one frame, so it jumps between widgets. With `glide` on, the recording first glides it
 there along a slight arc, over the scene as it stands, taking time by distance (`glide_speed`, within `glide_time`),
 then rests `glide_dwell` seconds before it presses, types or scrolls. Drags and the first pointer don't glide. Only the

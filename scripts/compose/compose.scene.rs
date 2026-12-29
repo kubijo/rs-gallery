@@ -43,14 +43,15 @@ fn list(ctx: &mut SceneCtx, ui: &mut Ui) {
 fn a_knob_goes_round_through_kotlin(p: &mut Play) -> PlayResult {
     p.click("setting")?;
     p.expect("it is on").to_exist()?;
-    p.click("setting")?;
+    p.expect("Wi-Fi").to_be_checked()?;
+    p.click("Wi-Fi")?;
     p.expect("it is off").to_exist()
 }
 
 /// The JVM has no desktop to open a link on, and throws if asked.
 #[play(link)]
 fn a_click_on_a_link_breaks_nothing(p: &mut Play) -> PlayResult {
-    p.click("link")?;
+    p.click("rs-gallery")?;
     p.idle(5)
 }
 

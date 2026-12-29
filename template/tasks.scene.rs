@@ -231,11 +231,9 @@ fn tours_the_board(p: &mut Play) -> PlayResult {
     })
 }
 
-/// Drag `card` onto the middle of the column headed `column`,
-/// then let the column's highlight fade before the step's pause holds a frame.
+/// Drag `card` onto the middle of the column headed `column`.
 fn move_card(p: &mut Play, card: &str, column: &str) -> PlayResult {
     let from = p.get(card).rect.center();
     let to = p.get(format!("{column} cards").as_str()).rect.center();
-    p.drag(card, to - from)?;
-    p.idle(15)
+    p.drag(card, to - from)
 }

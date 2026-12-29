@@ -867,6 +867,41 @@ fn a_key_that_moves_to_another_knob_fails_rather_than_set_both() {
 }
 
 #[test]
+fn a_scene_that_breaks_as_the_play_rests_is_blamed_on_the_gesture_before() {
+    static AT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    fn breaks_later(_: &mut SceneCtx<'_>, ui: &mut egui::Ui) {
+        let id = ui.make_persistent_id("frames left");
+        if ui.button("open").clicked() {
+            ui.data_mut(|data| data.insert_temp(id, 10_u32));
+        }
+        if let Some(left) = ui.data_mut(|data| data.get_temp::<u32>(id)) {
+            assert!(left > 0, "broke by itself");
+            ui.data_mut(|data| data.insert_temp(id, left - 1));
+        }
+    }
+    fn scene(ctx: &mut SceneCtx<'_>, ui: &mut egui::Ui) {
+        crate::__run_scene(ctx, ui, "scene", breaks_later);
+    }
+    fn rests(p: &mut Play<'_>) -> PlayResult {
+        p.set_pace(crate::play::Pace {
+            rest_frames: 30,
+            ..crate::play::Pace::default()
+        });
+        AT.store(line!() + 1, std::sync::atomic::Ordering::Relaxed);
+        p.click("open")
+    }
+    let failed = failed_shot(scene, "breaks_as_it_rests", rests);
+    assert!(reason(&failed).contains("broke by itself"), "{failed}");
+    let line = AT.load(std::sync::atomic::Ordering::Relaxed);
+    assert!(
+        failed["at"]
+            .as_str()
+            .is_some_and(|at| at.starts_with(&format!("src/play_tests.rs:{line}:"))),
+        "points at the click, line {line}: {failed}"
+    );
+}
+
+#[test]
 fn a_play_ending_with_its_knob_hidden_does_not_let_the_settle_move_the_key() {
     fn shown_shadowed(ctx: &mut SceneCtx<'_>, _: &mut egui::Ui) {
         ctx.slider("max", 1.0, 0.0, 10.0, 1.0);
@@ -1259,13 +1294,14 @@ fn a_plays_pace_sets_how_many_frames_its_drags_scrolls_and_typing_take() {
             drag_frames: 30,
             scroll_frames: 12,
             frames_per_char: 2,
+            rest_frames: 4,
             off_centre: false,
         });
         gestures(p)?;
         p.expect_action("field a")?;
         p.expect_action("field ab")
     }
-    // How many frames each gesture of `run` took, by its label.
+    // How many frames from each gesture of `run` to what came next, by its label.
     let spans = |name: &'static str, run: PlayFn| {
         let (manifest, plays) = catalog(pad_and_field, &[(name, run)]);
         let dir = scratch(name);
@@ -1284,12 +1320,12 @@ fn a_plays_pace_sets_how_many_frames_its_drags_scrolls_and_typing_take() {
             .expect("a log")
             .clone();
         let span = |label: &str| {
-            let entry = log
+            let at = log
                 .iter()
-                .find(|entry| entry["label"] == label)
+                .position(|entry| entry["label"] == label)
                 .unwrap_or_else(|| panic!("no `{label}` in {log:#?}"));
-            entry["frames"][1].as_u64().expect("an end")
-                - entry["frames"][0].as_u64().expect("a start")
+            let start = |at: usize| log[at]["frames"][0].as_u64().expect("a start");
+            start(at + 1) - start(at)
         };
         [
             span(r#"drag "pad""#),
@@ -1306,9 +1342,9 @@ fn a_plays_pace_sets_how_many_frames_its_drags_scrolls_and_typing_take() {
     );
     assert_eq!(
         spans("paced", paced),
-        [35, 15, 7, 1, 10],
+        [39, 19, 11, 5, 14],
         "paced: 30 moves, 12 wheel steps and 2 frames a character, typed or filled; \
-         no text, no frames of it"
+         no text, no frames of it; and 4 frames of rest after each"
     );
 }
 

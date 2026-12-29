@@ -51,6 +51,7 @@ import androidx.compose.ui.platform.LocalClipboard
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.platform.UriHandler
+import androidx.compose.ui.platform.awtClipboard
 import androidx.compose.ui.platform.registerSkikoComposeImplementation
 import androidx.compose.ui.text.LinkAnnotation
 import androidx.compose.ui.text.buildAnnotatedString
@@ -72,6 +73,8 @@ import gallery.wire.Arg
 import gallery.wire.Canvas
 import gallery.wire.Cursor
 import gallery.wire.Event
+import gallery.wire.Focus
+import gallery.wire.Keyed
 import gallery.wire.Layout
 import gallery.wire.Moment
 import gallery.wire.Pointed
@@ -89,6 +92,7 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertIs
 import kotlin.test.assertNotEquals
+import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.fail
 import java.awt.Cursor as JavaCursor
@@ -278,6 +282,7 @@ internal fun moment(
     seconds: Double = 0.0,
     args: List<Arg> = emptyList(),
     pointers: List<Pointed> = emptyList(),
+    keys: List<Keyed> = emptyList(),
     animates: Boolean = true,
 ): Moment {
     registerSkikoComposeImplementation()
@@ -286,7 +291,7 @@ internal fun moment(
         embed = "",
         args = args,
         pointers = pointers,
-        copies = false,
+        keys = keys,
         room = Size(100u, 100u),
         fit = true,
         scale = 1f,
@@ -437,16 +442,21 @@ class StageTest {
     @Test
     fun `a copy is of the text a drag selected`() {
         stage("selectable").use { stage ->
-            fun copied(vararg pointers: Pointed, copies: Boolean = true) =
-                stage.compose(moment(pointers = pointers.toList()).copy(copies = copies)).copied
+            fun copied() = stage.compose(moment(keys = listOf(Keyed.Copy))).copied
             assertNull(copied(), "nothing is selected")
             val (start, end) = Spot(1f, 5f) to Spot(99f, 5f)
-            assertNull(
-                copied(Pointed.Move(start), Pointed.Down(start), Pointed.Move(end), copies = false),
-            )
-            assertNull(copied(Pointed.Up(end), copies = false), "nothing asked for it")
+            val drag =
+                listOf(
+                    Pointed.Move(start),
+                    Pointed.Down(start),
+                    Pointed.Move(end),
+                    Pointed.Up(end),
+                )
+            val dragged = drag.map { stage.compose(moment(pointers = listOf(it))) }
+            assertEquals(List(4) { null }, dragged.map { it.copied }, "nothing asked for it")
+            assertEquals<Focus>(Focus.Whole, dragged.last().focus)
             assertEquals("Ada Lovelace", copied())
-            assertNull(copied(copies = false), "once")
+            assertNull(stage.compose(moment()).copied, "once")
         }
     }
 
@@ -472,6 +482,9 @@ class StageTest {
             woken = 0
             val clipboard = seen.last() as Clipboard
             runBlocking { clipboard.setClipEntry(ClipEntry(StringSelection("Ada"))) }
+            assertNull(runBlocking { clipboard.getClipEntry() }, "it is the user's to read")
+            val own = assertNotNull(clipboard.awtClipboard, "one of the stage's, not the system's")
+            assertNull(own.getContents(null))
             assertEquals(1, woken)
             assertEquals("Ada", stage.compose(moment()).copied)
         }

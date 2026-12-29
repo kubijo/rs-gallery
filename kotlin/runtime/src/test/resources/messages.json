@@ -76,6 +76,10 @@
             }
           }
         ],
+        "focus": {
+          "type": "On",
+          "content": 2147483647
+        },
         "pointers": [
           {
             "type": "Move",
@@ -118,7 +122,41 @@
             }
           }
         ],
-        "copies": true,
+        "keys": [
+          {
+            "type": "Down",
+            "content": {
+              "key": "Tab",
+              "held": [
+                "Ctrl",
+                "Meta",
+                "Alt",
+                "Shift"
+              ]
+            }
+          },
+          {
+            "type": "Up",
+            "content": {
+              "key": "A",
+              "held": []
+            }
+          },
+          {
+            "type": "Typed",
+            "content": "ž🦀"
+          },
+          {
+            "type": "Copy"
+          },
+          {
+            "type": "Cut"
+          },
+          {
+            "type": "Paste",
+            "content": "two\n\"lines\""
+          }
+        ],
         "room": {
           "width": 640,
           "height": 4294967295
@@ -253,6 +291,99 @@
         "cursor": "NorthEast",
         "stale": true,
         "scrolled": false,
+        "taken": [
+          true,
+          false
+        ],
+        "focus": {
+          "type": "On",
+          "content": -1
+        },
+        "nodes": [
+          {
+            "id": -2147483648,
+            "role": "Slider",
+            "label": "Timeout",
+            "description": "in seconds",
+            "value": "half a minute",
+            "range": {
+              "value": 30.5,
+              "min": 0.0,
+              "max": 60.0
+            },
+            "toggled": "Mixed",
+            "selected": false,
+            "disabled": true,
+            "fixed": true,
+            "focusable": true,
+            "bounds": {
+              "left": 4,
+              "top": 4,
+              "right": 24,
+              "bottom": 14
+            },
+            "shown": {
+              "left": 4,
+              "top": 4,
+              "right": 24,
+              "bottom": 14
+            },
+            "children": [
+              {
+                "id": 3,
+                "role": "Label",
+                "label": "Timeout",
+                "description": null,
+                "value": null,
+                "range": null,
+                "toggled": null,
+                "selected": null,
+                "disabled": false,
+                "fixed": false,
+                "focusable": true,
+                "bounds": {
+                  "left": 4,
+                  "top": 4,
+                  "right": 24,
+                  "bottom": 14
+                },
+                "shown": {
+                  "left": 4,
+                  "top": 4,
+                  "right": 24,
+                  "bottom": 14
+                },
+                "children": []
+              }
+            ]
+          },
+          {
+            "id": 2,
+            "role": "Group",
+            "label": "",
+            "description": null,
+            "value": null,
+            "range": null,
+            "toggled": null,
+            "selected": null,
+            "disabled": false,
+            "fixed": false,
+            "focusable": true,
+            "bounds": {
+              "left": 4,
+              "top": 4,
+              "right": 24,
+              "bottom": 14
+            },
+            "shown": {
+              "left": 4,
+              "top": 4,
+              "right": 24,
+              "bottom": 14
+            },
+            "children": []
+          }
+        ],
         "wakes": 0.25
       }
     },
@@ -273,6 +404,36 @@
         "cursor": "Arrow",
         "stale": false,
         "scrolled": false,
+        "taken": [],
+        "focus": {
+          "type": "Whole"
+        },
+        "nodes": null,
+        "wakes": null
+      }
+    },
+    {
+      "type": "Composed",
+      "content": {
+        "size": {
+          "width": 40,
+          "height": 40
+        },
+        "callbacks": [
+          "onClick",
+          "onMove"
+        ],
+        "events": [],
+        "links": [],
+        "copied": null,
+        "cursor": "Arrow",
+        "stale": false,
+        "scrolled": false,
+        "taken": [],
+        "focus": {
+          "type": "Elsewhere"
+        },
+        "nodes": null,
         "wakes": null
       }
     },
@@ -297,5 +458,152 @@
         "stack": null
       }
     }
+  ],
+  "keys": [
+    "Down",
+    "Left",
+    "Right",
+    "Up",
+    "Escape",
+    "Tab",
+    "Backspace",
+    "Enter",
+    "Insert",
+    "Delete",
+    "Home",
+    "End",
+    "PageUp",
+    "PageDown",
+    "Copy",
+    "Cut",
+    "Paste",
+    "Space",
+    "Colon",
+    "Comma",
+    "Minus",
+    "Period",
+    "Plus",
+    "Equals",
+    "Semicolon",
+    "OpenBracket",
+    "CloseBracket",
+    "OpenCurlyBracket",
+    "CloseCurlyBracket",
+    "Backtick",
+    "Backslash",
+    "Slash",
+    "Pipe",
+    "Questionmark",
+    "Exclamationmark",
+    "Quote",
+    "0",
+    "1",
+    "2",
+    "3",
+    "4",
+    "5",
+    "6",
+    "7",
+    "8",
+    "9",
+    "A",
+    "B",
+    "C",
+    "D",
+    "E",
+    "F",
+    "G",
+    "H",
+    "I",
+    "J",
+    "K",
+    "L",
+    "M",
+    "N",
+    "O",
+    "P",
+    "Q",
+    "R",
+    "S",
+    "T",
+    "U",
+    "V",
+    "W",
+    "X",
+    "Y",
+    "Z",
+    "F1",
+    "F2",
+    "F3",
+    "F4",
+    "F5",
+    "F6",
+    "F7",
+    "F8",
+    "F9",
+    "F10",
+    "F11",
+    "F12",
+    "F13",
+    "F14",
+    "F15",
+    "F16",
+    "F17",
+    "F18",
+    "F19",
+    "F20",
+    "F21",
+    "F22",
+    "F23",
+    "F24",
+    "F25",
+    "F26",
+    "F27",
+    "F28",
+    "F29",
+    "F30",
+    "F31",
+    "F32",
+    "F33",
+    "F34",
+    "F35",
+    "BrowserBack",
+    "BrowserForward",
+    "BrowserRefresh",
+    "BrowserSearch",
+    "BrowserHome",
+    "BrowserFavorites",
+    "BrowserStop",
+    "MediaPlayPause",
+    "MediaTrackNext",
+    "MediaTrackPrevious",
+    "MediaStop",
+    "AudioVolumeMute",
+    "AudioVolumeDown",
+    "AudioVolumeUp",
+    "LaunchMail",
+    "LaunchApp1",
+    "LaunchApp2",
+    "ShiftLeft",
+    "ShiftRight",
+    "ControlLeft",
+    "ControlRight",
+    "AltLeft",
+    "AltRight",
+    "SuperLeft",
+    "SuperRight",
+    "IntlBackslash",
+    "CapsLock",
+    "NumLock",
+    "ScrollLock",
+    "PrintScreen",
+    "Pause",
+    "Menu",
+    "Fn",
+    "Eject",
+    "Help",
+    "Power",
+    "Sleep",
+    "Clear"
   ]
 }

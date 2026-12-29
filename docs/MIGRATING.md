@@ -4,7 +4,10 @@
 
 ### egui 0.38
 
-Scenes reach egui through gallery, so they move with it; a host that declares egui itself moves its own version too.
+Scenes reach egui through gallery, so they move with it; a host that declares egui itself moves its own version too, and
+so does any crate built on egui that the scenes use. Drawing code of your own can stay: wgpu is still 30, and eframe's
+glow 0.17.
+
 What egui renamed is in its notes on [0.37](https://github.com/emilk/egui/releases/tag/0.37.0) and
 [0.38](https://github.com/emilk/egui/releases/tag/0.38.0). Most often met:
 
@@ -62,8 +65,37 @@ them itself:
 
 ### googletest 0.15
 
-A matcher of a catalog's own is handed a reference to what it checks: `fn matches(&self, actual: &T)`, and the same for
-`explain_match`. `gallery::matchers` themselves are written as before.
+`gallery::matchers` are written as before. A catalog with a matcher of its own moves its googletest to 0.15, and hands
+the matcher a reference to what it checks: `fn matches(&self, actual: &T)`, and the same for `explain_match`.
+
+### The pace of plays
+
+`Pace` has a new field, `rest_frames`: how many frames the scene runs on after each gesture. One written out in full
+needs it, and goes on as before with `rest_frames: 0`, or with `..Pace::default()` at its end.
+
+`Pace::showcase()` now rests for half a second. A play at that pace takes longer, and:
+
+- its recording stops twice after a step, as it also holds the step's last frame: record it with `hold = 0` in `record`,
+  or with `--record-hold 0`, which the `showcase` recipe of an existing instance's `justfile` needs too;
+- two clicks in a row are no longer a double click;
+- what the scene does by itself goes on meanwhile, so a message that closes after a moment may be gone before the play
+  looks for it;
+- a `p.idle(…)` that let an animation end after a gesture may have nothing left to wait for.
+
+`Pace { rest_frames: 0, ..Pace::showcase() }` is the pace it was.
+
+### The window's own process
+
+`gallery::launch!` now runs the window as a child process, to open it again [after a crash](window.md#crashes). A host
+that does nothing else, as the template's, needs no change. Otherwise:
+
+- a host's own code around the macro runs in both processes, so what only one can have, such as a port or a lock, fails
+  in the second: move it into the macro's setup closure, which the waiting process never runs;
+- a debugger started on the host has the waiting process, which draws nothing: pass `--one-process`;
+- the window's process gets no input, so a host that reads stdin before the macro waits there for good and opens no
+  window, unless it is run with `--one-process`.
+
+Headless runs, `--frames` and hosts that call `gallery::run` are one process, as they were.
 
 ## From 0.16
 

@@ -499,7 +499,7 @@ pub(crate) enum Move {
 
 /// The paces a reader picks from for a play on the canvas, slowest first:
 /// how many times over each of the play's frames takes its 60th of a second, and what that is called.
-/// None slower: at 8 a double click's two presses are still under egui's 0.3 s apart.
+/// Slowed at all, two clicks in a row are no double click: they come over egui's 0.3 s apart.
 const PACES: [(u32, &str); 4] = [(8, "1/8"), (4, "1/4"), (2, "1/2"), (1, "1×")];
 
 /// A play's speed in the section's header: [`PACES`]' steps, faster to the right.
@@ -513,7 +513,8 @@ fn pace(ui: &mut egui::Ui, plays: &Interactions, icons: &Icons) {
     let hint = match by {
         1 => "Play speed: full, as a play's test runs it".to_owned(),
         by => format!(
-            "Play speed: {name}. Each of a play's frames takes {by}, with a rest before each gesture. \
+            "Play speed: {name}. A play's gestures and waits take {by} times as long, \
+             with a rest before each gesture. \
              Click the speed, or double-click the slider, for full speed."
         ),
     };

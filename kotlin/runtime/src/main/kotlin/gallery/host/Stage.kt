@@ -10,6 +10,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.InternalComposeUiApi
 import androidx.compose.ui.MotionDurationScale
+import androidx.compose.ui.focus.FocusDirection
+import androidx.compose.ui.focus.FocusManager
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEvent
@@ -28,6 +30,7 @@ import androidx.compose.ui.platform.FrameRecomposer
 import androidx.compose.ui.platform.LocalFontFamilyResolver
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.platform.PlatformContext
+import androidx.compose.ui.platform.PlatformTextInputMethodRequest
 import androidx.compose.ui.platform.UriHandler
 import androidx.compose.ui.platform.WindowInfo
 import androidx.compose.ui.platform.asAwtTransferable
@@ -42,30 +45,38 @@ import androidx.compose.ui.unit.constrainWidth
 import androidx.compose.ui.unit.toSize
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.enableSavedStateHandles
+import androidx.navigationevent.NavigationEventInput
 import gallery.wire.Canvas
 import gallery.wire.Cursor
 import gallery.wire.Event
+import gallery.wire.Focus
+import gallery.wire.Keyed
 import gallery.wire.Layout
 import gallery.wire.Moment
 import gallery.wire.Pointed
+import gallery.wire.Press
 import gallery.wire.Size
 import gallery.wire.Spot
 import kotlinx.coroutines.CoroutineExceptionHandler
+import kotlinx.coroutines.awaitCancellation
 import java.awt.datatransfer.DataFlavor
 import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.atomic.AtomicReference
 import androidx.compose.ui.layout.Layout as ComposeLayout
 import java.awt.Cursor as JavaCursor
+import java.awt.datatransfer.Clipboard as JavaClipboard
 
 private const val NANOS_PER_SECOND = 1e9
 internal const val NANOS_PER_MILLI = 1_000_000L
 private const val WINDOW_HEIGHT = 2_048
-private val onMac = System.getProperty("os.name").startsWith("Mac")
 
 // What a scroll comes back as when nothing
 // under the pointer took it.
 private val untaken =
     setOf(PointerEventResult(), PointerEventResult(dispatchedToAPointerInputModifier = true))
+
+// The keys that take the focus off a stage.
+private val leaving = setOf("Tab", "Escape")
 
 // One composable on one stage: its composition,
 // and the state it keeps from frame to frame.
@@ -141,16 +152,38 @@ internal class Stage(private val embed: Embedded, first: Moment, private val wak
             }
         }
 
-    // And so is what goes on the clipboard,
-    // as a headless JVM has none.
+    // And so is the clipboard. It is the user's:
+    // a stage can put text there, and reads nothing.
+    // Compose's own would read it, unless the JVM is headless.
     private val copied = AtomicReference<String>()
     private val clipboard =
-        object : Clipboard by PlatformContext.Empty().clipboard {
+        object : Clipboard {
+            // Asking for it throws where there is none.
+            @Suppress("OVERRIDE_DEPRECATION")
+            override val nativeClipboard = JavaClipboard("a stage's")
+
+            override suspend fun getClipEntry(): ClipEntry? = null
+
             override suspend fun setClipEntry(clipEntry: ClipEntry?) {
                 copied.set(clipEntry?.text() ?: return)
                 wakeUnlessDrawing()
             }
         }
+
+    // Off the last component, Tab goes on to gallery's own:
+    // a move Compose is told was made for it leaves
+    // the focus alone, and the key untaken.
+    private val beyond =
+        object : FocusManager {
+            override fun clearFocus(force: Boolean) = Unit
+
+            override fun moveFocus(focusDirection: FocusDirection) = true
+        }
+    private val nodes = Nodes()
+    private val back = Back()
+
+    // The field that has the keys, as an input method writes into it.
+    private var field: PlatformTextInputMethodRequest? = null
     private var cursor = Cursor.Arrow
     private val platform =
         object : PlatformContext.Empty() {
@@ -158,6 +191,19 @@ internal class Stage(private val embed: Embedded, first: Moment, private val wak
             override val windowInfo = within
             override val uriHandler = opener
             override val clipboard = this@Stage.clipboard
+            override val parentFocusManager = beyond
+            override val semanticsOwnerListener = nodes
+
+            override suspend fun startInputMethod(
+                request: PlatformTextInputMethodRequest,
+            ): Nothing {
+                field = request
+                try {
+                    awaitCancellation()
+                } finally {
+                    if (field === request) field = null
+                }
+            }
 
             override fun setPointerIcon(pointerIcon: PointerIcon) {
                 cursor = pointerIcon.named()
@@ -176,9 +222,14 @@ internal class Stage(private val embed: Embedded, first: Moment, private val wak
     private var down = false
     private var last = Spot(0f, 0f)
 
+    // Whether it was pressed or given the keys
+    // since a press elsewhere, or since it lost them.
+    private var used = false
+
     init {
         try {
             inFrame {
+                owner.navigationEventDispatcher.addInput(back)
                 // What a `ViewModel` needs to take a `SavedStateHandle`;
                 // it throws once the owner has started.
                 owner.enableSavedStateHandles()
@@ -215,10 +266,16 @@ internal class Stage(private val embed: Embedded, first: Moment, private val wak
         val nanos = moment.nanos()
         advance(nanos)
         layOut()
+        moment.focus?.let(::give)
         var scrolled = false
         for (pointer in moment.pointers) scrolled = send(pointer, nanos) || scrolled
-        if (moment.copies) copy()
-        if (moment.copies || moment.pointers.isNotEmpty()) {
+        val taken = typeAll(moment.keys)
+        val hasInput = moment.focus != null || moment.pointers.isNotEmpty() || taken.isNotEmpty()
+        // What a callback told the scene comes back as arguments
+        // with the next frame. Composed again without them,
+        // a field typed into returns to the text it had,
+        // and its caret to the start.
+        if (hasInput && events.isEmpty()) {
             advance(nanos)
             layOut()
         }
@@ -239,6 +296,9 @@ internal class Stage(private val embed: Embedded, first: Moment, private val wak
             cursor = cursor,
             stale = scene.hasPendingDraw,
             scrolled = scrolled,
+            taken = taken,
+            focus = focus(),
+            nodes = nodes.news(redrawn = scene.hasPendingDraw),
             wakes = if (isBehind()) 0.0 else waits,
         )
     }
@@ -317,6 +377,7 @@ internal class Stage(private val embed: Embedded, first: Moment, private val wak
         last = at
         val changed = pointer is Pointed.Down || pointer is Pointed.Up
         if (changed) down = pointer is Pointed.Down
+        used = used || down
         val by = (pointer as? Pointed.Scroll)?.content?.by
         val result =
             scene.sendPointerEvent(
@@ -330,13 +391,69 @@ internal class Stage(private val embed: Embedded, first: Moment, private val wak
         return by != null && result !in untaken
     }
 
-    // By its shortcut, as Compose has no other way in.
-    private fun copy() {
-        for (type in listOf(KeyEventType.KeyDown, KeyEventType.KeyUp)) {
-            scene.sendKeyEvent(
-                KeyEvent(Key.C, type, isCtrlPressed = !onMac, isMetaPressed = onMac),
-            )
+    private fun give(focus: Focus) {
+        if (focus is Focus.Elsewhere) scene.focusManager.releaseFocus()
+        used = when (focus) {
+            is Focus.Elsewhere -> false
+            is Focus.On -> nodes.focus(focus.content)
+            is Focus.Whole -> true
         }
+    }
+
+    private fun focus(): Focus {
+        // A menu that opens has the keys before anything in it does.
+        val isOpen = used && back.isHeard
+        val focused = nodes.focused()
+        return when {
+            !scene.focusManager.hasFocus -> if (isOpen) Focus.Whole else Focus.Elsewhere
+            focused != null -> Focus.On(focused)
+            else -> Focus.Whole
+        }
+    }
+
+    // Whether something took each. A Tab or an Escape that nothing did
+    // leaves the stage, so what follows it isn't for what is on it.
+    private fun typeAll(keys: List<Keyed>): List<Boolean> {
+        var isLeft = false
+        return keys.map { keyed ->
+            val isTaken = !isLeft && type(keyed)
+            isLeft = isLeft || (!isTaken && keyed is Keyed.Down && keyed.content.key in leaving)
+            isTaken
+        }
+    }
+
+    // Whether something took it.
+    private fun type(keyed: Keyed): Boolean = when (keyed) {
+        is Keyed.Down -> press(keyed.content, KeyEventType.KeyDown)
+        is Keyed.Up -> press(keyed.content, KeyEventType.KeyUp)
+        // Compose drops a line break or a tab that is typed.
+        is Keyed.Typed ->
+            if (keyed.content.any(Char::isISOControl)) {
+                write(keyed.content)
+            } else {
+                all(keyed.content.codePoints().toArray().map(::typed))
+            }
+        is Keyed.Copy -> all(shortcut(Key.C))
+        is Keyed.Cut -> all(shortcut(Key.X))
+        // Its own shortcut has a field read the clipboard
+        // on another thread, for however long that takes.
+        is Keyed.Paste -> write(keyed.content)
+    }
+
+    private fun press(press: Press, type: KeyEventType): Boolean {
+        val key = keyNamed(press.key) ?: return false
+        val isStepBack = key == Key.Escape && type == KeyEventType.KeyDown
+        return scene.sendKeyEvent(pressed(key, type, press.held)) || (isStepBack && back.go())
+    }
+
+    // Whether something took any of `events`.
+    private fun all(events: List<KeyEvent>): Boolean = events.count { scene.sendKeyEvent(it) } > 0
+
+    // Over what is selected, with the caret behind it.
+    private fun write(text: String): Boolean {
+        val field = field ?: return false
+        field.editText { commitText(text, 1) }
+        return true
     }
 
     private fun tell(event: Event) {
@@ -359,6 +476,19 @@ internal class Stage(private val embed: Embedded, first: Moment, private val wak
 
     private fun rethrow() {
         thrown?.let { throw it }
+    }
+
+    // What Escape does where no component takes it:
+    // a step back, by which a menu or a dialog closes.
+    private class Back : NavigationEventInput() {
+        var isHeard = false
+            private set
+
+        override fun onHasEnabledHandlersChanged(hasEnabledHandlers: Boolean) {
+            isHeard = hasEnabledHandlers
+        }
+
+        fun go(): Boolean = isHeard.also { if (it) dispatchOnBackCompleted() }
     }
 
     private inner class Window(private val size: () -> IntSize) : WindowInfo {

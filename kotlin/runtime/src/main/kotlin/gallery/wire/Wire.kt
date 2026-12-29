@@ -7,6 +7,15 @@ package gallery.wire
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.SerialName
 
+/// Pixels from the stage's top left.
+@Serializable
+internal data class Area (
+	val left: Int,
+	val top: Int,
+	val right: Int,
+	val bottom: Int
+)
+
 /// What a composable takes and its callbacks are given.
 @Serializable
 internal sealed class Value {
@@ -141,6 +150,103 @@ internal enum class Cursor(val string: String) {
 	NorthWest("NorthWest"),
 }
 
+/// What on a stage has the keys.
+@Serializable
+internal sealed class Focus {
+	/// Nothing on it.
+	@Serializable
+	@SerialName("Elsewhere")
+	object Elsewhere: Focus()
+	/// The node of this `id`.
+	@Serializable
+	@SerialName("On")
+	data class On(val content: Int): Focus()
+	/// Something that is no node,
+	/// as is text that a drag selected.
+	@Serializable
+	@SerialName("Whole")
+	object Whole: Focus()
+}
+
+/// AccessKit's roles that Compose has something for.
+@Serializable
+internal enum class Role(val string: String) {
+	@SerialName("Button")
+	Button("Button"),
+	@SerialName("CheckBox")
+	CheckBox("CheckBox"),
+	@SerialName("ComboBox")
+	ComboBox("ComboBox"),
+	@SerialName("Dialog")
+	Dialog("Dialog"),
+	@SerialName("Group")
+	Group("Group"),
+	@SerialName("Heading")
+	Heading("Heading"),
+	@SerialName("Image")
+	Image("Image"),
+	@SerialName("Label")
+	Label("Label"),
+	@SerialName("Link")
+	Link("Link"),
+	@SerialName("PasswordInput")
+	PasswordInput("PasswordInput"),
+	@SerialName("ProgressIndicator")
+	ProgressIndicator("ProgressIndicator"),
+	@SerialName("RadioButton")
+	RadioButton("RadioButton"),
+	@SerialName("Slider")
+	Slider("Slider"),
+	@SerialName("Switch")
+	Switch("Switch"),
+	@SerialName("Tab")
+	Tab("Tab"),
+	@SerialName("TextInput")
+	TextInput("TextInput"),
+}
+
+@Serializable
+internal data class Range (
+	val value: Float,
+	val min: Float,
+	val max: Float
+)
+
+@Serializable
+internal enum class Toggled(val string: String) {
+	@SerialName("On")
+	On("On"),
+	@SerialName("Off")
+	Off("Off"),
+	@SerialName("Mixed")
+	Mixed("Mixed"),
+}
+
+/// What Compose's semantics tell of one component,
+/// or of several they merge.
+@Serializable
+internal data class Node (
+	/// Its own for as long as it is there.
+	val id: Int,
+	val role: Role,
+	val label: String? = null,
+	/// What it says beside its label.
+	val description: String? = null,
+	val value: String? = null,
+	val range: Range? = null,
+	val toggled: Toggled? = null,
+	val selected: Boolean? = null,
+	val disabled: Boolean,
+	/// Whether it is a field that only shows its text.
+	val fixed: Boolean,
+	val focusable: Boolean,
+	val bounds: Area,
+	/// The part of `bounds` that
+	/// what it is in doesn't clip.
+	val shown: Area,
+	val children: List<Node>
+)
+
 @Serializable
 internal data class Layout (
 	val size: Size,
@@ -161,6 +267,13 @@ internal data class Layout (
 	/// Whether a scroll landed
 	/// on something that took it.
 	val scrolled: Boolean,
+	/// Which of the keys something took, in order.
+	val taken: List<Boolean>,
+	/// What has the keys now.
+	val focus: Focus,
+	/// What is on the stage, unless
+	/// that is still as it was last told.
+	val nodes: List<Node>? = null,
 	/// Seconds until there is more
 	/// to draw, if there will be.
 	val wakes: Double? = null
@@ -190,6 +303,29 @@ internal sealed class Pointed {
 	data class Scroll(val content: Turn): Pointed()
 }
 
+/// What was typed on a stage that has the keys.
+@Serializable
+internal sealed class Keyed {
+	@Serializable
+	@SerialName("Down")
+	data class Down(val content: Press): Keyed()
+	@Serializable
+	@SerialName("Up")
+	data class Up(val content: Press): Keyed()
+	@Serializable
+	@SerialName("Typed")
+	data class Typed(val content: String): Keyed()
+	@Serializable
+	@SerialName("Copy")
+	object Copy: Keyed()
+	@Serializable
+	@SerialName("Cut")
+	object Cut: Keyed()
+	@Serializable
+	@SerialName("Paste")
+	data class Paste(val content: String): Keyed()
+}
+
 @Serializable
 internal data class Moment (
 	/// The stage, whose composition
@@ -197,10 +333,12 @@ internal data class Moment (
 	val stage: UInt,
 	val embed: String,
 	val args: List<Arg>,
+	/// What egui gave the keys to,
+	/// where that is not what last had them.
+	val focus: Focus? = null,
 	val pointers: List<Pointed>,
-	/// Whether to copy what is selected,
-	/// once the pointer did all that.
-	val copies: Boolean,
+	/// What was typed, once the pointer did all that.
+	val keys: List<Keyed>,
 	/// Pixels to lay out in.
 	val room: Size,
 	/// Whether the content takes only what it wants
@@ -212,6 +350,26 @@ internal data class Moment (
 	/// Whether animations run, rather
 	/// than go straight to their end.
 	val animates: Boolean
+)
+
+/// The modifiers, as Java tells them apart.
+@Serializable
+internal enum class Held(val string: String) {
+	@SerialName("Ctrl")
+	Ctrl("Ctrl"),
+	@SerialName("Meta")
+	Meta("Meta"),
+	@SerialName("Alt")
+	Alt("Alt"),
+	@SerialName("Shift")
+	Shift("Shift"),
+}
+
+@Serializable
+internal data class Press (
+	/// egui's name for it.
+	val key: String,
+	val held: List<Held>
 )
 
 @Serializable

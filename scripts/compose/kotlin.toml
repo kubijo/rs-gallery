@@ -4,3 +4,6 @@ module = ":catalog"
 jdk.env = "JAVA_HOME"
 gradle.env = "GRADLE"
 hang = 5
+
+[record]
+input = "bottom-right" # the stages are at the left

@@ -50,6 +50,9 @@ providers.environmentVariable("GALLERY_KOTLIN_TESTS").orNull?.let { tests ->
 
 tasks.test {
     useJUnitPlatform()
+    // As gallery's own JVM is. One with a display
+    // reads the clipboard of whoever runs the tests.
+    systemProperty("java.awt.headless", "true")
     // Under `--quiet` a failure is otherwise
     // only a link to an HTML report.
     testLogging.quiet {

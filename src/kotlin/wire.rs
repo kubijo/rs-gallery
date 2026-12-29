@@ -67,10 +67,12 @@ pub(crate) struct Moment {
     pub(crate) stage: u32,
     pub(crate) embed: String,
     pub(crate) args: Vec<Arg>,
+    /// What egui gave the keys to,
+    /// where that is not what last had them.
+    pub(crate) focus: Option<Focus>,
     pub(crate) pointers: Vec<Pointed>,
-    /// Whether to copy what is selected,
-    /// once the pointer did all that.
-    pub(crate) copies: bool,
+    /// What was typed, once the pointer did all that.
+    pub(crate) keys: Vec<Keyed>,
     /// Pixels to lay out in.
     pub(crate) room: Size,
     /// Whether the content takes only what it wants
@@ -114,6 +116,13 @@ pub(crate) struct Layout {
     /// Whether a scroll landed
     /// on something that took it.
     pub(crate) scrolled: bool,
+    /// Which of the keys something took, in order.
+    pub(crate) taken: Vec<bool>,
+    /// What has the keys now.
+    pub(crate) focus: Focus,
+    /// What is on the stage, unless
+    /// that is still as it was last told.
+    pub(crate) nodes: Option<Vec<Node>>,
     /// Seconds until there is more
     /// to draw, if there will be.
     pub(crate) wakes: Option<f64>,
@@ -254,6 +263,129 @@ pub(crate) struct Turn {
     pub(crate) at: Spot,
     /// Notches of the wheel, right and down.
     pub(crate) by: Spot,
+}
+
+/// What on a stage has the keys.
+#[typeshare]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", content = "content", deny_unknown_fields)]
+pub(crate) enum Focus {
+    /// Nothing on it.
+    Elsewhere,
+    /// The node of this `id`.
+    On(i32),
+    /// Something that is no node,
+    /// as is text that a drag selected.
+    Whole,
+}
+
+/// What was typed on a stage that has the keys.
+#[typeshare]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", content = "content", deny_unknown_fields)]
+pub(crate) enum Keyed {
+    Down(Press),
+    Up(Press),
+    Typed(String),
+    Copy,
+    Cut,
+    Paste(String),
+}
+
+#[typeshare]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Press {
+    /// egui's name for it.
+    pub(crate) key: String,
+    pub(crate) held: Vec<Held>,
+}
+
+/// The modifiers, as Java tells them apart.
+#[typeshare]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) enum Held {
+    Ctrl,
+    Meta,
+    Alt,
+    Shift,
+}
+
+/// What Compose's semantics tell of one component,
+/// or of several they merge.
+#[typeshare]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Node {
+    /// Its own for as long as it is there.
+    pub(crate) id: i32,
+    pub(crate) role: Role,
+    pub(crate) label: Option<String>,
+    /// What it says beside its label.
+    pub(crate) description: Option<String>,
+    pub(crate) value: Option<String>,
+    pub(crate) range: Option<Range>,
+    pub(crate) toggled: Option<Toggled>,
+    pub(crate) selected: Option<bool>,
+    pub(crate) disabled: bool,
+    /// Whether it is a field that only shows its text.
+    pub(crate) fixed: bool,
+    pub(crate) focusable: bool,
+    pub(crate) bounds: Area,
+    /// The part of `bounds` that
+    /// what it is in doesn't clip.
+    pub(crate) shown: Area,
+    pub(crate) children: Vec<Node>,
+}
+
+/// AccessKit's roles that Compose has something for.
+#[typeshare]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) enum Role {
+    Button,
+    CheckBox,
+    ComboBox,
+    Dialog,
+    Group,
+    Heading,
+    Image,
+    Label,
+    Link,
+    PasswordInput,
+    ProgressIndicator,
+    RadioButton,
+    Slider,
+    Switch,
+    Tab,
+    TextInput,
+}
+
+#[typeshare]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) enum Toggled {
+    On,
+    Off,
+    Mixed,
+}
+
+#[typeshare]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Range {
+    pub(crate) value: f32,
+    pub(crate) min: f32,
+    pub(crate) max: f32,
+}
+
+/// Pixels from the stage's top left.
+#[typeshare]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Area {
+    pub(crate) left: i32,
+    pub(crate) top: i32,
+    pub(crate) right: i32,
+    pub(crate) bottom: i32,
 }
 
 /// What a composable threw, or why it could not be called.
