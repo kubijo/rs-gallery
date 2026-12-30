@@ -2,7 +2,7 @@
 
 `tests/scenes.rs`, declared with `harness = false`, turns every scene and play into a test:
 
-```rust
+```rust,no_run
 gallery::test_main!(gallery::Renderer::Wgpu);
 ```
 
@@ -58,13 +58,40 @@ video = "failing" # the default; or "off", "always"
 output = "target/tests"
 ```
 
+A play can set `video` itself, in the same words, and outranks the catalog. One that only compares stills has nothing
+worth filming, and with "off" its report opens with its pictures:
+
+```rust
+use gallery::prelude::*;
+
+#[scene]
+fn light(ctx: &mut SceneCtx, ui: &mut Ui) {
+    let brightness = ctx.slider("brightness", 100.0, 0.0, 100.0, 1.0).get();
+    let dark = egui::Color32::from_gray(40);
+    let glow = gallery::mix(dark, egui::Color32::YELLOW, brightness / 100.0);
+    stage!(ctx, ui, 120, |ui| {
+        ui.painter()
+            .circle_filled(ui.max_rect().center(), 50.0, glow);
+    });
+}
+
+#[play(light, video = "off")]
+fn at_half_brightness(p: &mut Play) -> PlayResult {
+    p.set_knob("brightness", 50);
+    p.expect(Canvas).to_match_screenshot("half")
+}
+```
+
+It is then not recorded at all, and an earlier run's video of it is removed. A capture still [records](recording.md) it
+if its shot asks.
+
 A video is an MP4 at `<catalog's crate>/<module>/<play>/video.<renderer>.mp4` in there, the crate's dashes as
 underscores; a play of another crate has an `extern-<crate>` before its module. It shows every frame the play drew at 15
 a second, a pause on each step's last, the pointer, and the keys and mouse where `[record]`'s `input` puts them. Where a
-check grows the canvas, the video grows with it, up to the 3840×2160 an MP4 can be. `failing` and `always` record every
-play alike, and differ in what they keep. Each test replaces its own video alone, so one whose play is gone stays until
-it's deleted. A directory gallery makes for them is ignored by git and by hot reload. Until a video is known to be kept
-it is in `gallery-recordings/` in cargo's target directory.
+check grows the canvas, the video grows with it, up to the 3840×2160 an MP4 can be. `failing` and `always` record a play
+alike, and differ in what they keep. Each test replaces its own video alone, so one whose play is gone stays until it's
+deleted. A directory gallery makes for them is ignored by git and by hot reload. Until a video is known to be kept it is
+in `gallery-recordings/` in cargo's target directory.
 
 The test keeps its own time and no animations, and trouble with a video fails nothing. Filming does render frames a test
 would not, which a scene can tell in two ways: its paint callbacks run, so a panic in one ends the process and every

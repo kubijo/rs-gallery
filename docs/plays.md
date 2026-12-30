@@ -4,18 +4,46 @@ Knobs set a scene's inputs; they cannot hover a button, focus a field or type in
 person would, finding widgets by their accessible label or role rather than by where they happen to be drawn:
 
 ```rust
+use gallery::prelude::*;
+
+#[scene]
+fn form(ctx: &mut SceneCtx, ui: &mut Ui) {
+    let name = ctx.text("name", "");
+    let saving = ui.make_persistent_id("saving");
+    stage!(ctx, ui, |ui| {
+        let label = ui.label("Name");
+        let mut typed = name.get();
+        let field = ui.text_edit_singleline(&mut typed);
+        if field.labelled_by(label.id).changed() {
+            name.set(typed);
+        }
+        let now = ui.input(|input| input.time);
+        if ui.button("Save").clicked() {
+            ui.data_mut(|data| data.insert_temp(saving, now));
+            action(format!("saving {}", name.get()));
+        }
+        if let Some(since) = ui.data(|data| data.get_temp::<f64>(saving)) {
+            if now - since < 0.5 {
+                ui.ctx().request_repaint();
+            } else {
+                ui.label(format!("Saved {}", name.get()));
+            }
+        }
+    });
+}
+
 #[play(form)]
 fn saves_after_a_moment(p: &mut Play) -> PlayResult {
     p.fill("Name", "Ada")?;
     p.expect("Name").to_have_value("Ada")?;
-    p.click("Count")?;
-    p.expect_action("counted 1")?;
     p.click(By::button().label("Save"))?;
+    p.expect_action("saving Ada")?;
     p.step("the save lands", |p| p.expect("Saved Ada").to_exist())
 }
 ```
 
-A scene can have several plays, each known by its function's name.
+A scene can have several plays, each known by its function's name. `#[play(form, video = "off")]` keeps a play's test
+from leaving a [video](testing.md#videos).
 
 A play runs in three places: a [capture](#capturing-a-play), which keeps the picture it leaves or
 [records](recording.md) it; the [window](#watching-a-play-in-the-window), to watch it; and the

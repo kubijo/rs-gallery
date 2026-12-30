@@ -16,3 +16,7 @@ quote = "1"
 proc-macro2 = "1"
 heck = "0.5"
 prettyplease = "0.2"
+
+[dev-dependencies]
+gallery-build = { path = "../gallery-build" }
+toml = "1"

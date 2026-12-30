@@ -28,7 +28,7 @@ pub(crate) const DEFAULT_WINDOW_TITLE: &str = "Gallery";
 /// — a `setup` closure and [`Settings`], which names
 /// the [`Renderer`](crate::Renderer):
 ///
-/// ```ignore
+/// ```no_run
 /// fn main() -> gallery::eframe::Result {
 ///     gallery::launch!(|_| {}, gallery::Settings::new(gallery::Renderer::Wgpu))
 /// }

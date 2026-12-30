@@ -36,9 +36,11 @@ impl SceneRevision {
 /// and the methods that draw. Those take the `Ui` to draw into rather than holding one,
 /// so a scene can stage into any layout egui offers.
 ///
-/// ```ignore
-/// #[scene("greeting")]
-/// fn greeting(ctx: &mut SceneCtx, ui: &mut egui::Ui) {
+/// ```
+/// use gallery::prelude::*;
+///
+/// #[scene]
+/// fn greeting(ctx: &mut SceneCtx, ui: &mut Ui) {
 ///     let name = ctx.text("name", "world").get();
 ///     ui.heading(format!("Hello, {name}"));
 /// }
@@ -527,12 +529,17 @@ impl<'a> SceneCtx<'a> {
     /// The indentation its lines share is taken off,
     /// so the text can be indented with the code:
     ///
-    /// ```ignore
-    /// ctx.prose(ui, "
-    ///     ## How much the mask covers
+    /// ```
+    /// use gallery::prelude::*;
     ///
-    ///     Wholly unless told: `mask_opacity(0.82)` leaves the corners showing through.
-    /// ");
+    /// #[scene]
+    /// fn masked(ctx: &mut SceneCtx, ui: &mut Ui) {
+    ///     ctx.prose(ui, "
+    ///         ## How much the mask covers
+    ///
+    ///         Wholly unless told: `mask_opacity(0.82)` leaves the corners showing through.
+    ///     ");
+    /// }
     /// ```
     ///
     /// It is drawn in the shell's own type,
@@ -922,13 +929,14 @@ impl<'a> SceneCtx<'a> {
     /// Register once and keep it: a `TextureId` cannot be freed, so re-registering every frame
     /// leaks. `None` while the stage is folded, when nothing is drawn to point at.
     ///
-    /// ```ignore
-    /// let shown = ctx.texture_stage(
-    ///     ui,
-    ///     Stage::Fit,
-    ///     StageTexture::new(cached_id, [512, 512]).showing([512, laid_out_height]).interactive(),
-    /// );
-    /// for at in shown.iter().flat_map(|shown| &shown.pointers) { /* ... */ }
+    /// ```
+    /// use gallery::prelude::*;
+    ///
+    /// fn cached(ctx: &mut SceneCtx, ui: &mut Ui, id: egui::TextureId, laid_out_height: u32) {
+    ///     let texture = StageTexture::new(id, [512, 512]).showing([512, laid_out_height]);
+    ///     let shown = ctx.texture_stage(ui, Stage::Fit, texture.interactive());
+    ///     for at in shown.iter().flat_map(|shown| &shown.pointers) { /* ... */ }
+    /// }
     /// ```
     pub fn texture_stage(
         &mut self,
@@ -1048,11 +1056,17 @@ impl<'a> SceneCtx<'a> {
     /// with the composable at its top left.
     /// Its state outlives the frame, and its clock is the scene's.
     ///
-    /// ```ignore
-    /// let on = ctx.toggle("on", true);
-    /// let shown = ctx.compose_stage(ui, Stage::Fit, "setting", args! { title: "Wi-Fi", on: on.get() });
-    /// if let Some(changed) = shown.event("onChange") {
-    ///     on.set(changed);
+    /// ```
+    /// use gallery::prelude::*;
+    ///
+    /// #[scene]
+    /// fn setting(ctx: &mut SceneCtx, ui: &mut Ui) {
+    ///     let on = ctx.toggle("on", true);
+    ///     let args = args! { title: "Wi-Fi", on: on.get() };
+    ///     let shown = ctx.compose_stage(ui, Stage::Fit, "setting", args);
+    ///     if let Some(changed) = shown.event("onChange") {
+    ///         on.set(changed);
+    ///     }
     /// }
     /// ```
     ///
@@ -1587,8 +1601,17 @@ impl<'a> SceneCtx<'a> {
 
     /// Write a catalog global through the [`GlobalKey`] its control was declared with.
     ///
-    /// ```ignore
-    /// ctx.set_global(LANGUAGE, Language::Finnish);
+    /// ```
+    /// use gallery::prelude::*;
+    ///
+    /// const SCALE: GlobalKey<f32> = GlobalKey::new("Scale");
+    ///
+    /// #[scene]
+    /// fn zoomed(ctx: &mut SceneCtx, ui: &mut Ui) {
+    ///     if ui.button("Actual size").clicked() {
+    ///         ctx.set_global(SCALE, 1.0);
+    ///     }
+    /// }
     /// ```
     ///
     /// Lands after the scene returns, so the next frame renders it; the last write per label wins.

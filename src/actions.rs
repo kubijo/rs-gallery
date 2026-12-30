@@ -16,8 +16,21 @@ thread_local! {
 
 /// Report that something happened, for the shell's Actions panel.
 ///
-/// ```ignore
-/// picker(ui, |row| gallery::action(format!("picked {}", row.name)));
+/// ```
+/// use gallery::prelude::*;
+///
+/// fn picker(ui: &mut Ui, on_pick: impl Fn(&str)) {
+///     for name in ["Oslo", "Turin"] {
+///         if ui.button(name).clicked() {
+///             on_pick(name);
+///         }
+///     }
+/// }
+///
+/// #[scene]
+/// fn towns(ctx: &mut SceneCtx, ui: &mut Ui) {
+///     picker(ui, |town| action(format!("picked {town}")));
+/// }
 /// ```
 ///
 /// Only heard while a scene renders — from a spawned thread it goes nowhere.

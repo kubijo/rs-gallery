@@ -8,11 +8,21 @@ use crate::knobs::{KnobState, Pad2D, Span};
 /// A knob declared this frame, readable and writable anywhere in it:
 /// a change callback, a helper, a stage's closure.
 ///
-/// ```ignore
-/// let power = ctx.toggle("power", false);
-/// Switch::new(power.get())
-///     .on_change({ let power = power.clone(); move |on| { power.set(on); } })
-///     .show(ui);
+/// ```
+/// use gallery::prelude::*;
+///
+/// #[scene]
+/// fn controlled(ctx: &mut SceneCtx, ui: &mut Ui) {
+///     let power = ctx.toggle("power", false);
+///     let changed = power.clone();
+///     let on_change = move |on| changed.set(on);
+///     stage!(ctx, ui, |ui| {
+///         let mut on = power.get();
+///         if ui.checkbox(&mut on, "Power").changed() {
+///             on_change(on);
+///         }
+///     });
+/// }
 /// ```
 ///
 /// Clones share one value; a [`set`](Self::set) lands in the store when the scene returns.

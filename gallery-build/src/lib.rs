@@ -422,13 +422,14 @@ pub struct Tests {
     pub output: Option<Utf8PathBuf>,
 }
 
-/// Which plays' videos a catalog's tests keep.
+/// Which videos a catalog's tests keep: as `[tests] video` in `gallery.toml`
+/// says, unless a play says otherwise by `#[play(scene_fn, video = "off")]`.
 #[derive(Clone, Copy, Default, PartialEq, Eq, Debug, serde::Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Video {
-    /// None: no play is recorded.
+    /// None: nothing is recorded.
     Off,
-    /// Those of the plays that fail.
+    /// Those of plays that fail.
     #[default]
     Failing,
     Always,

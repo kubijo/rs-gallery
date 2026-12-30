@@ -84,6 +84,11 @@ needs it, and goes on as before with `rest_frames: 0`, or with `..Pace::default(
 
 `Pace { rest_frames: 0, ..Pace::showcase() }` is the pace it was.
 
+### Plays registered by hand
+
+`PlayEntry` has a new field, `video`: which [videos](testing.md#videos) the catalog's tests keep of the play. One
+written out by hand needs it, and goes on as before with `video: None`. `#[play]` sets it by itself.
+
 ### The window's own process
 
 `gallery::launch!` now runs the window as a child process, to open it again [after a crash](window.md#crashes). A host

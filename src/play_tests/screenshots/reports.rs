@@ -20,8 +20,20 @@ fn reported(
     dir: &Utf8Path,
     video: Video,
 ) -> (Checked, serde_json::Value) {
+    reported_with(scene, run, None, dir, video)
+}
+
+/// [`reported`], with `own` as the play's video setting.
+fn reported_with(
+    scene: SceneFn,
+    run: PlayFn,
+    own: Option<Video>,
+    dir: &Utf8Path,
+    video: Video,
+) -> (Checked, serde_json::Value) {
     std::fs::create_dir_all(dir).expect("made");
-    let (manifest, plays) = catalog(scene, &[("greets", run)]);
+    let (manifest, mut plays) = catalog(scene, &[("greets", run)]);
+    plays[0].video = own;
     let warn: fn(&Diagnostic) = |warning| panic!("{}", warning.plain());
     let output = dir.join("out");
     let krate = "plays".to_owned();
@@ -125,6 +137,27 @@ fn a_failed_comparison_is_reported_with_its_images_and_every_link_is_to_the_outp
         );
         assert!(dir.join("out").join(file).is_file(), "{file}");
     }
+}
+
+#[test]
+fn a_play_that_opts_out_of_its_video_is_reported_with_its_images_and_no_player() {
+    let dir = scratch("reports-unfilmed");
+    std::fs::create_dir_all(&dir).expect("made");
+    take(red, presses_then_compares, &dir);
+    let shown = |own| {
+        let (checked, result) =
+            reported_with(blue, presses_then_compares, own, &dir, Video::Failing);
+        checked.outcome(false).expect_err("it is another colour");
+        let page = std::fs::read_to_string(dir.join("out").join(PAGE)).expect("the report");
+        let images = links(&dir);
+        let images = images.iter().filter(|link| link.ends_with(".png")).count();
+        let player = page.contains("<video controls") || page.contains(r#"class="seek""#);
+        (images, player, !result["video"].is_null())
+    };
+    assert_eq!(shown(None), (3, true, true));
+    assert_eq!(shown(Some(Video::Off)), (3, false, false));
+    let video = dir.join("out/plays/greets/video.glow.mp4");
+    assert!(!video.exists(), "nor is the earlier run's left");
 }
 
 #[test]

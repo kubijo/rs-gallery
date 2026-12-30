@@ -56,8 +56,8 @@ impl Args {
     /// where the scene would otherwise be told of its calls:
     /// for a component that looks different without one.
     ///
-    /// ```ignore
-    /// args! { title: "Read only" }.without("onDelete")
+    /// ```
+    /// let read_only = gallery::args! { title: "Read only" }.without("onDelete");
     /// ```
     #[must_use]
     pub fn without(self, name: &str) -> Self {
@@ -76,8 +76,8 @@ impl Args {
 /// What to call a composable with, by the names of its parameters.
 /// Those with a default can be left out, and callbacks always are.
 ///
-/// ```ignore
-/// ctx.compose_stage(ui, Stage::Fit, "primary-button", args! { label: "Save", enabled: on.get() });
+/// ```
+/// let button = gallery::args! { label: "Save", enabled: true };
 /// ```
 #[macro_export]
 macro_rules! args {

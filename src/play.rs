@@ -24,6 +24,7 @@ use egui::{
     Event, Key, Modifiers, MouseWheelSource, MouseWheelUnit, PointerButton, Pos2, TouchPhase, Vec2,
     accesskit::{self, Role},
 };
+use gallery_build::Video;
 use kittest::{AccessKitNode, NodeT, Queryable};
 
 mod expect;
@@ -60,6 +61,9 @@ pub struct PlayEntry {
     pub module_path: &'static str,
     /// The function's source file; its snapshot references sit beside it.
     pub file: &'static str,
+    /// Which of its videos the catalog's tests keep;
+    /// `None` leaves it to `[tests] video` in `gallery.toml`.
+    pub video: Option<Video>,
     pub run: fn(&mut Play<'_>) -> PlayResult,
 }
 

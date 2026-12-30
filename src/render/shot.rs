@@ -505,7 +505,7 @@ pub(super) fn shoot_with_globals(
                 ));
                 return Err(report);
             }
-            if watch.films.is_some_and(Films::keeps_passing) {
+            if watch.films.is_some_and(|films| films.keeps_passing(entry)) {
                 let keep = |film: Film| film.keep(session, shot.scale);
                 match film.and_then(|film| film.map(keep).transpose()) {
                     Ok(kept) => watch.filmed = kept,

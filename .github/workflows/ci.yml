@@ -46,6 +46,17 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           PR: ${{ github.event.pull_request.number }}
         run: scripts/ci-coverage.sh coverage.txt
+  # nextest, which `gallery-test` runs, runs no doctests.
+  # Beside the tests, as they need every dependency built once more, without coverage.
+  doctests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: cachix/install-nix-action@v32
+        with:
+          extra_nix_config: |
+            experimental-features = nix-command flakes
+      - run: nix develop --command cargo test --doc --workspace --features kotlin
   # Scaffolded catalogs through their own scenes dylibs, which the tests above cannot reach.
   # Each compiles all of its dependencies, so they run side by side.
   demo:

@@ -352,6 +352,41 @@ fn a_passing_play_keeps_its_video_only_when_every_one_is_kept() {
 }
 
 #[test]
+fn a_plays_own_setting_outranks_the_catalogs() {
+    for (catalogs, own, passing_kept, failing_kept) in [
+        (Video::Always, Video::Off, false, false),
+        (Video::Always, Video::Failing, false, true),
+        (Video::Off, Video::Failing, false, true),
+        (Video::Off, Video::Always, true, true),
+    ] {
+        for (run, passes, kept) in [
+            (counts_to_two as PlayFn, true, passing_kept),
+            (counts_to_three, false, failing_kept),
+        ] {
+            let what = format!("{catalogs:?} over {own:?}, passes: {passes}");
+            let dir = scratch("films-own");
+            let (manifest, mut plays) = catalog(counts, &[("greets", run)]);
+            plays[0].video = Some(own);
+            let (outcome, ..) = judged_shot(
+                &manifest,
+                &plays,
+                Renderer::Glow,
+                &greeting_shot(&dir),
+                &Snapshots::default(),
+                Some(&films(&dir, catalogs)),
+            );
+            assert_eq!(outcome.is_ok(), passes, "{what}");
+            assert_eq!(video(&dir).exists(), kept, "{what}");
+            assert_eq!(
+                dir.join("recordings").exists(),
+                own != Video::Off,
+                "{what}: it is filmed only if a video may be kept"
+            );
+        }
+    }
+}
+
+#[test]
 fn a_play_leaves_what_is_not_its_own_video() {
     let dir = scratch("films-others");
     let (outcome, _) = filmed(counts, counts_to_three, &dir, Video::Failing);

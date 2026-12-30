@@ -13,6 +13,8 @@ fun Setting(title: String, on: Boolean, onChange: (Boolean) -> Unit) = Row {
 ```
 
 ```rust
+use gallery::prelude::*;
+
 #[scene]
 fn setting(ctx: &mut SceneCtx, ui: &mut Ui) {
     let on = ctx.toggle("on", false);
@@ -145,6 +147,16 @@ A [play](plays.md) finds what is in a composable as it finds egui's own widgets,
 [AccessKit snapshot](snapshots.md#comparing-what-a-scene-says) has it too:
 
 ```rust
+use gallery::prelude::*;
+
+#[scene]
+fn address(ctx: &mut SceneCtx, ui: &mut Ui) {
+    let shown = ctx.compose_stage(ui, Stage::Fit, "address", args! {});
+    if let Some(name) = shown.event::<String>("onSave") {
+        action(format!("saved {name}"));
+    }
+}
+
 #[play(address)]
 fn is_filled_and_saved(p: &mut Play) -> PlayResult {
     p.fill("Name", "Ada")?;

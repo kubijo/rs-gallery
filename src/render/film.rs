@@ -23,7 +23,8 @@ use crate::video::to_mp4;
 /// which at its own speed would be slow to watch.
 const FPS: u16 = 15;
 
-/// Where a run's videos go, and which of them it keeps.
+/// Where a run's videos go, and which it keeps,
+/// unless a play says otherwise.
 pub(crate) struct Films {
     output: Utf8PathBuf,
     /// Where they are while it isn't known whether they are kept: gallery's own,
@@ -132,7 +133,7 @@ impl Films {
         renderer: &str,
         play: &PlayEntry,
     ) -> Result<Option<Film<'_>>, String> {
-        if self.video == Video::Off {
+        if self.kept_of(play) == Video::Off {
             return Ok(None);
         }
         let at = self.place(play, renderer)?;
@@ -160,8 +161,12 @@ impl Films {
             .map_err(Clone::clone)
     }
 
-    pub(super) fn keeps_passing(&self) -> bool {
-        self.video == Video::Always
+    fn kept_of(&self, play: &PlayEntry) -> Video {
+        play.video.unwrap_or(self.video)
+    }
+
+    pub(super) fn keeps_passing(&self, play: &PlayEntry) -> bool {
+        self.kept_of(play) == Video::Always
     }
 }
 
