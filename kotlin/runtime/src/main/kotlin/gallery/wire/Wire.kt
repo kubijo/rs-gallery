@@ -84,6 +84,15 @@ internal data class Canvas (
 	val target: Target
 )
 
+/// What one build of the catalog's module came to.
+@Serializable
+internal data class Classes (
+	/// The directories and jars it made.
+	val own: List<String>,
+	/// The classes with a composable marked `@Embed`.
+	val facades: List<String>
+)
+
 @Serializable
 internal data class Event (
 	/// The callback's parameter.
@@ -416,5 +425,10 @@ internal sealed class Request {
 	@Serializable
 	@SerialName("WarmUp")
 	object WarmUp: Request()
+	/// Draw new stages from another build of the module.
+	/// Those there are stay on theirs.
+	@Serializable
+	@SerialName("Reload")
+	data class Reload(val content: Classes): Request()
 }
 

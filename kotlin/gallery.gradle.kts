@@ -9,6 +9,7 @@
 import groovy.json.JsonOutput
 import java.io.ByteArrayOutputStream
 import java.lang.module.ModuleDescriptor.Version
+import java.security.MessageDigest
 
 // Refuses versions gallery can't draw with,
 // ahead of compiler errors in gallery's sources.
@@ -76,6 +77,10 @@ abstract class GalleryReport : DefaultTask() {
 
     @get:Inject abstract val exec: ExecOperations
 
+    @get:Inject abstract val archives: ArchiveOperations
+
+    @get:Inject abstract val objects: ObjectFactory
+
     @TaskAction
     fun write() {
         val printed = ByteArrayOutputStream()
@@ -91,8 +96,32 @@ abstract class GalleryReport : DefaultTask() {
                 "own" to paths(own),
                 "facades" to printed.toString(Charsets.UTF_8).lines().filter { it.isNotEmpty() },
                 "compose" to compose.get(),
+                "resources" to resources(),
             )
         report.get().asFile.writeText(JsonOutput.toJson(found))
+    }
+
+    // All but the classes and what Kotlin and Gradle say of them,
+    // by path, each as the digest of every file there.
+    // Another project's are in the jar that Gradle hands over for it.
+    private fun resources(): Map<String, String> {
+        val found = sortedMapOf<String, String>()
+        for (made in own.files.filter { it.exists() }) {
+            val files =
+                if (made.isDirectory) objects.fileTree().from(made) else archives.zipTree(made)
+            val classes = listOf("**/*.class", "META-INF/*.kotlin_module", "META-INF/MANIFEST.MF")
+            files.matching { exclude(classes) }.visit {
+                if (!isDirectory) found.merge(path, digest(file), String::plus)
+            }
+        }
+        return found
+    }
+
+    // Not by `HexFormat`: an older Java than its 17 has to
+    // compile this script, for `GalleryVersions` to refuse it.
+    private fun digest(file: File): String {
+        val digest = MessageDigest.getInstance("SHA-256").digest(file.readBytes())
+        return digest.joinToString("") { "%02x".format(it) }
     }
 
     private fun paths(files: FileCollection) =

@@ -19,6 +19,32 @@ splits its samples by crate and by function. What is left is in the analysis:
   stacks: a sample has the scene's entry function on its stack or it doesn't. Tessellation and GPU submission stay
   unsplit, as egui does both once a frame for every shape together.
 
+## Window
+
+### A run with `--frames` that never ended
+
+Seen once by a consumer, on GNOME under Wayland: the window used almost no CPU until it was stopped after a minute.
+
+- [ ] Find out whether a covered or minimised window is asked for no more frames there, and end such a run or say why it
+  waits.
+
+### Stages larger than the canvas
+
+- [ ] A stage that scales down to fit the canvas, for a whole phone screen of 412×915. `.scrollable()` keeps its size.
+
+## Plays
+
+### References while a later repaint is due
+
+A canvas counts as settled once it asks for no repaint, however far off. So a screen that locks itself after ten
+seconds, by a `delay` in Compose or `request_repaint_after` in egui, never gets a reference.
+
+- [ ] Count it as settled when the repaint is due only after the frames the check may wait.
+
+### The end of a recording
+
+- [ ] Hold the last frame, as after a gesture: what a play's last check waited for is up for one frame only.
+
 ## Tooling
 
 ### Gradle's outdated versions in nix-tools

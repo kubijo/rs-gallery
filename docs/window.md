@@ -86,4 +86,57 @@ component code in a sibling crate rebuilds without another setting. Non-Cargo in
 paths in `gallery.toml`, for example `hot_watch_paths = ["../shared/assets", "../theme.json"]`. These paths do not
 discover scenes; `scene_globs` remains the sole source of scene discovery.
 
+A catalog's Kotlin module is watched and built by itself: [its hot reload](kotlin.md#hot-reload).
+
 A scene's plays run on its canvas too: [Watching a play in the window](plays.md#watching-a-play-in-the-window).
+
+## Graphics drivers under Nix
+
+Outside NixOS, a program built in a dev shell of Nix's doesn't find the machine's graphics drivers. wgpu then draws on
+the CPU, with Mesa's llvmpipe, or finds nothing to draw with: the window is slow, and the GPU idle.
+
+For `Renderer::Wgpu` on Linux, this shell gives it the drivers of AMD's, Intel's and NVIDIA's GPUs:
+
+```nix
+pkgs.mkShell {
+  LD_LIBRARY_PATH = pkgs.lib.makeLibraryPath [
+    pkgs.libGL
+    pkgs.libxkbcommon
+    pkgs.wayland
+    pkgs.vulkan-loader
+    pkgs.libx11
+    pkgs.libxcursor
+    pkgs.libxi
+    pkgs.libxrandr
+    # What NVIDIA's driver opens as it runs.
+    pkgs.libdrm
+    pkgs.libxcb
+    pkgs.libxext
+  ];
+  # Mesa's, the last of which draws on the CPU,
+  # for a machine without a GPU.
+  VK_ADD_DRIVER_FILES =
+    pkgs.lib.concatMapStringsSep ":"
+      (
+        driver:
+        "${pkgs.mesa}/share/vulkan/icd.d/${driver}_icd.${pkgs.stdenv.hostPlatform.parsed.cpu.name}.json"
+      )
+      [
+        "radeon"
+        "intel"
+        "lvp"
+      ];
+  # NVIDIA's has to match the machine's kernel module, so it is the machine's own.
+  # Only its files are linked, as the others beside them would replace Nix's.
+  shellHook = ''
+    nvidia=$(/sbin/ldconfig -p 2>/dev/null | sed -n 's/.*libGLX_nvidia\.so\.0 (libc6,[^ )]*64.*) => //p' | head -n 1)
+    if [ -n "$nvidia" ]; then
+      mkdir -p .nvidia
+      ln -sf "$(dirname "$nvidia")"/lib*nvidia*.so* .nvidia/
+      export LD_LIBRARY_PATH="$LD_LIBRARY_PATH:$PWD/.nvidia"
+    fi
+  '';
+}
+```
+
+Leave `.nvidia/` out of git. `vulkaninfo --summary`, of the package `vulkan-tools`, lists the GPUs found in the shell.

@@ -586,7 +586,8 @@ def test_composables_have_to_come_out_as_meant(
 @pytest.mark.parametrize(
     ("output", "right"),
     [
-        ("gallery: Compose 1.13.0 draws on the GPU: llvmpipe", True),
+        ("gallery: Compose 1.13.0 draws on the GPU: NVIDIA GeForce RTX 4090", True),
+        ("gallery: Compose 1.13.0 draws on the CPU, through llvmpipe", True),
         ("gallery: Compose draws on the CPU: wgpu draws with gl", False),
         ("", False),
     ],
@@ -701,6 +702,34 @@ def test_kotlin_tests_have_to_run_and_to_pass(
         problems("exit 0")
 
 
+def test_a_check_leaves_no_gradle_daemon(catalog: Catalog, repo: Path):
+    def options() -> str:
+        return run.scaffolded(repo, "with-kotlin").env["GRADLE_OPTS"]
+
+    catalog.env.pop("GRADLE_OPTS", None)
+    assert options() == "-Dorg.gradle.daemon=false"
+    catalog.env["GRADLE_OPTS"] = "-Xmx64m"
+    assert options() == "-Xmx64m -Dorg.gradle.daemon=false"
+
+
+def test_the_reload_is_of_the_catalog_and_in_gallerys_own_builds(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, catalog: Catalog, stand_in: StandIn
+):
+    monkeypatch.setenv("CARGO_TARGET_DIR", "/gallerys")
+    its = {"CARGO_TARGET_DIR": "/its", "GRADLE_USER_HOME": "/gradle", "GRADLE_OPTS": "-Dits"}
+    catalog.env.update(its)
+    told = "$CARGO_TARGET_DIR $GRADLE_USER_HOME $GRADLE_OPTS $GALLERY_TEST_CATALOG"
+    meant = f"/gallerys /gradle -Dits {catalog.folder}"
+    stand_in("gallery-test", f'[ "{told}" = "{meant}" ] || exit 99')
+    assert not list(embeds.an_edit_is_drawn(catalog, tmp_path))
+
+    # As nextest does when no test has the name.
+    stand_in("gallery-test", "exit 4")
+    told = f"`{embeds.RELOADS}` exited with 4"
+    assert list(embeds.an_edit_is_drawn(catalog, tmp_path)) == [told]
+    assert f"fn {embeds.RELOADS}()" in (REPO / "src/kotlin/tests/reload.rs").read_text()
+
+
 def test_every_parts_problems_are_told_at_the_end(capsys: pytest.CaptureFixture[str]):
     def breaks_off() -> Iterator[str]:
         yield "one"
@@ -761,6 +790,7 @@ def test_every_parts_problems_are_told_at_the_end(capsys: pytest.CaptureFixture[
                 "with-kotlin": "embedded with-kotlin",
                 "with-kotlin-wgpu": "embedded with-kotlin-wgpu",
                 "gallery's Kotlin tests": "kotlin_tests_pass",
+                "a reload": "an_edit_is_drawn",
             },
         ),
     ],

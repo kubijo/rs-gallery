@@ -226,7 +226,7 @@ impl HotDylib {
             let why = format!("The rebuilt scenes can't be loaded: {e}");
             eprintln!("gallery: {why}");
             if let Some(hot) = &self.hot {
-                hot.not_loaded(why);
+                hot.scenes.not_loaded(why);
             }
             // Taken as opened all the same,
             // or every frame would retry it and say so again.
@@ -294,7 +294,7 @@ impl SceneSource for HotDylib {
         // Swap in a rebuilt dylib, then keep polling
         // so edits show without user input.
         if let Some(written) = self.swap_if_rebuilt() {
-            hot.swapped(written);
+            hot.scenes.swapped(written);
         }
         hot.settle();
         // Wake from the UI thread: the watcher must

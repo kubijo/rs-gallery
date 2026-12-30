@@ -9,6 +9,7 @@ use std::{
 
 use camino::{Utf8Path, Utf8PathBuf};
 use clap::Parser;
+use gallery_build::canonical;
 
 use crate::{
     HotDylib, RunOptions, SceneEntry, SceneSource, Settings,
@@ -106,12 +107,18 @@ pub fn launch(
     let declared = declared.unwrap_or_else(|reason| fail(&reason.into()));
     // Before the builds, so that what is edited
     // while they run is built after them.
-    let watching = (cli.hot && !headless(&cli)).then(|| {
+    let module = declared.kotlin.filter(|_| cli.hot);
+    let watching = cli.hot.then(|| {
         let packages = packages(manifest_dir, last.as_ref());
-        let paths = watch_paths(packages.clone(), &declared.config);
-        (packages, Watching::of(&paths))
+        let project = module.map(|module| module.project());
+        let scenes = watch_scenes(packages.clone(), &declared.config, project);
+        (packages, scenes)
     });
     let (packages, watching) = watching.unzip();
+    // Kept until the window has closed.
+    let _copies = module.map(|module| module.go_live().unwrap_or_else(|e| fail(&e.into())));
+    let watching_module = module.map(|module| Watching::of(&[module.project().to_owned()]));
+    let kotlin = declared.config.kotlin.clone();
     let built = match (&last, &kept) {
         (Some(last), Some(kept)) => Ok(build_again(krate, declared, last, kept)),
         _ => first_build(krate, declared, headless(&cli), kept.as_deref()),
@@ -129,7 +136,7 @@ pub fn launch(
             fail(&why.into())
         }
         anstream::eprintln!("gallery: {why}");
-        failed.load = Some(BuildFailure::told(why));
+        failed.load = Some(BuildFailure::not_loaded(why));
         HotDylib::unopened(build.dylib.clone(), cli.hot)
     });
     // Made here because both sides are handed it from here:
@@ -170,14 +177,23 @@ pub fn launch(
     let up = child.as_ref().and_then(crash::Child::scene);
     let scene = opens_on(&manifest.scenes, asked, up, last.is_none());
     let scene = scene.unwrap_or_else(|reason| fail(&reason));
-    let watcher = watching
-        .map(|watching| watch::spawn(watching, rebuild(manifest_dir, &config.path, &hot), &hot));
+    let watcher = watching.map(|watching| {
+        let rebuild = rebuild(manifest_dir, &config.path, kotlin, &hot);
+        watch::spawn_scenes(watching, rebuild, &hot.scenes)
+    });
+    let kotlin_watcher = module.zip(watching_module).map(|(module, watching)| {
+        let builds = hot.kotlin.clone();
+        watch::spawn(watching, &hot.kotlin, move |watcher, by_hand| {
+            module.rebuild(kept.as_deref(), &builds, watcher, by_hand);
+        })
+    });
     let options = RunOptions {
         frames: cli.frames,
         scene,
         child,
         hot: shows_builds.then_some(hot),
         watcher: watcher.clone(),
+        kotlin_watcher: kotlin_watcher.clone(),
         prose_scale: defaults.render.prose_scale,
         reader: Some(config.id.clone().unwrap_or_else(|| package.to_owned())),
         // A run of counted frames is measured, not read: it takes the catalog's own scale.
@@ -185,8 +201,9 @@ pub fn launch(
     };
     let title = window_title(settings.title.as_deref().unwrap_or(&config.title));
     let result = run_with(&title, source, settings, setup, options);
-    // Also covers a native-startup failure before the app could take ownership of the watcher.
-    if let Some(watcher) = &watcher {
+    // Also covers a native-startup failure before
+    // the app could take ownership of the watchers.
+    for watcher in [watcher, kotlin_watcher].into_iter().flatten() {
         watcher.stop_and_join();
     }
     result
@@ -245,7 +262,7 @@ impl Declared {
             anstream::eprintln!("gallery: {why}");
             let last = Self::of(last.config.clone(), last.text.clone())?;
             Ok(Self {
-                refused: Some(BuildFailure::told(why)),
+                refused: Some(BuildFailure::refused(why)),
                 ..last
             })
         })
@@ -544,7 +561,7 @@ struct Cli {
     #[arg(long, value_name = "PATH")]
     config: Option<Utf8PathBuf>,
 
-    /// Rebuild and hot-swap scenes as they are edited
+    /// Rebuild and hot-swap scenes and Kotlin composables as they are edited
     #[arg(long, conflicts_with_all = ["render", "capture", "list_knobs", "init_capture"])]
     hot: bool,
 
@@ -796,20 +813,33 @@ fn host_profile() -> Option<String> {
 /// It isn't while `config` doesn't parse, as cargo would say the same of it.
 /// A config refused for anything else, such as its JDK,
 /// is told of and doesn't keep the scenes from building.
-fn rebuild(manifest_dir: &str, config: &Utf8Path, hot: &HotStatus) -> RebuildCommand {
+///
+/// Nor does another `[kotlin]` than `running`,
+/// which only a restart can take up.
+fn rebuild(
+    manifest_dir: &str,
+    config: &Utf8Path,
+    running: Option<gallery_build::Kotlin>,
+    hot: &HotStatus,
+) -> RebuildCommand {
     let manifest_dir = manifest_dir.to_owned();
     let (config, hot) = (config.to_owned(), hot.clone());
     Box::new(move || {
         let read = gallery_build::Config::read(&config);
         let checked = read.as_ref().map_err(Clone::clone).and_then(|config| {
             render::Defaults::of(config)?;
-            crate::kotlin::check(config)
+            crate::kotlin::check(config)?;
+            Ok(config.kotlin != running)
         });
+        let changed = matches!(checked, Ok(true));
         let refused = checked.err();
         if let Some(why) = &refused {
             anstream::eprintln!("gallery: {why}");
         }
-        hot.refuse_config(refused);
+        let restart = changed.then(|| BuildFailure::restart("`[kotlin]` changed in gallery.toml"));
+        restart.iter().for_each(BuildFailure::print);
+        hot.kotlin.config_waits(restart);
+        hot.scenes.config_waits(refused.map(BuildFailure::refused));
         read.is_ok().then(|| build_command(&manifest_dir, &config))
     })
 }
@@ -887,6 +917,20 @@ fn packages(manifest_dir: &str, last: Option<&LastBuild>) -> Vec<Utf8PathBuf> {
     })
 }
 
+/// Watch what the scenes in `packages` are built from,
+/// which the sources of the Gradle `project` aren't, unless listed.
+fn watch_scenes(
+    packages: Vec<Utf8PathBuf>,
+    config: &gallery_build::Config,
+    project: Option<&Utf8Path>,
+) -> Result<Watching, String> {
+    let watching = Watching::of(&watch_paths(packages, config))?;
+    Ok(match project {
+        Some(project) => watching.but_kotlin_of(project, &config.hot_watch_paths),
+        None => watching,
+    })
+}
+
 fn watch_paths(mut paths: Vec<Utf8PathBuf>, config: &gallery_build::Config) -> Vec<Utf8PathBuf> {
     paths.extend(config.hot_watch_paths.iter().cloned());
     // `--config` can name one outside the packages.
@@ -896,7 +940,7 @@ fn watch_paths(mut paths: Vec<Utf8PathBuf>, config: &gallery_build::Config) -> V
     paths.into_iter().fold(Vec::new(), |mut roots, path| {
         if !roots
             .iter()
-            .any(|root: &Utf8PathBuf| root.is_dir() && path.starts_with(root))
+            .any(|root: &Utf8PathBuf| root.is_dir() && crate::watch::covers(root, &path))
         {
             roots.push(path);
         }
@@ -947,10 +991,6 @@ fn local_package_roots(manifest_dir: &str) -> Result<Vec<Utf8PathBuf>, String> {
     roots.sort();
     roots.dedup();
     Ok(roots)
-}
-
-fn canonical(path: &Utf8Path) -> Utf8PathBuf {
-    path.canonicalize_utf8().unwrap_or_else(|_| path.to_owned())
 }
 
 #[cfg(test)]
@@ -1753,12 +1793,80 @@ Language = "English"
     }
 
     #[test]
+    fn a_composable_is_no_source_of_the_scenes_beside_it_unless_listed() {
+        let dir = tempfile::tempdir().expect("a directory");
+        let dir = canonical(Utf8Path::from_path(dir.path()).expect("UTF-8"));
+        let source = dir.join("ui/src/main/kotlin/Dial.kt");
+        fs::create_dir_all(source.parent().expect("a parent")).expect("a directory");
+        fs::write(&source, "").expect("written");
+        let config = dir.join("gallery.toml");
+        let rebuilds = |listed: &str, project: Option<&str>| {
+            let text = indoc::formatdoc! {"
+                scene_globs = []
+                hot_watch_paths = [{listed}]
+            "};
+            fs::write(&config, text).expect("written");
+            let config = gallery_build::Config::read(&config).expect("a config");
+            let project = project.map(|project| dir.join(project));
+            let watching = watch_scenes(vec![dir.clone()], &config, project.as_deref());
+            watching.expect("watched").rebuilds_for(&source)
+        };
+        assert!(!rebuilds("", Some("ui")));
+        assert!(rebuilds(&format!("'{source}'"), Some("ui")));
+        assert!(rebuilds("", None), "without `[kotlin]` it is like any file");
+    }
+
+    #[test]
+    fn a_crate_in_gradles_home_fixture() {
+        let Ok(outer) = std::env::var("GALLERY_TEST_OUTER") else {
+            return;
+        };
+        let outer = canonical(Utf8Path::new(&outer));
+        let config = outer.join("gallery.toml");
+        let config = gallery_build::Config::read(&config).expect("a config");
+        let inner = outer.join("cache/demo");
+        let watching = watch_scenes(vec![outer.clone(), inner], &config, None);
+        let watching = watching.expect("watched");
+        let edits = ["lib.rs", "cache/demo/lib.rs", "cache/palette.json"];
+        for edit in edits {
+            assert!(watching.rebuilds_for(&outer.join(edit)), "{edit}");
+        }
+        for gradles in ["cache/profile", "cache/native/lib.so"] {
+            assert!(!watching.rebuilds_for(&outer.join(gradles)), "{gradles}");
+        }
+    }
+
+    #[test]
+    fn a_crate_in_gradles_home_is_watched_though_another_is_around_both() {
+        let outer = tempfile::tempdir().expect("a directory");
+        let home = outer.path().join("cache");
+        fs::create_dir_all(home.join("demo")).expect("a directory");
+        fs::write(home.join("palette.json"), "{}").expect("written");
+        let config = indoc! {r#"
+            scene_globs = []
+            hot_watch_paths = ["cache/palette.json"]
+        "#};
+        fs::write(outer.path().join("gallery.toml"), config).expect("written");
+
+        let fixture = "launcher::tests::a_crate_in_gradles_home_fixture";
+        let ran = Command::new(std::env::current_exe().expect("test executable"))
+            .args(["--exact", fixture])
+            .env("GALLERY_TEST_OUTER", outer.path())
+            .env("GRADLE_USER_HOME", &home)
+            .output()
+            .expect("the fixture");
+        let said = String::from_utf8_lossy(&ran.stdout);
+        assert!(ran.status.success(), "{ran:?}");
+        assert!(said.contains("1 passed"), "no `{fixture}`: {said}");
+    }
+
+    #[test]
     fn a_rebuild_runs_no_cargo_on_a_config_it_cannot_read() {
         let dir = tempfile::tempdir().expect("a directory");
         let dir = Utf8Path::from_path(dir.path()).expect("UTF-8");
         let config = dir.join("gallery.toml");
         let hot = HotStatus::new();
-        let rebuild = rebuild(dir.as_str(), &config, &hot);
+        let rebuild = rebuild(dir.as_str(), &config, None, &hot);
         let rebuilt = |text: &str| {
             fs::write(&config, text).expect("written");
             (rebuild().is_some(), hot.failures().len())
@@ -1774,6 +1882,46 @@ Language = "English"
             gradle.path = "/not/gradle"
         "#};
         assert_eq!(rebuilt(refused), (true, 1), "the scenes don't need it");
+    }
+
+    #[cfg(feature = "kotlin")]
+    #[test]
+    fn another_kotlin_table_asks_for_a_restart_until_it_is_as_it_was() {
+        let dir = tempfile::tempdir().expect("a directory");
+        let dir = Utf8Path::from_path(dir.path()).expect("UTF-8");
+        for library in ["lib/server/libjvm.so", "lib/server/libjvm.dylib"] {
+            let library = dir.join("jdk").join(library);
+            fs::create_dir_all(library.parent().expect("a parent")).expect("a directory");
+            fs::write(library, "").expect("written");
+        }
+        fs::write(dir.join("gradle"), "").expect("written");
+        let config = dir.join("gallery.toml");
+        let write = |hang: u32| {
+            let text = indoc::formatdoc! {r#"
+                scene_globs = []
+                [kotlin]
+                project = "ui"
+                module = ":catalog"
+                jdk.path = "jdk"
+                gradle.path = "gradle"
+                hang = {hang}
+            "#};
+            fs::write(&config, text).expect("written");
+        };
+        write(10);
+        let running = gallery_build::Config::read(&config).expect("a config");
+        let hot = HotStatus::new();
+        let rebuild = rebuild(dir.as_str(), &config, running.kotlin, &hot);
+        let restarts = |hang| {
+            write(hang);
+            assert!(rebuild().is_some(), "the scenes are built all the same");
+            let failures = hot.failures();
+            assert!(failures.iter().all(|failure| failure.needs_restart()));
+            failures.len()
+        };
+        assert_eq!(restarts(10), 0);
+        assert_eq!(restarts(20), 1);
+        assert_eq!(restarts(10), 0);
     }
 
     /// Cargo sets these for the shell binary it launched.

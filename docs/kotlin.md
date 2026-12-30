@@ -51,7 +51,7 @@ project = "ui" # the Gradle build, from this file
 module = ":catalog" # the module in it
 jdk.env = "JAVA_HOME" # or jdk.path = "/opt/jdk-25"
 gradle.path = "ui/gradlew" # or gradle.env = "GRADLE"
-# jvm_args = ["-Xmx1g"]
+# jvm_args = ["-Xmx1g", "-Djna.library.path={config_dir}/native"] # {config_dir} is where this file is
 # hang = 10 # seconds until a composable that doesn't return is stopped, 0 for never
 ```
 
@@ -72,6 +72,20 @@ val gallery =
 
 apply(from = File(gallery["manifest_path"] as String).resolveSibling("kotlin/gallery.gradle.kts"))
 ```
+
+This runs cargo whenever Gradle configures the module, so in every build of the project. To build the rest where there
+is no cargo, include the module in `settings.gradle.kts` only for gallery, which always sets the property
+`gallery.report`:
+
+```kotlin
+if (providers.gradleProperty("gallery.report").isPresent) {
+    include(":catalog")
+}
+```
+
+The script adds libraries and a compiler plugin to the module. If the project locks or verifies its dependencies, run
+the module's task `galleryReport` when you write the lock, with `-Pgallery.report=report.json` if the module is included
+as above.
 
 A run of the catalog then builds the module beside its scenes. A window starts the JVM in the background as it opens, at
 some 200 MB, so that a composable needn't wait half a second for it, unless the window opens on one. If that ends the
@@ -156,13 +170,18 @@ The composable as a whole is an image by the name it is embedded under, for a pl
 | wgpu on Vulkan              | the GPU          | into the stage's own texture, with nothing copied     |
 | wgpu elsewhere, as on macOS | the CPU          | into memory, uploaded as a texture                    |
 
-A run says which on stderr, and why when it is the CPU.
+A run says which on stderr, and why when it is the CPU. If that is "the CPU, through llvmpipe", nothing is copied, but
+wgpu or OpenGL itself has only Mesa's software renderer to draw with. In a dev shell of Nix's that is most likely for
+want of [the machine's drivers](window.md#graphics-drivers-under-nix).
 
 To share wgpu's Vulkan device with Compose, gallery picks the GPU before there is a window to ask about. If that one
 can't show the window, as the discrete GPU of some laptops can't, the window takes another and Compose draws on the CPU;
-`WGPU_POWER_PREF=low` picks the integrated GPU for both. Of wgpu's variables, `WGPU_DISCARD_HAL_LABELS`,
-`WGPU_STRICT_WEBGPU_COMPLIANCE` and `WGPU_VALIDATION_INDIRECT_CALL` have no effect on a shared device, and `WGPU_DEBUG`
-has only some of its own.
+`WGPU_POWER_PREF=low` picks the integrated GPU for both. The window takes another only if the GPU's driver says that it
+can't show it. If the driver says that it can and the desktop then refuses its picture, the run ends with an error: pick
+the other GPU yourself, with `WGPU_POWER_PREF=high` or `low`.
+
+Of wgpu's variables, `WGPU_DISCARD_HAL_LABELS`, `WGPU_STRICT_WEBGPU_COMPLIANCE` and `WGPU_VALIDATION_INDIRECT_CALL` have
+no effect on a shared device, and `WGPU_DEBUG` has only some of its own.
 
 `delay` and animations follow the scene's clock, so a play or a recording comes out the same each time. In a still,
 animations are at their end from the first frame, as egui's are. On Linux, text that names no font is in gallery's, so
@@ -171,6 +190,43 @@ that a capture does not depend on the system's.
 **Kotlin** in the corner of the scenes panel opens what is in use: the JDK, Compose, what it draws on and the JVM's
 heap. **Restart gallery** there builds the module again and comes back to the same scene and knobs, on
 [the last build that worked](window.md#crashes) if this one fails.
+
+## Hot reload
+
+Under `--hot`, saving a file of the `project` builds the module again, apart from the scenes: neither waits for the
+other. The window then draws the new composables in place of the old. Knobs keep their values, and the composables' own
+state starts over. If the build fails, the bar over the canvas has what Gradle said, and the last ones that built stay
+up. **Reload Kotlin**, beside **Restart gallery**, does the same with nothing edited.
+
+Keep Gradle's daemon on, as it is unless your `gradle.properties` says otherwise. Without it, Gradle and the Kotlin
+compiler start anew for each save, which then takes about 6 seconds in gallery's own demo. With it, the first save there
+takes about 4 seconds, and later ones about 1.5.
+
+A daemon can hold over a gigabyte. With nothing to build, one started by a `--hot` run stops after Gradle's three hours,
+and one started by any other run after ten minutes. A `--hot` run that finds one of those running uses it, so a save
+after a longer pause can have to start Gradle again. To choose the time yourself, set `org.gradle.daemon.idletimeout` in
+a `gradle.properties`, the project's or your own, or in `GRADLE_OPTS`: it then goes for both.
+
+A reload replaces the module's own classes and those of the `project`'s other modules. When more than that changed, the
+bar says that it takes a restart: a resource file, a library, Compose, gallery's own Kotlin side or anything in
+`[kotlin]`. It has a button for that, except under `--one-process` or `--frames`, where you start gallery again
+yourself. Do that after a `cargo clean` too: it deletes what gallery loads, so no edit of the module reloads any more.
+
+Libraries stay as they were loaded, and the bar can't tell when one doesn't work with the module's new classes. Restart
+gallery if a composable fails or still runs old code after a reload, for example where:
+
+- the module itself calls `System.load` or `System.loadLibrary`, as the JVM refuses to load a library again for the new
+  classes; one opened through JNA has no such limit;
+- a library looks up the module's classes by name, with `Class.forName`, and finds those that gallery started with;
+- a library keeps something for the whole run, such as one that refuses to be started twice.
+
+Only the `project` directory is watched. After changing a module that its build includes from elsewhere, use **Reload
+Kotlin**. If the crate watched for the scenes has the `project` in it, saving a file there other than a `.kt`, `.kts` or
+`.java` builds the scenes too, as one of them may draw it. One that reads a Kotlin source needs that in
+`hot_watch_paths`.
+
+Tests, headless runs and windows without `--hot` load composables from where Gradle writes them. Let such a run finish
+before you save under `--hot`, or it may fail, or draw the edited code.
 
 ## When one fails
 
@@ -199,7 +255,6 @@ report says when a crash was probably one, if the JVM was running.
 - **A screen reader** reads what is in a composable and moves the focus there, but can't press or change it.
 - **A cursor made from an image** fails its stage with a `HeadlessException`, as the JVM runs without a desktop.
 - **A play** that clicks what a menu or a dialog of Compose's covers clicks that instead, and isn't told.
-- **`--hot`** doesn't watch the module: use **Restart gallery** after changing it.
 - **Popups and dialogs** are cut off at the stage's edge, and a `Stage::Fit` doesn't grow for them. One with nothing but
   a dialog comes to 0×0: give it a size. On a `Stage::Fit`, a list in one that is open from the first frame starts no
   later than 2048 pixels before its end, whatever its state says, so a shorter list starts at its top.

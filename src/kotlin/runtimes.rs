@@ -25,6 +25,9 @@ pub(super) fn resolved(mut kotlin: Kotlin, dir: &Utf8Path) -> Result<Kotlin, Str
             *path = dir.join(&*path);
         }
     }
+    for option in &mut kotlin.jvm_args {
+        *option = option.replace("{config_dir}", dir.as_str());
+    }
     Ok(kotlin)
 }
 
@@ -84,6 +87,19 @@ mod tests {
         assert_eq!(resolved.project, dir.join("ui"));
         assert_eq!(resolved.jdk, Runtime::Env("JAVA_HOME".to_owned()));
         assert_eq!(resolved.gradle, Runtime::Path(dir.join("ui/gradlew")));
+    }
+
+    #[test]
+    fn a_jvm_argument_can_name_what_is_beside_the_config() {
+        let dir = temp_dir();
+        let mut kotlin = kotlin(":catalog");
+        kotlin.jvm_args = vec![
+            "-Djna.library.path={config_dir}/native:{config_dir}/more".to_owned(),
+            "-Xmx1g".to_owned(),
+        ];
+        let resolved = resolved(kotlin, &dir).expect("a Gradle path");
+        let path = format!("-Djna.library.path={dir}/native:{dir}/more");
+        assert_eq!(resolved.jvm_args, [path, "-Xmx1g".to_owned()]);
     }
 
     #[test]

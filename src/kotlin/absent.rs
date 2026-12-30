@@ -7,6 +7,8 @@ use std::thread::JoinHandle;
 use camino::Utf8Path;
 use eframe::egui_wgpu::{WgpuSetup, WgpuSetupExisting};
 
+use crate::watch::{HotWatcher, Rebuilds};
+
 pub(crate) type Stages = ();
 
 pub(crate) fn stages(_in_window: bool) -> Option<Stages> {
@@ -24,21 +26,58 @@ pub(crate) fn warm_up(_: &crate::crash::Child) -> Option<JoinHandle<()>> {
 }
 
 pub(crate) fn end(code: i32) -> ! {
+    crate::watch::stop_all();
     std::process::exit(code)
+}
+
+#[expect(dead_code, reason = "there is no mark to ask with")]
+pub(crate) enum Asked {
+    Reload,
+    Restart,
+}
+
+#[expect(dead_code, reason = "there is no mark to offer them")]
+pub(crate) struct Offers {
+    pub(crate) reload: bool,
+    pub(crate) restart: bool,
 }
 
 pub(crate) fn mark(
     _: &mut egui::Ui,
     _: egui::Rect,
     _: &crate::svg::Icons,
-    _can_restart: bool,
-) -> bool {
+    _: Offers,
+) -> Option<Asked> {
+    None
+}
+
+pub(crate) fn swap(_: &Rebuilds) -> bool {
     false
 }
+
+pub(crate) enum Copies {}
 
 pub(crate) enum Catalog {}
 
 impl Catalog {
+    pub(crate) fn go_live(&self) -> Result<Copies, String> {
+        match *self {}
+    }
+
+    pub(crate) fn project(&self) -> &Utf8Path {
+        match *self {}
+    }
+
+    pub(crate) fn rebuild(
+        &self,
+        _kept: Option<&Utf8Path>,
+        _: &Rebuilds,
+        _: &HotWatcher,
+        _by_hand: bool,
+    ) {
+        match *self {}
+    }
+
     pub(crate) fn build(&self, _kept: Option<&Utf8Path>) -> Result<(), String> {
         match *self {}
     }

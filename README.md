@@ -24,10 +24,11 @@ shows something.
 The scaffolded dependency tracks the default branch. Add `tag = "v0.1.0"` beside the `git` key — in both `gallery` and
 `gallery-build` — to hold a release instead; `just update` then reports what has landed since it.
 
-`just run` opens the window; `just hot` rebuilds and hot-swaps scenes as you edit them. (Both wrap `cargo run`, so plain
-`cargo run` / `cargo run -- --hot` work too.) Without a window at all, `just render` and `just capture` write scenes to
-PNGs — see [Rendering scenes to images](docs/rendering.md). `cargo run -- --help` explains every flag, and the
-scaffolded [`gallery.toml`](template/gallery.toml) lists every setting with its default.
+`just run` opens the window; `just hot` rebuilds and hot-swaps scenes and
+[Kotlin composables](docs/kotlin.md#hot-reload) as you edit them. (Both wrap `cargo run`, so plain `cargo run` /
+`cargo run -- --hot` work too.) Without a window at all, `just render` and `just capture` write scenes to PNGs — see
+[Rendering scenes to images](docs/rendering.md). `cargo run -- --help` explains every flag, and the scaffolded
+[`gallery.toml`](template/gallery.toml) lists every setting with its default.
 
 > The instance package must not be named `gallery` — its scenes dylib would clash with the framework crate at link time
 > (the binary and directory still can). The scaffold names it `app-gallery`; that field is a plain literal rather than a

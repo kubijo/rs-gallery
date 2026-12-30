@@ -6,6 +6,7 @@ import sys
 import traceback
 from collections import Counter
 from collections.abc import Iterable, Iterator, Mapping
+from dataclasses import replace
 from pathlib import Path
 from typing import IO
 
@@ -61,8 +62,11 @@ def scaffolded(repo: Path, demo: Demo, scenes: Iterable[Path] = ()) -> Catalog:
     """`demo` with `scenes` added, apart from the one `gallery-demo` may be running.
 
     Either would replace the other's files.
+    Gradle leaves no daemon behind.
     """
-    return Catalog.of(repo, demo, scenes, name=f"check-{demo}")
+    catalog = Catalog.of(repo, demo, scenes, name=f"check-{demo}")
+    options = [catalog.env.get("GRADLE_OPTS"), "-Dorg.gradle.daemon=false"]
+    return replace(catalog, env=catalog.env | {"GRADLE_OPTS": " ".join(filter(None, options))})
 
 
 def capture(catalog: Catalog, recipe: Path, out: Path, stderr: IO[bytes] | None = None) -> int:

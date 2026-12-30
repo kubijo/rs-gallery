@@ -163,8 +163,9 @@ Paused, your pointer works anywhere but the canvas: Resume, Step to the next ste
 then, and once the play is over, Run again repeats it and Reset clears it. The canvas never moves under a play that is
 going: the panels around it and the window keep their size, and can be sized again while it is paused, as a play resumed
 aims afresh. The panels stay open and the global knobs hold still until it is over. A play takes over with nothing of
-yours held down, lets go of what it held when it stops, and hands your modifiers back. New scene code under `--hot` runs
-the last play again. Pop out moves the section into a window of its own, whose buttons work while the play goes on.
+yours held down, lets go of what it held when it stops, and hands your modifiers back. New scene code under `--hot`, or
+a reloaded composable, runs the last play again. Pop out moves the section into a window of its own, whose buttons work
+while the play goes on.
 
 A step in the run's log is a button: a click stands the play paused at that step's end. For a step already over the play
 runs again from the start, at full speed whatever its pace is set to; for one still ahead it plays on from where it is.

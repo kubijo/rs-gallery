@@ -13,6 +13,7 @@ use super::{view::Run, *};
 use crate::{
     Gallery, Manifest, Renderer, SceneCtx, SceneEntry, SceneSource, Settings,
     play::{Play, PlayEntry, PlayResult, SceneKey},
+    watch::{BuildFailure, HotStatus},
 };
 
 fn dir() -> TempDir {
@@ -460,6 +461,25 @@ fn told(dir: &TempDir) -> Told {
 }
 
 const DIAL: &str = "app::dial";
+
+#[test]
+fn a_restart_is_offered_while_there_is_an_executable_for_it() {
+    let dir = dir();
+    let mut window = window(&dir, &Resume::default());
+    let hot = HotStatus::new();
+    let restart = BuildFailure::restart("`[kotlin]` changed in gallery.toml");
+    hot.kotlin.config_waits(Some(restart));
+    window.state_mut().hot = Some(hot);
+    window.run_steps(2);
+    window.get_by_label("Restart gallery");
+
+    let child = window.state_mut().child.as_mut().expect("a child");
+    child.executable = Some(dir.path().join("cleaned"));
+    window.run_steps(2);
+    let told = window.query_all_by_label("Restart needed").count();
+    assert_eq!(told, 2, "on the chip and the bar");
+    assert!(window.query_by_label("Restart gallery").is_none());
+}
 
 #[test]
 fn a_window_tells_what_is_up_before_it_draws_it() {
