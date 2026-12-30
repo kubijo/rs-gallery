@@ -37,21 +37,8 @@ jobs:
       # Through the wrapper: it carries mesa's software EGL, which is what lets the glow capture
       # tests render on a runner with no GPU.
       - run: nix develop --command gallery-test
-      # Plays through a scaffolded catalog's own scenes dylib, which the tests above cannot reach.
-      - run: nix develop --command just demo::plays
-      # The catalog tests' report, of which some fail on purpose.
-      - uses: actions/upload-artifact@v7
-        if: ${{ !cancelled() }}
-        with:
-          name: catalog-tests
-          path: .tmp/plays/report
-          # `.tmp` is one; there are none in the report.
-          include-hidden-files: true
-          if-no-files-found: ignore
-          retention-days: 14
-      # Both backends, each tour in every video format.
-      - run: nix develop --command just demo::recordings
-      - run: nix develop --command just demo::embeds
+      # Apart from the other demos, as it runs one of the tests built here.
+      - run: nix develop --command just demo::embeds reload
       - run: nix develop --command cargo llvm-cov report | tee coverage.txt
       # Surface coverage in the UI (run summary + sticky PR comment)
       # — self-contained, no third party.
@@ -59,20 +46,35 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           PR: ${{ github.event.pull_request.number }}
         run: scripts/ci-coverage.sh coverage.txt
-  # What `--hot` watches differs on macOS, and so does what the system tells of it.
-  watch-macos:
-    runs-on: macos-latest
+  # Scaffolded catalogs through their own scenes dylibs, which the tests above cannot reach.
+  # Each compiles all of its dependencies, so they run side by side.
+  demo:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        check:
+          - plays
+          - recordings
+          - embeds with-kotlin kotlin-tests
+          - embeds with-kotlin-wgpu
     steps:
       - uses: actions/checkout@v7
       - uses: cachix/install-nix-action@v32
         with:
           extra_nix_config: |
             experimental-features = nix-command flakes
-      # notify watches only as many paths as a twelfth of the open files allowed,
-      # and these tests have many watchers at once.
-      - run: |
-          ulimit -n 4096
-          nix develop --command cargo test --lib watch::
+      - run: nix develop --command just demo::${{ matrix.check }}
+      # The catalog tests' report, of which some fail on purpose.
+      - uses: actions/upload-artifact@v7
+        if: ${{ !cancelled() && matrix.check == 'plays' }}
+        with:
+          name: catalog-tests
+          path: .tmp/plays/report
+          # `.tmp` is one; there are none in the report.
+          include-hidden-files: true
+          if-no-files-found: ignore
+          retention-days: 14
   # A tag has to name the version the manifests and the CHANGELOG carry. The other jobs run on the
   # tagged commit too, so what is released is what passed.
   release:

@@ -74,7 +74,10 @@
             overlays = [
               rust-overlay.overlays.default
               (final: prev: {
-                # Keep the fixture compiler and coverage tools on the same pinned toolchain.
+                # nixpkgs' cache has none, as its tests fail there:
+                # https://github.com/NixOS/nixpkgs/issues/607195
+                # So it is built here, by the toolchain that is here anyway,
+                # and without the tests, which take longer than the build.
                 cargo-llvm-cov =
                   (prev.cargo-llvm-cov.override {
                     rustPlatform = final.makeRustPlatform {
@@ -83,19 +86,18 @@
                     };
                   }).overrideAttrs
                     (old: {
-                      # Fails in nixpkgs' own build too:
-                      # https://github.com/NixOS/nixpkgs/issues/607195
-                      checkFlags = old.checkFlags ++ [ "--skip=issue520" ];
-                      env = (old.env or { }) // {
-                        LLVM_COV = "${rustLlvmTools}/llvm-cov";
-                        LLVM_PROFDATA = "${rustLlvmTools}/llvm-profdata";
-                      };
+                      doCheck = false;
+                      # Only the tests read these, and
+                      # this toolchain has no such attribute.
+                      env = removeAttrs old.env [
+                        "LLVM_COV"
+                        "LLVM_PROFDATA"
+                      ];
                     });
               })
             ];
           };
           rustToolchain = pkgs.rust-bin.fromRustupToolchainFile ./rust-toolchain.toml;
-          rustLlvmTools = "${rustToolchain}/lib/rustlib/${pkgs.stdenv.hostPlatform.rust.rustcTarget}/bin";
           softwareVulkanIcd = "${pkgs.mesa}/share/vulkan/icd.d/lvp_icd.${pkgs.stdenv.hostPlatform.parsed.cpu.name}.json";
           pythonTools = pythonToolsFor pkgs;
           toolPkgs = nix-tools.lib.toolPkgsFor system;

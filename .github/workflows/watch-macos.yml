@@ -1,0 +1,39 @@
+# What `--hot` watches differs on macOS, and so does what the system tells of it.
+#
+# Apart from CI, as GitHub is short of Macs: it asks for one only when it matters,
+# and a job that got none can be run again before CI is through.
+name: Folder watching on macOS
+on:
+  push:
+    branches: [main]
+    paths: &paths
+      - .github/workflows/watch-macos.yml
+      - src/watch.rs
+      - src/watch/**
+      - gallery-build/**
+      - Cargo.lock
+      - rust-toolchain.toml
+  pull_request:
+    paths: *paths
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  arm:
+    runs-on: macos-latest
+    steps: &steps
+      - uses: actions/checkout@v7
+      # The images have rustup, and the dev shell takes longer than the tests.
+      - run: rustup toolchain install
+      # notify watches only as many paths as a twelfth of the open files allowed,
+      # and these tests have many watchers at once.
+      - run: |
+          ulimit -n 4096
+          cargo test --lib watch::
+  # GitHub cancels a job that no Mac took within 15 minutes, as in run 52756058629.
+  # Intel ones have a queue of their own.
+  intel:
+    needs: arm
+    if: ${{ !cancelled() && needs.arm.result == 'cancelled' }}
+    runs-on: macos-26-intel
+    steps: *steps

@@ -30,6 +30,9 @@ as the references; look at them first.
 against [`deny.toml`](../deny.toml), which excepts only zbus 5 and its crates, pinned by egui's accessibility, and
 `just dev::outdated` reports dependency updates against `outdated.toml`.
 
+CI runs all of this on Linux. What `--hot` watches differs on macOS, so its tests also run there, in a workflow of their
+own that starts only when that code or a dependency changes.
+
 ## Demos
 
 `just demo::wgpu` and `just demo::femtovg` scaffold the template into `.tmp/demo-wgpu/` and `.tmp/demo-femtovg/` and run
@@ -60,7 +63,8 @@ mid-play into `.tmp/evidence/`, and `just dev::shell-scene [PATTERN]` the scenes
 into a catalog's module. Neither is built on its own: `scripts/compose/ui/` is the demo's module, and
 `just demo::with-kotlin` opens its scenes beside a few of the template's, and leaves Gradle's daemon running for ten
 minutes. `just demo::embeds`, a check that the list of recipes leaves out, draws them headlessly on both renderers, runs
-the runtime's own tests, and edits a composable to see it reload. The dev shell has the JDK and Gradle for it. What
+the runtime's own tests, and edits a composable to see it reload. `just demo::embeds reload` does only the last, and
+`with-kotlin`, `with-kotlin-wgpu` and `kotlin-tests` the others. The dev shell has the JDK and Gradle for it. What
 Gradle downloads is kept in `.tmp/gradle/`, unless `GRADLE_USER_HOME` is set.
 
 `src/kotlin.rs` is gallery's half, built only with the `kotlin` feature: without it `src/kotlin/absent.rs` is in its

@@ -34,9 +34,10 @@ recordings:
     @just in-shell with-software-gl gallery-check recordings
 
 # Check the Kotlin scenes under both renderers, some of which fail on purpose
+[positional-arguments]
 [private]
-embeds:
-    @just in-shell with-software-gl gallery-check embeds
+embeds *parts:
+    @just in-shell with-software-gl gallery-check embeds "$@"
 
 # Browse the shell's own components — every state of the chrome gallery draws around a scene.
 [positional-arguments]
