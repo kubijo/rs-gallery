@@ -48,12 +48,15 @@ judged as it is, says so, and is never taken as a reference: a scene that animat
 already has.
 
 A check with no reference yet fails, as does one that differs past its budget, and leaves what it saw as
-`saved.wgpu.new.png`, with a `.diff.png` marking each pixel that differs in red over the reference in grey. Look at it,
-then take it with `UPDATE_SNAPSHOTS=1 just test`; `UPDATE_SNAPSHOTS=force` retakes every reference that differs at all,
-within budget or not. The variable takes the values `egui_kittest` gives it. A catalog ignores the leftovers with
-`**/__snapshots__/**/*.new.*` and `**/__snapshots__/**/*.diff.*` in its `.gitignore`. As these come and go, cargo does
-not watch a scenes' directory with snapshots beneath it, only the scene files: one added there is found with the next
-edit to another.
+`saved.wgpu.new.png`, with a `.diff.png` marking each pixel that differs in red over the reference in grey. There is no
+diff if the two differ in size: the failure then gives both sizes. Look at what it saw, then take that with
+`UPDATE_SNAPSHOTS=1 just test`; `UPDATE_SNAPSHOTS=force` retakes every reference that differs at all, within budget or
+not. The variable takes the values `egui_kittest` gives it. A play that fails on something else keeps the references it
+took, and its failure lists them: look at each before committing it, as it may show what went wrong.
+
+A catalog ignores the leftovers with `**/__snapshots__/**/*.new.*` and `**/__snapshots__/**/*.diff.*` in its
+`.gitignore`. As these come and go, cargo does not watch a scenes' directory with snapshots beneath it, only the scene
+files: one added there is found with the next edit to another.
 
 The budget is set once in `gallery.toml`, and per renderer over it; a check's own `Screenshot` outranks both:
 
@@ -68,7 +71,7 @@ tolerance = 200 # GPUs differ from each other and from CI's software Vulkan
 
 A pixel that differs only as antialiasing does is not counted, and is yellow in the diff; `threshold = 0` counts every
 pixel. A failure says what the comparison came to, `312 pixels differ, 400 allowed`, and lists the reference, what was
-seen and the diff.
+seen and the diff. It ends the play, unless the check is [soft](plays.md#soft-checks).
 
 A check that passes with pixels differing, within its budget, is *tolerated*: it passes, and says so, marked `≈` with
 how many differ, in the terminal, the JSON report and the HTML report, whose filter picks out the tests it passed. A

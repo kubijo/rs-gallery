@@ -22,6 +22,12 @@ Upgrading from 0.17: [docs/MIGRATING.md](docs/MIGRATING.md#from-017).
 - **A scene that crashes the window** no longer ends the run: the window opens again with that scene held back and a
   report in its place, on the last build that worked if the catalog no longer builds
   ([crashes](docs/window.md#crashes)).
+- **Soft checks**: after `p.soft()`, an `expect`, `expect_value` or `expect_action` that fails lets the play go on, and
+  the play fails at its end for all that did, `failed_shots` in the JSON report listing those after the first under
+  `also_failed`. `p.softly(|p| …)` does so for every check in it, a helper's too
+  ([soft checks](docs/plays.md#soft-checks)).
+- **A test that takes a reference** names it in the terminal under `cargo test`, also when its play passes. nextest
+  hides what a passing test says.
 - **Compose Multiplatform composables on a stage**: `ctx.compose_stage` draws one from a Gradle module of the catalog's,
   named with its JDK and Gradle in `[kotlin]`; on the GPU under glow and under wgpu on Vulkan, else on the CPU. It takes
   the pointer and the keyboard, plays and AccessKit snapshots see what is in it, and `--hot` reloads it. Behind the

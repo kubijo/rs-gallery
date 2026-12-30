@@ -306,6 +306,31 @@ fn panics_outside_a_step(p: &mut Play) -> PlayResult {
     Ok(())
 }
 
+/// Fails: the task is done, which two soft checks don't expect,
+/// a third has no reference for its picture, and then it panics.
+/// A test fails for all four, a capture for three: it compares no pictures.
+#[play(todo, video = "off")]
+fn fails_in_four_places(p: &mut Play) -> PlayResult {
+    add(p, "Write docs")?;
+    p.click("Write docs")?;
+    p.step("the task is still open", |p| {
+        p.soft()
+            .expect("Write docs")
+            .within(10)
+            .not()
+            .to_be_checked()?;
+        p.soft()
+            .expect(count_left())
+            .within(10)
+            .to_have_label("1 left")
+    })?;
+    p.soft()
+        .expect(Canvas)
+        .to_match_screenshot("one task open")?;
+    p.get_by_label("Nowhere");
+    Ok(())
+}
+
 /// Draws nothing, and panics at it when the environment says to.
 struct Callback;
 

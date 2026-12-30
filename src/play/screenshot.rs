@@ -65,6 +65,7 @@ impl From<String> for Screenshot {
 #[must_use = "an expectation checks nothing until one of its matchers is called"]
 pub struct ExpectCanvas<'p, 'd> {
     pub(super) play: &'p mut Play<'d>,
+    pub(super) soft: bool,
     pub(super) message: Option<String>,
     pub(super) within: Option<u32>,
 }
@@ -87,7 +88,8 @@ impl ExpectCanvas<'_, '_> {
     /// A canvas that already does passes without drawing a frame.
     /// Otherwise frames are drawn until the scene stops asking for them, and that one is judged.
     /// With no reference yet, or one that differs, the check fails and leaves the canvas as
-    /// `<name>.new.png`, with a `.diff.png` where they differ; `UPDATE_SNAPSHOTS=1` takes it instead.
+    /// `<name>.new.png`, with a `.diff.png` marking where they differ if both are of one size;
+    /// `UPDATE_SNAPSHOTS=1` takes it instead.
     ///
     /// What is compared is the scene's content and any popup or window over it;
     /// a canvas too small for them grows, and stays grown.
@@ -118,6 +120,7 @@ impl ExpectCanvas<'_, '_> {
             }),
             message: self.message,
             within: self.within,
+            soft: self.soft,
         };
         let of = Of::Screenshot {
             tolerance,
@@ -147,6 +150,7 @@ impl ExpectCanvas<'_, '_> {
             misused: None,
             message: self.message,
             within: self.within,
+            soft: self.soft,
         };
         asked.run(self.play, Of::Tree { by: None }, at)
     }

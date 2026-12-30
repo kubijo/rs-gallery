@@ -121,7 +121,7 @@ pub use play::__run_play;
 pub use play::{
     By, Canvas, DEFAULT_WAIT_FRAMES, DRAG_FRAMES, Expect, ExpectCanvas, Expected, Found, Numeric,
     PLAY_FRAME_SECONDS, Pace, Play, PlayEntry, PlayError, PlayResult, SCROLL_FRAMES, SceneKey,
-    Screenshot, Subject,
+    Screenshot, Soft, Subject,
 };
 pub use theme::mix;
 

@@ -52,7 +52,7 @@ fn widgets(_: &mut SceneCtx<'_>, ui: &mut egui::Ui) {
 }
 
 /// The shot a passing one-shot capture wrote, as its report lists it.
-fn passed_shot(scene: SceneFn, name: &'static str, run: PlayFn) -> serde_json::Value {
+pub(super) fn passed_shot(scene: SceneFn, name: &'static str, run: PlayFn) -> serde_json::Value {
     let (manifest, plays) = catalog(scene, &[(name, run)]);
     let dir = scratch(name);
     let report = dir.join("capture.json");

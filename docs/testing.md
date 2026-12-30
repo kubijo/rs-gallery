@@ -83,7 +83,8 @@ fn at_half_brightness(p: &mut Play) -> PlayResult {
 ```
 
 It is then not recorded at all, and an earlier run's video of it is removed. A capture still [records](recording.md) it
-if its shot asks.
+if its shot asks. A play that compares several stills can do it with [soft checks](plays.md#soft-checks), so that its
+report has the pictures of every one that failed, not only of the first.
 
 A video is an MP4 at `<catalog's crate>/<module>/<play>/video.<renderer>.mp4` in there, the crate's dashes as
 underscores; a play of another crate has an `extern-<crate>` before its module. It shows every frame the play drew at 15

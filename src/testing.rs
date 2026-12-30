@@ -13,6 +13,7 @@ use crate::{
     GlobalEntry, Manifest, PlayEntry, Renderer, SceneSource as _,
     diagnostic::Diagnostic,
     hot::HotDylib,
+    play::log::Entry,
     render::{
         self, Checked, DEFAULT_PROSE_SCALE, DEFAULT_SCALE, DEFAULT_SIZE, Films, Overrides, Session,
         Shot, ShotPlay, Snapshots, Testing, Trace, Update,
@@ -141,6 +142,17 @@ pub fn __test_main(
     conclusion.exit_code()
 }
 
+/// The references a play that passed has taken, for the terminal:
+/// a failed one's log says so itself.
+fn taken(test: &str, checked: &Checked) -> Option<String> {
+    if checked.failure.is_some() {
+        return None;
+    }
+    let taken = checked.log.iter().filter_map(Entry::taken);
+    let paths: Vec<_> = taken.map(crate::style::path_on_stderr).collect();
+    (!paths.is_empty()).then(|| format!("{test} took as its reference: {}", paths.join(", ")))
+}
+
 /// One test of a catalog.
 struct Test {
     name: String,
@@ -220,6 +232,9 @@ impl Catalog {
             ..shot(test.scene.clone(), test.play.map(|play| play.name))
         };
         let checked = self.results.of(trial, || self.shoot(&shot, Session::open));
+        if let Some(taken) = taken(&test.name, &checked) {
+            anstream::eprintln!("{taken}");
+        }
         checked.outcome(self.testing.styled).map_err(Failed::from)
     }
 

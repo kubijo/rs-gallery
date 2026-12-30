@@ -135,6 +135,63 @@ anything else is one of googletest's matchers, re-exported as `gallery::matchers
 report an action through `gallery::action`. A failure says what was expected, what was found, and points at the line; a
 plain `assert!` still fails its step, without the two.
 
+## Soft checks
+
+A check that fails ends its play, so those after it don't run, though what they'd find may point to the cause: was only
+the action wrong, or what the scene shows too? After `soft()` a check that fails lets the play go on, and the play fails
+at its end:
+
+```rust
+use gallery::prelude::*;
+
+#[scene]
+fn lamp(ctx: &mut SceneCtx, ui: &mut Ui) {
+    let brightness = ctx.slider("brightness", 70.0, 0.0, 100.0, 1.0);
+    stage!(ctx, ui, |ui| {
+        if ui.button("Brighter").clicked() {
+            brightness.set(brightness.get() + 10.0);
+            action(format!("brightness {}", brightness.get()));
+        }
+        ui.label(format!("{}%", brightness.get()));
+    });
+}
+
+#[play(lamp)]
+fn brightens(p: &mut Play) -> PlayResult {
+    p.click("Brighter")?;
+    p.soft().expect_action("brightness 80")?;
+    p.soft().expect("80%").to_exist()?;
+    p.soft().expect(Canvas).to_match_screenshot("brighter")
+}
+
+#[track_caller]
+fn is_at(p: &mut Play, percent: u32) -> PlayResult {
+    p.expect_action(format!("brightness {percent}"))?;
+    p.expect(format!("{percent}%")).to_exist()
+}
+
+#[play(lamp)]
+fn brightens_twice(p: &mut Play) -> PlayResult {
+    p.click("Brighter")?;
+    p.softly(|p| is_at(p, 80))?;
+    p.click("Brighter")?;
+    p.softly(|p| is_at(p, 90))
+}
+```
+
+`soft()` goes before `expect`, `expect_value` and `expect_action` alike, and `.not()`, `.because()` and `.within()`
+chain as ever. A failed one returns `Ok`, and marks the steps it is in as failed. The play's failure then names each
+with its step and its line, and last what ended the play, if something did. Only a check's verdict is soft: a gesture
+that fails, a panic or a frame that can't be drawn still ends the play, as does `wait_for`. A frame that was drawn but
+can't be made into a picture to compare, as it is larger than the renderer allows, fails its check alone.
+
+`softly` makes every check in it soft, those of a helper like `is_at` too. With `#[track_caller]` on a helper, a failure
+points at the line that called it rather than at one inside it.
+
+Leave a check hard when later ones rely on it. If a click opens a dialog, check outside `softly` and without `soft()`
+that the dialog is there: when it isn't, every check of what is in it fails too, each after waiting out its whole budget
+of frames.
+
 ## Capturing a play
 
 A shot captures the state a play leaves behind:
@@ -163,7 +220,8 @@ A play that fails does not stop the run: the other shots still run, the summary 
 each failure follows in a panel that names the step and shows the play's own failing line. A failed play keeps a
 screenshot after every step in a directory beside the shot, `renders/saved.steps/01-fill-name.png` and on, which
 `trace = "always"` keeps for a passing play too. The run exits non-zero. The report's `play` gives its `steps` and its
-whole `log`, each check with what it expected and found; `failed_shots` adds the `check` that failed.
+whole `log`, each check with what it expected and found; `failed_shots` adds the `check` that failed, and under
+`also_failed` what failed after it, when [soft checks](#soft-checks) let the play go on.
 
 A capture makes pictures and recordings, at whatever size, scale and knobs its shots ask for. What a play expects still
 has to hold, as that is also how a play waits; its [snapshots](snapshots.md) are not compared, and its log says so.
@@ -180,8 +238,8 @@ A scene with plays shows an Interactions section under its canvas: its plays on 
 where picking one shows it and its green button runs it on the live canvas from a fresh scene (knobs at their defaults,
 and the widgets the scene draws in its own `Ui` with no memory; state kept under a global id, such as an
 `egui::Window`'s, carries over), the running one marked orange in its place, and the run on the right. Its log fills in
-as it goes, the same tree the terminal shows, and a failure says why, in which step, from which line, with what was on
-screen.
+as it goes, the same tree the terminal shows, and each failure says why, in which step, from which line, with what was
+on screen.
 
 While a play runs, the window is the play's: the scene's header turns orange in place of its toggles and names the play,
 its step and its progress; the canvas is outlined; the play's pointer is drawn where it is, as a recording draws it,

@@ -232,7 +232,7 @@ fn a_skipped_check_says_why() {
     };
     let mut skipped = entry(0, 0..0, true, What::Check(Box::new(check)));
     skipped.outcome = Some(Outcome::Skipped);
-    let list = style::plain(&step_list("shot", "play", &[skipped], false));
+    let list = style::plain(&step_list("shot", "play", &[skipped], &[]));
     assert!(
         list.contains(r#"– canvas matches screenshot "saved"  not compared in a capture"#),
         "{list}"
@@ -253,7 +253,7 @@ fn a_tolerated_check_is_marked_apart_and_says_how_much_differs() {
     };
     let mut tolerated = entry(0, 0..1, true, What::Check(Box::new(check)));
     tolerated.outcome = Some(Outcome::Tolerated);
-    let list = step_list("shot", "play", std::slice::from_ref(&tolerated), false);
+    let list = step_list("shot", "play", std::slice::from_ref(&tolerated), &[]);
     assert!(list.contains("\u{1b}[33m≈"), "{list:?}");
     assert!(
         style::plain(&list)
@@ -262,6 +262,46 @@ fn a_tolerated_check_is_marked_apart_and_says_how_much_differs() {
     );
     let reported = serde_json::to_value(EntryReport::of(&tolerated)).expect("JSON");
     assert_eq!(reported["outcome"], "tolerated");
+}
+
+#[test]
+fn a_check_says_when_it_took_what_it_saw_as_its_reference() {
+    use crate::play::log::{Acceptance, Attachment, AttachmentKind, Check};
+
+    let passed = |actual: &str, acceptance| {
+        let reference = Attachment {
+            kind: AttachmentKind::Reference,
+            path: "saved.glow.png".into(),
+        };
+        let check = Check {
+            subject: "canvas".to_owned(),
+            matcher: "to_match_screenshot",
+            negated: false,
+            expected: r#"matches screenshot "saved""#.to_owned(),
+            actual: Some(actual.to_owned()),
+            explanation: None,
+            message: None,
+            kept: Some(Kept {
+                acceptance,
+                attachments: vec![reference],
+                diff: None,
+            }),
+        };
+        let log = [entry(0, 0..1, true, What::Check(Box::new(check)))];
+        style::plain(&step_list("shot", "play", &log, &[]))
+    };
+    let list = passed(
+        "no reference yet; taken as the reference",
+        Acceptance::Taken,
+    );
+    assert!(
+        list.contains(
+            r#"✓ canvas matches screenshot "saved"  no reference yet; taken as the reference"#
+        ),
+        "{list}"
+    );
+    let list = passed("identical", Acceptance::None);
+    assert!(!list.contains("identical"), "{list}");
 }
 
 #[test]
@@ -290,7 +330,8 @@ fn a_plays_log_lists_steps_gestures_and_checks_as_a_tree_with_the_failure_marked
         ),
         entry(1, 5..65, false, What::Check(Box::new(saved))),
     ];
-    let list = crate::style::plain(&step_list("form", "saves", &log, true));
+    let failures = [PlayError::new("nothing matched").logged()];
+    let list = crate::style::plain(&step_list("form", "saves", &log, &failures));
     let lines: Vec<&str> = list.lines().collect();
     assert_eq!(lines[0], "form · saves");
     let rows: Vec<(char, &str)> = lines[1..]
@@ -330,7 +371,8 @@ fn a_plays_log_lists_steps_gestures_and_checks_as_a_tree_with_the_failure_marked
 #[test]
 fn a_play_failing_outside_its_steps_says_so_after_them() {
     let log = [entry(0, 0..3, true, step("open"))];
-    let list = crate::style::plain(&step_list("form", "saves", &log, true));
+    let failures = [PlayError::new("boom")];
+    let list = crate::style::plain(&step_list("form", "saves", &log, &failures));
     let last = list.lines().last().expect("a line");
     assert!(
         last.trim_start().starts_with("× failed outside any step"),

@@ -109,26 +109,7 @@ impl<'a> RunReport<'a> {
                 .collect(),
             sheet,
             warnings: skipped.iter().map(|warning| warning.summary()).collect(),
-            failed_shots: failed_shots
-                .iter()
-                .map(|failed| FailedShotReport {
-                    name: &failed.name,
-                    scene: &failed.scene,
-                    play: &failed.play,
-                    failed_step: failed.error.step(),
-                    reason: failed.error.reason(),
-                    at: failed
-                        .error
-                        .at()
-                        .map(|at| format!("{}:{}:{}", at.file, at.line, at.column)),
-                    on_screen: failed.error.on_screen(),
-                    steps: steps(&failed.log),
-                    check: failed.error.check().map(CheckReport::of),
-                    log: failed.log.iter().map(EntryReport::of).collect(),
-                    videos: &failed.videos,
-                    lost_videos: &failed.lost_videos,
-                })
-                .collect(),
+            failed_shots: failed_shots.iter().map(FailedShotReport::of).collect(),
         }
     }
 }
@@ -138,21 +119,13 @@ struct FailedShotReport<'a> {
     name: &'a str,
     scene: &'a str,
     play: &'a str,
-    /// The innermost step it failed in,
-    /// absent when it failed outside any.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    failed_step: Option<&'a str>,
-    reason: &'a str,
-    /// The play's own line that failed: `file:line:column`.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    at: Option<String>,
-    /// The labels in the tree when a widget could not be found.
-    #[serde(skip_serializing_if = "<[String]>::is_empty")]
-    on_screen: &'a [String],
+    /// The first thing that failed.
+    #[serde(flatten)]
+    failure: FailureReport<'a>,
+    /// What failed after it, when soft checks let the play go on.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    also_failed: Vec<FailureReport<'a>>,
     steps: Vec<StepReport<'a>>,
-    /// The check that failed the play, when a matcher is what stopped it.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    check: Option<CheckReport<'a>>,
     log: Vec<EntryReport<'a>>,
     /// The play's recording in each format that was written.
     #[serde(skip_serializing_if = "<[Utf8PathBuf]>::is_empty")]
@@ -162,24 +135,73 @@ struct FailedShotReport<'a> {
     lost_videos: &'a [String],
 }
 
+#[derive(serde::Serialize)]
+struct FailureReport<'a> {
+    /// The innermost step it happened in,
+    /// absent when it happened outside any.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    failed_step: Option<&'a str>,
+    reason: &'a str,
+    /// The play's own line that failed: `file:line:column`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    at: Option<String>,
+    /// The labels in the tree when a widget could not be found.
+    #[serde(skip_serializing_if = "<[String]>::is_empty")]
+    on_screen: &'a [String],
+    /// The check that failed, when it was one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    check: Option<CheckReport<'a>>,
+}
+
+impl<'a> FailedShotReport<'a> {
+    fn of(failed: &'a FailedShot) -> Self {
+        let mut failures = failed.failures.iter().map(FailureReport::of);
+        Self {
+            name: &failed.name,
+            scene: &failed.scene,
+            play: &failed.play,
+            failure: failures.next().expect("BUG: a shot failed with no failure"),
+            also_failed: failures.collect(),
+            steps: steps(&failed.log),
+            log: failed.log.iter().map(EntryReport::of).collect(),
+            videos: &failed.videos,
+            lost_videos: &failed.lost_videos,
+        }
+    }
+}
+
+impl<'a> FailureReport<'a> {
+    fn of(failure: &'a PlayError) -> Self {
+        Self {
+            failed_step: failure.step(),
+            reason: failure.reason(),
+            at: failure
+                .at()
+                .map(|at| format!("{}:{}:{}", at.file, at.line, at.column)),
+            on_screen: failure.on_screen(),
+            check: failure.check().map(CheckReport::of),
+        }
+    }
+}
+
 /// A shot that failed, and what its play had done, kept for the report.
 pub(super) struct FailedShot {
     name: String,
     scene: String,
     play: String,
-    error: crate::play::PlayError,
+    failures: Vec<PlayError>,
     pub(super) log: Vec<Entry>,
     videos: Vec<Utf8PathBuf>,
     pub(super) lost_videos: Vec<String>,
 }
 
 impl FailedShot {
-    /// `shot`, which failed with `error`, taking the log of its `play` out of `run`.
+    /// `shot`, which failed with `failures`, taking the log of its `play` out of `run`.
     pub(super) fn of(
         shot: &Shot,
         scene: &SceneEntry,
         play: &ShotPlay,
-        error: crate::play::PlayError,
+        failures: Vec<PlayError>,
         run: &mut crate::play::PlayRun,
         videos: Vec<Utf8PathBuf>,
         lost_videos: Vec<String>,
@@ -193,7 +215,7 @@ impl FailedShot {
                 .to_owned(),
             scene: scene.name.to_owned(),
             play: play.name.clone(),
-            error,
+            failures,
             log: std::mem::take(&mut run.log),
             videos,
             lost_videos,
@@ -202,7 +224,7 @@ impl FailedShot {
 
     /// Its play's `log` as the terminal shows it.
     pub(super) fn tree(&self, log: &[Entry]) -> String {
-        step_list(&self.name, &self.play, log, true)
+        step_list(&self.name, &self.play, log, &self.failures)
     }
 }
 
@@ -494,9 +516,10 @@ pub(super) fn report(
 }
 
 /// A play's log as a tree: each step, gesture and check with the frames it drew,
-/// a failed check saying what it found instead, a skipped one why.
-/// A play that `failed` with no entry to blame says it failed outside any step.
-pub(super) fn step_list(shot: &str, play: &str, log: &[Entry], failed: bool) -> String {
+/// a failed check saying what it found instead, a skipped one why,
+/// and one that took its reference, that it did.
+/// One of its `failures` that no entry shows is said to be outside any step.
+pub(super) fn step_list(shot: &str, play: &str, log: &[Entry], failures: &[PlayError]) -> String {
     let aside = Style::new().dimmed();
     let passed = paint(Style::new().fg_color(Some(AnsiColor::Green.into())), "✓");
     let broke = paint(Style::new().fg_color(Some(AnsiColor::Red.into())), "×");
@@ -527,7 +550,7 @@ pub(super) fn step_list(shot: &str, play: &str, log: &[Entry], failed: bool) -> 
         paint(Style::new().bold(), shot),
         paint(aside, &format!("· {play}"))
     );
-    if lines.is_empty() && !failed {
+    if lines.is_empty() && failures.is_empty() {
         list.push_str(&format!("\n  {}", paint(aside, "no steps")));
     }
     for (text, entry) in lines {
@@ -551,7 +574,7 @@ pub(super) fn step_list(shot: &str, play: &str, log: &[Entry], failed: bool) -> 
             ),
         ));
     }
-    if failed && !log.iter().any(Entry::failed) {
+    if !failures.iter().all(PlayError::is_logged) {
         list.push_str(&format!(
             "\n  {broke} {}",
             paint(aside, "failed outside any step")
@@ -573,10 +596,11 @@ fn line(entry: &Entry) -> String {
                 Some(Outcome::Failed) => {
                     line.push_str(&paint(aside, &format!("  got {actual}")));
                 }
-                Some(Outcome::Skipped | Outcome::Tolerated) => {
+                Some(Outcome::Passed) if entry.taken().is_none() => {}
+                Some(Outcome::Passed | Outcome::Skipped | Outcome::Tolerated) => {
                     line.push_str(&paint(aside, &format!("  {actual}")));
                 }
-                Some(Outcome::Passed) | None => {}
+                None => {}
             }
             line
         }

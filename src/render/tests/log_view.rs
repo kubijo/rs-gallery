@@ -80,7 +80,15 @@ fn play(view: &mut LogView, saved: bool, expand: bool) {
     view.logged(0, &ended(click, 4, true));
     let check = ended(begun(0, 4, exists(None)), 10, saved);
     view.logged(1, &check);
-    view.end(!saved, 10);
+    let missed = PlayError::new("nothing matched").logged();
+    view.end(
+        if saved {
+            &[]
+        } else {
+            std::slice::from_ref(&missed)
+        },
+        10,
+    );
 }
 
 #[test]
@@ -89,7 +97,7 @@ fn linear_shows_a_passing_play_as_one_line_once_it_is_over() {
     view.begin("form", "saves", false);
     view.logged(0, &begun(0, 0, gesture(r#"click "Save""#)));
     assert_eq!(written.text(), "", "nothing while the play runs");
-    view.end(false, 4);
+    view.end(&[], 4);
     assert_eq!(written.text(), "✓ form · saves  4 frames\n");
 }
 

@@ -30,6 +30,7 @@ use crate::{
     knobs::Span,
     offscreen::GlDeps,
     play::{
+        PlayError,
         log::{Acceptance, Check, Entry, Kept, Outcome, What},
         snapshot::{Ask, Look, Of, Unmatched, Verdict},
     },

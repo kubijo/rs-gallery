@@ -8,6 +8,13 @@ Scenes reach egui through gallery, so they move with it; a host that declares eg
 so does any crate built on egui that the scenes use. Drawing code of your own can stay: wgpu is still 30, and eframe's
 glow 0.17.
 
+egui needs `unicode-properties` 0.1.5. If another crate, such as rustybuzz, keeps your lockfile at 0.1.4, cargo fails to
+select a version for it until you update it too:
+
+```bash
+cargo update -p gallery -p gallery-build -p unicode-properties
+```
+
 What egui renamed is in its notes on [0.37](https://github.com/emilk/egui/releases/tag/0.37.0) and
 [0.38](https://github.com/emilk/egui/releases/tag/0.38.0). Most often met:
 
@@ -77,6 +84,7 @@ needs it, and goes on as before with `rest_frames: 0`, or with `..Pace::default(
 
 - its recording stops twice after a step, as it also holds the step's last frame: record it with `hold = 0` in `record`,
   or with `--record-hold 0`, which the `showcase` recipe of an existing instance's `justfile` needs too;
+- the [video of its test](testing.md#videos) is 2 s longer for each gesture, as it shows every frame at 15 a second;
 - two clicks in a row are no longer a double click;
 - what the scene does by itself goes on meanwhile, so a message that closes after a moment may be gone before the play
   looks for it;

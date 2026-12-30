@@ -27,6 +27,7 @@ FAILED = Run(
 
         ---- play::app::todo::Todo::counts_wrong ----
         376 │     panic!("the frame ended");
+        4 of 4
 
         failures:
             smoke::app::panics::Ends Badly
@@ -313,12 +314,25 @@ def test_a_capture_fails_just_the_shots_meant_to(
             ["a panic at a frame's end did not fail its play at the line that panics"],
         ),
         (
+            Run(101, FAILED.output.replace("4 of 4", "1 of 1")),
+            SHOWN,
+            ["a play did not tell its panic after its three soft failures"],
+        ),
+        (
             FAILED,
             {trial: classes for trial, classes in SHOWN.items() if "counts_right" not in trial},
             ["2 passed, and 1 have a result that says so"],
         ),
     ],
-    ids=["as-meant", "exits-with-0", "crashes", "tolerates-none", "loses-the-panic", "loses-one"],
+    ids=[
+        "as-meant",
+        "exits-with-0",
+        "crashes",
+        "tolerates-none",
+        "loses-the-panic",
+        "loses-a-failure",
+        "loses-one",
+    ],
 )
 def test_the_tests_of_the_plays_come_out_as_meant(
     tmp_path: Path,
@@ -399,11 +413,18 @@ def test_a_reference_has_to_hold_once_taken(tmp_path: Path, catalog: Catalog, st
         stand_in("cargo", f'echo "$UPDATE_SNAPSHOTS" >>{tmp_path}/asked; {ends}')
         return list(plays.a_reference_is_taken_when_asked_for(catalog))
 
-    passes = "echo 'test result: ok. 1 passed; 0 failed;'"
+    play = "compares_with_a_reference_never_taken"
+    passed = "echo 'test result: ok. 1 passed; 0 failed;'"
+    took = f"echo '{play} took as its reference: saved.png'"
+    passes = f"[ $UPDATE_SNAPSHOTS = 0 ] || {took}; {passed}"
     assert not problems(passes)
     assert (tmp_path / "asked").read_text() == "1\n0\n"
 
-    did_not_pass = "compares_with_a_reference_never_taken did not pass with it at"
+    wrongly_said = f"{play} did not say right what it took at"
+    assert problems(passed) == [f"{wrongly_said} 1"]
+    assert problems(f"{took}; {passed}") == [f"{wrongly_said} 0"]
+
+    did_not_pass = f"{play} did not pass with it at"
     assert problems(f"{passes}; exit $((1 - UPDATE_SNAPSHOTS))") == [f"{did_not_pass} 0"]
     assert problems("echo 'test result: ok. 0 passed; 0 failed;'") == [
         f"{did_not_pass} 1",
