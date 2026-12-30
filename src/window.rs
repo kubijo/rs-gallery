@@ -627,7 +627,7 @@ impl egui::Plugin for GrabReleased {
 /// Diagonal hatching in the window's bottom-right corner,
 /// over every panel, as egui marks a resizable window's corner;
 /// `lit` while the pointer is on that corner.
-#[cfg(any(test, not(target_os = "macos")))]
+#[cfg(not(target_os = "macos"))]
 fn corner_grip(ctx: &egui::Context, lit: bool) {
     /// How far each hatch reaches up and left from the corner they share,
     /// and how far that corner sits in from the border.
