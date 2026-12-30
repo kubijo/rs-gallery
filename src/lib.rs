@@ -133,7 +133,7 @@ pub use testing::__test_main;
 use tree::{
     TreeNode, breadcrumb, build_tree, fuzzy, node_matches, scene_key, scene_title, visible_scenes,
 };
-use watch::{HotStatus, SceneWatcher, render_build_bar, render_hot_chip};
+use watch::{HotStatus, HotWatcher, render_build_bar, render_hot_chip};
 
 /// Common imports for scene files: `use gallery::prelude::*;`
 /// then bare `scene_meta!` / `#[scene]`.
@@ -664,7 +664,9 @@ pub struct Gallery<S: SceneSource> {
     hot: Option<HotStatus>,
     /// The hot watcher is stopped before eframe
     /// starts tearing its renderers down.
-    watcher: Option<SceneWatcher>,
+    watcher: Option<HotWatcher>,
+    /// As `watcher`, for the `[kotlin]` module.
+    kotlin_watcher: Option<HotWatcher>,
     /// Set by SIGINT, SIGTERM, or SIGHUP;
     /// observed on the event-loop thread.
     shutdown: Option<Shutdown>,
@@ -740,6 +742,7 @@ impl<S: SceneSource> Gallery<S> {
             canvas_overflow: None,
             hot: None,
             watcher: None,
+            kotlin_watcher: None,
             shutdown: None,
             child: None,
             glow: gl_loader.zip(gl).map(|(loader, gl)| Glow { loader, gl }),
@@ -859,7 +862,14 @@ impl<S: SceneSource> eframe::App for Gallery<S> {
         let revision = self.source.scene_revision();
         let globals = self.source.globals();
         self.reconcile_globals(globals, revision);
-        if self.state.plays.revision != Some(revision) {
+        let recomposed = self
+            .hot
+            .as_ref()
+            .is_some_and(|hot| kotlin::swap(&hot.kotlin));
+        if recomposed {
+            self.state.composed.clear();
+        }
+        if recomposed || self.state.plays.revision != Some(revision) {
             let replay = self.state.plays.revision.is_some();
             self.state.plays.revision = Some(revision);
             self.state.plays.reload(self.source.plays(), replay);
@@ -1082,9 +1092,16 @@ impl<S: SceneSource> eframe::App for Gallery<S> {
                     if let Some(hot) = &self.hot {
                         render_hot_chip(ui, ui.max_rect(), hot);
                     }
-                    if kotlin::mark(ui, ui.max_rect(), icons, self.child.is_some()) {
-                        crash::leave(Leaving::Restart);
-                        ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
+                    let watcher = self.kotlin_watcher.as_ref();
+                    let watcher = watcher.filter(|watcher| watcher.is_running());
+                    let offers = kotlin::Offers {
+                        reload: watcher.is_some(),
+                        restart: self.child.as_ref().is_some_and(crash::Child::can_restart),
+                    };
+                    match (kotlin::mark(ui, ui.max_rect(), icons, offers), watcher) {
+                        (Some(kotlin::Asked::Restart), _) => restart(ui.ctx()),
+                        (Some(kotlin::Asked::Reload), Some(watcher)) => watcher.rebuild(),
+                        _ => {}
                     }
                 });
         } else {
@@ -1343,7 +1360,11 @@ impl<S: SceneSource> eframe::App for Gallery<S> {
                     }
                     if self.state.build_bar_up {
                         let top = ui.cursor().top();
-                        render_build_bar(ui, hot, &mut self.state.show_build);
+                        let can_restart =
+                            self.child.as_ref().is_some_and(crash::Child::can_restart);
+                        if render_build_bar(ui, hot, &mut self.state.show_build, can_restart) {
+                            restart(ui.ctx());
+                        }
                         let drawn = ui.cursor().top() - top;
                         if drawn > 0.0 {
                             self.state.build_bar_height = drawn;
@@ -1635,9 +1656,16 @@ impl<S: SceneSource> eframe::App for Gallery<S> {
     }
 }
 
+/// Close the window, for its parent to open it again.
+fn restart(ctx: &egui::Context) {
+    crash::leave(Leaving::Restart);
+    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+}
+
 impl<S: SceneSource> Gallery<S> {
     fn finish_shutdown(&mut self) {
-        if let Some(watcher) = self.watcher.take() {
+        let watchers = [self.watcher.take(), self.kotlin_watcher.take()];
+        for watcher in watchers.into_iter().flatten() {
             watcher.stop_and_join();
         }
         if let Some(shutdown) = &self.shutdown {
@@ -2576,7 +2604,9 @@ pub(crate) struct RunOptions {
     pub(crate) frames: Option<u32>,
     pub(crate) scene: Option<String>,
     pub(crate) hot: Option<HotStatus>,
-    pub(crate) watcher: Option<SceneWatcher>,
+    pub(crate) watcher: Option<HotWatcher>,
+    /// As `watcher`, for the `[kotlin]` module.
+    pub(crate) kotlin_watcher: Option<HotWatcher>,
     /// The catalog's `[render] prose_scale`.
     pub(crate) prose_scale: Option<f32>,
     /// What names where the catalog's reader's choices are kept: its `id`, or its package's name.
@@ -2649,6 +2679,7 @@ pub(crate) fn run_with<S: SceneSource + 'static>(
         gallery.scene_request = options.scene;
         gallery.hot = options.hot;
         gallery.watcher = options.watcher;
+        gallery.kotlin_watcher = options.kotlin_watcher;
         gallery.shutdown = Some(shutdown);
         gallery.child = options.child;
         Ok(Box::new(gallery))
@@ -2694,7 +2725,30 @@ pub(crate) fn run_with<S: SceneSource + 'static>(
     if let Some(warming_up) = warming_up.take() {
         join_within(STARTING_GRACE, warming_up);
     }
+    if let Some(asked) = opened.as_ref().err().and_then(asks_for_a_driver) {
+        asked.report();
+    }
     opened
+}
+
+/// What to tell of a window that wgpu found nothing
+/// to draw with: its own error, as a host's `main` prints it,
+/// doesn't mention drivers.
+fn asks_for_a_driver(why: &eframe::Error) -> Option<diagnostic::Diagnostic> {
+    use eframe::egui_wgpu::WgpuError;
+
+    let eframe::Error::Wgpu(WgpuError::CreateSurfaceError(_) | WgpuError::RequestAdapterError(_)) =
+        why
+    else {
+        return None;
+    };
+    let told = diagnostic::Diagnostic::new("wgpu found nothing to draw the window with")
+        .hint("check that there is a graphics driver that it can find")
+        .hint(
+            "in a dev shell of Nix's outside NixOS, name the machine's: \
+             https://github.com/kubijo/rs-gallery/blob/main/docs/window.md#graphics-drivers-under-nix",
+        );
+    Some(told)
 }
 
 /// Wait for `thread` to end, for `grace` at most.
@@ -2965,6 +3019,49 @@ mod tests {
             !std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/template/Cargo.toml"))
                 .exists(),
             "Nix vendors recursively parse every Cargo.toml in a Git dependency"
+        );
+    }
+
+    #[test]
+    fn a_window_with_nothing_to_draw_with_asks_for_a_driver() {
+        use eframe::egui_wgpu::{
+            WgpuError,
+            wgpu::{self, rwh},
+        };
+
+        let nothing = wgpu::Instance::new(wgpu::InstanceDescriptor {
+            backends: wgpu::Backends::empty(),
+            ..wgpu::InstanceDescriptor::new_without_display_handle()
+        });
+        let target = wgpu::SurfaceTargetUnsafe::RawHandle {
+            raw_display_handle: Some(rwh::XlibDisplayHandle::new(None, 0).into()),
+            raw_window_handle: rwh::XlibWindowHandle::new(1).into(),
+        };
+        // SAFETY: there is no backend to use the handles.
+        let surface = unsafe { nothing.create_surface_unsafe(target) };
+        let surface = surface.expect_err("there is no backend");
+        assert!(format!("{surface:?}").contains("FailedToCreateSurfaceForAnyBackend({})"));
+        let adapter = pollster::block_on(nothing.request_adapter(&Default::default()));
+        let adapter = adapter.expect_err("there is no backend");
+
+        for why in [
+            WgpuError::CreateSurfaceError(surface),
+            WgpuError::RequestAdapterError(adapter),
+        ] {
+            let told = asks_for_a_driver(&eframe::Error::Wgpu(why)).expect("it is told of");
+            let told = told.plain();
+            assert!(told.contains("a graphics driver"), "{told}");
+            assert!(
+                told.contains("window.md#graphics-drivers-under-nix"),
+                "{told}"
+            );
+        }
+        let other = eframe::Error::Wgpu(WgpuError::NoSurfaceFormatsAvailable);
+        assert!(asks_for_a_driver(&other).is_none(), "there is a driver");
+        let docs = include_str!("../docs/window.md");
+        assert!(
+            docs.contains("## Graphics drivers under Nix"),
+            "it links there"
         );
     }
 

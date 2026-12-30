@@ -9,7 +9,8 @@ default:
 run:
     cargo run
 
-# Run the gallery with live hot-reload — rebuilds + hot-swaps scenes as you edit them.
+# Run the gallery with live hot-reload — rebuilds + hot-swaps
+# scenes and Kotlin composables as you edit them.
 hot:
     cargo run -- --hot
 

@@ -220,6 +220,17 @@
     },
     {
       "type": "WarmUp"
+    },
+    {
+      "type": "Reload",
+      "content": {
+        "own": [
+          "/tmp/ui/classes"
+        ],
+        "facades": [
+          "demo.DialKt"
+        ]
+      }
     }
   ],
   "replies": [

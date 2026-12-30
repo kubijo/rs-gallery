@@ -54,6 +54,8 @@ pub struct Kotlin {
     pub jdk: Runtime,
     /// The `gradle` or `gradlew` to build with.
     pub gradle: Runtime,
+    /// Each `{config_dir}` in them stands
+    /// for the directory the config is in.
     #[serde(default)]
     pub jvm_args: Vec<String>,
     /// Seconds a composable has to return
@@ -611,7 +613,8 @@ impl Config {
 }
 
 /// `path` as far as it is there canonicalised, and the rest as it is.
-fn canonical(path: &Utf8Path) -> Utf8PathBuf {
+#[must_use]
+pub fn canonical(path: &Utf8Path) -> Utf8PathBuf {
     let found = path.ancestors().find_map(|there| {
         let rest = path.strip_prefix(there).ok()?;
         let mut whole = there.canonicalize_utf8().ok()?;

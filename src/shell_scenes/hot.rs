@@ -80,16 +80,28 @@ fn failure_bar(ctx: &mut SceneCtx, ui: &mut Ui) {
 
     for errors in [0, 1, 3] {
         let hot = HotStatus::posed(HotPhase::Failed(Arc::new(failure(errors))));
-        let open_id = ui.scope_id().with(("shell-scenes-report", errors));
-        let mut open = ui.data(|d| d.get_temp::<bool>(open_id).unwrap_or(false));
-        shell_stage(ctx, ui, egui::vec2(430.0, 26.0), |ui| {
-            render_build_bar(ui, &hot, &mut open);
-        });
-        ui.data_mut(|d| d.insert_temp(open_id, open));
+        bar(ctx, ui, &hot);
     }
+
+    ui.label("What only a restart can show offers one.");
+    ui.add_space(8.0);
+    let hot = HotStatus::new();
+    let why = "Compose is now 1.14.0, and gallery runs 1.13.0";
+    hot.kotlin.config_waits(Some(BuildFailure::restart(why)));
+    bar(ctx, ui, &hot);
 }
 
-/// What the bar opens: everything the build said, each message in the colour of what it weighs.
+fn bar(ctx: &mut SceneCtx, ui: &mut Ui, hot: &HotStatus) {
+    let open_id = ui.next_auto_id();
+    let mut open = ui.data(|d| d.get_temp::<bool>(open_id).unwrap_or(false));
+    shell_stage(ctx, ui, egui::vec2(430.0, 26.0), |ui| {
+        render_build_bar(ui, hot, &mut open, true);
+    });
+    ui.data_mut(|d| d.insert_temp(open_id, open));
+}
+
+/// What the bar opens: everything the build said,
+/// each message in the colour of what it weighs.
 #[scene("build report", order = 2)]
 fn build_report(ctx: &mut SceneCtx, ui: &mut Ui) {
     shell_stage(ctx, ui, egui::vec2(560.0, 260.0), |ui| {
@@ -132,5 +144,9 @@ fn failure(errors: usize) -> BuildFailure {
             text: "error: failed to parse manifest at `/work/app-gallery/Cargo.toml`".to_owned(),
         }];
     }
-    BuildFailure { messages, errors }
+    BuildFailure {
+        messages,
+        errors,
+        ..BuildFailure::default()
+    }
 }

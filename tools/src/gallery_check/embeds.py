@@ -1,5 +1,6 @@
 """The demo's composables under both renderers: does Compose draw, and on the GPU?"""
 
+import os
 import re
 import signal
 import subprocess
@@ -29,6 +30,9 @@ from .verdicts import Run
 DEMOS: tuple[Demo, ...] = ("with-kotlin", "with-kotlin-wgpu")
 
 GPU = "draws on the GPU: "
+# The same path, with Mesa's software renderer for a GPU.
+SOFTWARE = "draws on the CPU, through "
+# The fallback, with the reason for it.
 CPU = "draws on the CPU: "
 
 # What `throws-drawing` throws.
@@ -44,14 +48,25 @@ STUCK_AT = re.compile(
 # How the JVM names its report of a crash.
 REPORT = re.compile(r"^# (/.+/crash-\d+\.log)$", re.MULTILINE)
 
+# The test of gallery's own that edits a catalog.
+RELOADS = "an_edited_composable_is_drawn_in_place_of_the_last"
+
 
 def embeds() -> None:
-    """Capture and test the composables under both renderers, then run gallery's Kotlin tests."""
+    """Capture and test the composables under both renderers.
+
+    Then run gallery's Kotlin tests, and edit a composable as `--hot` watches.
+    """
     repo = root()
     catalogs: dict[Demo, Catalog] = {demo: scaffolded(repo, demo) for demo in DEMOS}
     parts = {demo: embedded(catalog, repo, demo) for demo, catalog in catalogs.items()}
     conclude(
-        {**parts, "gallery's Kotlin tests": kotlin_tests_pass(catalogs["with-kotlin"], repo)},
+        {
+            **parts,
+            "gallery's Kotlin tests": kotlin_tests_pass(catalogs["with-kotlin"], repo),
+            # Last, as it leaves the module with what it edited.
+            "a reload": an_edit_is_drawn(catalogs["with-kotlin"], repo),
+        },
         as_meant="as meant on both renderers, with Compose on the GPU; "
         "the images are in .tmp/embeds/",
     )
@@ -163,7 +178,7 @@ def the_spinner_turned(recording: Path) -> Iterator[str]:
 
 
 def compose_drew_on_the_gpu(run: Run, what: str) -> Iterator[str]:
-    if GPU not in run.output:
+    if GPU not in run.output and SOFTWARE not in run.output:
         yield f"its {what} never said that Compose {GPU}"
     if CPU in run.output:
         yield f"its {what} said that Compose {CPU}"
@@ -187,3 +202,18 @@ def kotlin_tests_pass(catalog: Catalog, repo: Path) -> Iterator[str]:
     results = (project / "catalog/build/test-results/test").glob("*.xml")
     if not any("<testcase " in result.read_text() for result in results):
         yield "Gradle found no tests to run"
+
+
+def an_edit_is_drawn(catalog: Catalog, repo: Path) -> Iterator[str]:
+    say("editing a composable and drawing it again…")
+    # In gallery's own target directory, not the catalog's,
+    # which has none of its tests.
+    env = os.environ | {
+        "GRADLE_USER_HOME": catalog.env["GRADLE_USER_HOME"],
+        "GRADLE_OPTS": catalog.env["GRADLE_OPTS"],
+        "GALLERY_TEST_CATALOG": str(catalog.folder),
+    }
+    command = ["gallery-test", "--run-ignored", "only", RELOADS]
+    done = subprocess.run(command, cwd=repo, env=env, check=False)
+    if done.returncode:
+        yield f"`{RELOADS}` {ended(done.returncode)}"

@@ -270,6 +270,8 @@ fn read<T: DeserializeOwned>(dir: &Path, name: &str) -> Option<T> {
 /// The window's side of it.
 pub(crate) struct Child {
     dir: PathBuf,
+    /// What its parent opens another window with.
+    executable: Option<PathBuf>,
     told: Told,
     crashes: Vec<Crash>,
     /// Each scene's knobs from the window before,
@@ -300,6 +302,7 @@ impl Child {
         let knobs = knobs.map(|up| (up.scene.clone(), up.knobs.clone()));
         Self {
             dir: dir.to_owned(),
+            executable: std::env::current_exe().ok(),
             knobs: knobs.collect(),
             globals: up.globals.clone(),
             crashes,
@@ -308,6 +311,12 @@ impl Child {
                 ..Told::default()
             },
         }
+    }
+
+    /// Whether the window can be closed for another to open:
+    /// `cargo clean` deletes gallery's executable.
+    pub(crate) fn can_restart(&self) -> bool {
+        self.executable.as_ref().is_some_and(|file| file.is_file())
     }
 
     /// What the window before was opened from, if there was one.

@@ -21,17 +21,26 @@ Upgrading from 0.17: [docs/MIGRATING.md](docs/MIGRATING.md#from-017).
   ([crashes](docs/window.md#crashes)).
 - **Compose Multiplatform composables on a stage**: `ctx.compose_stage` draws one from a Gradle module of the catalog's,
   named with its JDK and Gradle in `[kotlin]`; on the GPU under glow and under wgpu on Vulkan, else on the CPU. It takes
-  the pointer and the keyboard, and plays and AccessKit snapshots see what is in it. Behind the `kotlin` feature, off by
-  default ([Kotlin](docs/kotlin.md)).
+  the pointer and the keyboard, plays and AccessKit snapshots see what is in it, and `--hot` reloads it. Behind the
+  `kotlin` feature, off by default ([Kotlin](docs/kotlin.md)).
 - **A `gallery.toml` that can't be read** is reported as any other bad argument is, with exit code 1, where it panicked.
   A bare `cargo build` fails on it too, where it built a catalog with no scenes.
 - **`--hot` builds what is edited while it starts**, where such an edit waited for the next one. It also watches the
   `gallery.toml` that `--config` names, wherever it is, and a file of `hot_watch_paths` that turns up later.
+- **A folder made in a crate under `--hot`, or moved or linked into it**, beside its `src`, is watched like the others.
+  Edits in it did nothing until gallery was started again.
 - **`--hot` says in the window** why `gallery.toml` is refused, why rebuilt scenes can't be loaded, and what cargo said
   of a failed build beside rustc's messages. The terminal had these at best.
 - **A failed build's error stays up under `--hot`** when the scenes of the build before it are loaded late, as in a
   window that was minimised. It was gone at once.
-- **Closing a `--hot` window as a rebuild starts** stops that rebuild. The run went on until cargo was done.
+- **Closing a `--hot` window as a rebuild starts** stops that rebuild. The run went on until cargo was done. A Ctrl+C
+  that a covered window doesn't answer stops one too, where cargo kept running.
+- **The time beside "Reloaded" under `--hot`** includes the build, which it left out. For an edit made during another
+  build, it counts from the end of that one.
+- **A window that wgpu finds nothing to draw with** ends with a hint to look for the graphics driver, and a link to
+  [how to set one up under Nix](docs/window.md#graphics-drivers-under-nix). There was only wgpu's `CreateSurfaceError`.
+- **What JetBrains IDEs, Vim and Helix write beside the sources** starts no rebuild under `--hot`: `.idea/`, `4913` and
+  `.bck` files.
 - **Headless runs take textures as large as the GPU does**, as a window does. Over 2048 pixels a side, a scene's own
   texture panicked in a dev build, and a formula or a sheet's panel came out blurred.
 - **A press on an image is held until its release** when a widget turns up before the image meanwhile:

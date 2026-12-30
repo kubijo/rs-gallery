@@ -47,6 +47,20 @@ pub(crate) enum Request {
     Forget(u32),
     /// Load what any stage needs, ahead of the first.
     WarmUp,
+    /// Draw new stages from another build of the module.
+    /// Those there are stay on theirs.
+    Reload(Classes),
+}
+
+/// What one build of the catalog's module came to.
+#[typeshare]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Classes {
+    /// The directories and jars it made.
+    pub(crate) own: Vec<String>,
+    /// The classes with a composable marked `@Embed`.
+    pub(crate) facades: Vec<String>,
 }
 
 #[typeshare]

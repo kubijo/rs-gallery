@@ -2,6 +2,7 @@
 //! as it is told, and keeps what it was asked.
 
 mod focus;
+mod reload;
 
 use std::{
     cell::{Cell, RefCell},
@@ -16,7 +17,7 @@ use std::{
 use egui_kittest::{Harness, kittest::Queryable as _};
 
 use super::{
-    wire::{Area, Held, Keyed, Pointed::*, Press, Range, Role, Toggled},
+    wire::{Area, Classes, Held, Keyed, Pointed::*, Press, Range, Role, Toggled},
     *,
 };
 use crate::{SceneCtx, Stage, StageSpec};
@@ -123,7 +124,7 @@ impl Host for Stub {
                 memory.as_chunks_mut().0.fill([0x80, 0x80, 0x80, 0xFF]);
                 Ok(Reply::Done)
             }
-            Request::Forget(_) | Request::WarmUp => Ok(Reply::Done),
+            Request::Forget(_) | Request::WarmUp | Request::Reload(_) => Ok(Reply::Done),
         }
     }
 
@@ -907,7 +908,8 @@ fn a_module_that_fails_to_build_is_built_once_a_run() {
     let dir = crate::test_support::temp_dir().join("a-module-that-fails");
     let _ = std::fs::remove_dir_all(&dir);
     let build = || {
-        let built = gradle::build(&config, "jdk".into(), "false".into(), &dir);
+        let (jdk, gradle) = ("jdk".into(), "false".into());
+        let built = gradle::build(&config, jdk, gradle, &dir, false, None, drop);
         built.expect_err("fails").why
     };
     let failed = "Gradle failed to build `:catalog` of `ui`; what it said is above";
@@ -917,65 +919,31 @@ fn a_module_that_fails_to_build_is_built_once_a_run() {
     assert_eq!(build(), format!("{failed}{kept}"));
 }
 
-/// Standing in for Gradle is a script that compiles
-/// a library and then either the module or an error.
 #[test]
-fn a_build_that_fails_half_way_leaves_the_one_kept_before_it() {
-    use std::{fs, os::unix::fs::PermissionsExt as _};
-
+fn a_file_written_inside_a_library_takes_a_restart() {
     let scratch = tempfile::tempdir().expect("a directory");
     let root = camino::Utf8Path::from_path(scratch.path()).expect("UTF-8");
-    let script = root.join("gradle");
-    let config = gallery_build::Kotlin {
-        project: "ui".into(),
-        module: ":catalog".to_owned(),
-        jdk: gallery_build::Runtime::Env("JAVA_HOME".to_owned()),
-        gradle: gallery_build::Runtime::Env("GRADLE".to_owned()),
-        jvm_args: Vec::new(),
-        hang: 0,
+    let library = root.join("config");
+    std::fs::create_dir(&library).expect("a directory");
+    let write = |text: &str| std::fs::write(library.join("app.properties"), text).expect("written");
+    let report = serde_json::json!({
+        "classpath": [library],
+        "own": [],
+        "facades": [],
+        "compose": "1.13.0",
+        "resources": {},
+    });
+    std::fs::write(root.join("report.json"), report.to_string()).expect("written");
+    let changed = |first: &gradle::Built| {
+        let built = gradle::last_built(root).expect("a build");
+        built.needs_restart(first).expect("comparable")
     };
-    let kept = root.join("kept");
-    let build = |name: &str, compiles: &str| {
-        let text = indoc::formatdoc! {r#"
-            #!/bin/sh
-            for arg; do case "$arg" in -Pgallery.report=*) report="${{arg#*=}}"; esac; done
-            mkdir -p {root}/classes/main/demo
-            echo {name} > {root}/lib.jar
-            {compiles}
-            echo {name} > {root}/classes/main/demo/DialKt.class
-            echo '{{"classpath":["{root}/classes/main","{root}/lib.jar","/compose.jar"],
-                "own":["{root}/lib.jar","{root}/classes/main"],
-                "facades":["{name}"],"compose":"1.13.0"}}' > "$report"
-        "#};
-        fs::write(&script, text).expect("written");
-        fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).expect("executable");
-        // A directory for each, as one test run otherwise builds once.
-        let built = gradle::build(&config, "jdk".into(), &script, &root.join(name));
-        gradle::or_kept(built, &kept)
-    };
-
-    let (none, failure) = build("never", "exit 1");
-    let why = none.expect_err("nothing was kept yet");
-    assert!(why.starts_with("Gradle failed to build"), "{why}");
-    assert_eq!(failure, Some(why), "a stage says what the window does");
-    let (first, failure) = build("first", "");
-    assert_eq!(failure, None);
-    assert_eq!(first.expect("a build").facades, ["first"]);
-
-    let error = "echo 'e: Dial.kt:3:5'; echo 'FAILURE' >&2; exit 1";
-    let (last, failure) = build("second", error);
-    let said = "e: Dial.kt:3:5\nFAILURE\n\nGradle failed to build `:catalog` of `ui`; \
-                what it said is above";
-    assert_eq!(failure.as_deref(), Some(said));
-    let last = last.expect("the build before it");
-    assert_eq!(last.facades, ["first"]);
-    let [classes, library, compose] = last.classpath.as_slice() else {
-        panic!("as long as it was: {:?}", last.classpath);
-    };
-    let read = |path| fs::read_to_string(path).expect("a copy");
-    assert_eq!(read(classes.join("demo/DialKt.class")), "first\n");
-    assert_eq!(read(library.clone()), "first\n", "though it was built anew");
-    assert_eq!(compose, "/compose.jar", "a download stays where it is");
+    write("hue = 1");
+    let first = gradle::last_built(root).expect("a build");
+    assert_eq!(changed(&first), None);
+    write("hue = 120");
+    let why = changed(&first).expect("a reason");
+    assert!(why.contains("libraries"), "{why}");
 }
 
 #[test]
@@ -1120,6 +1088,10 @@ fn every_request() -> Vec<Request> {
         canvas(Target::Memory),
         Request::Forget(7),
         Request::WarmUp,
+        Request::Reload(Classes {
+            own: vec!["/tmp/ui/classes".to_owned()],
+            facades: vec!["demo.DialKt".to_owned()],
+        }),
     ]
 }
 

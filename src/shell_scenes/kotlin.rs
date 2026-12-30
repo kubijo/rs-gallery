@@ -4,11 +4,16 @@ use gallery::prelude::*;
 
 use super::panel_stage;
 use crate::{
-    kotlin::mark::{About, Jvm, Running, render_button, render_mark, render_opened},
+    kotlin::mark::{About, Jvm, Offers, Running, render_button, render_mark, render_opened},
     watch::{BuildFailure, Failures, HotStatus, render_hot_chip},
 };
 
 scene_meta! { title: "Shell / Kotlin" }
+
+const BOTH: Offers = Offers {
+    reload: true,
+    restart: true,
+};
 
 thread_local! {
     static ICONS: crate::Icons = crate::Icons::load();
@@ -31,7 +36,7 @@ fn about() -> About {
 #[scene(default)]
 fn mark(ctx: &mut SceneCtx, ui: &mut Ui) {
     panel_stage(ctx, ui, egui::vec2(200.0, 64.0), |ui| {
-        ICONS.with(|icons| render_mark(ui, ui.max_rect(), icons, true, about));
+        ICONS.with(|icons| render_mark(ui, ui.max_rect(), icons, BOTH, about));
     });
 }
 
@@ -39,30 +44,33 @@ fn mark(ctx: &mut SceneCtx, ui: &mut Ui) {
 /// in a scenes panel of its default width.
 #[scene("by the chip", order = 2)]
 fn by_the_chip(ctx: &mut SceneCtx, ui: &mut Ui) {
-    let told = || Some(BuildFailure::told("why"));
     let none = Failures::default;
     let refused = Failures {
-        config: told(),
+        config: Some(BuildFailure::refused("why")),
         ..none()
     };
     let not_loaded = Failures {
-        load: told(),
+        load: Some(BuildFailure::not_loaded("why")),
         ..none()
     };
     let not_built = Failures {
-        kotlin: told(),
+        kotlin: Some(BuildFailure::told("why")),
         ..none()
     };
-    for failures in [refused, not_loaded, not_built] {
+    let outdated = HotStatus::new();
+    let why = BuildFailure::restart("The module's libraries changed");
+    outdated.kotlin.config_waits(Some(why));
+    let opened = [refused, not_loaded, not_built].map(HotStatus::opened);
+    for hot in opened.into_iter().chain([outdated]) {
         panel_stage(ctx, ui, egui::vec2(200.0, 40.0), |ui| {
-            render_hot_chip(ui, ui.max_rect(), &HotStatus::opened(failures));
-            ICONS.with(|icons| render_mark(ui, ui.max_rect(), icons, true, about));
+            render_hot_chip(ui, ui.max_rect(), &hot);
+            ICONS.with(|icons| render_mark(ui, ui.max_rect(), icons, BOTH, about));
         });
     }
 }
 
 /// Before Kotlin has started, where it can't, before
-/// the first composable is drawn, and after.
+/// the first composable is drawn, and after, under `--hot`.
 #[scene("what it opens", order = 1)]
 fn what_it_opens(ctx: &mut SceneCtx, ui: &mut Ui) {
     let undrawn = |jvm| About {
@@ -71,17 +79,21 @@ fn what_it_opens(ctx: &mut SceneCtx, ui: &mut Ui) {
         ..about()
     };
     let running = about().jvm;
-    for about in [
-        undrawn(Jvm::NotYet),
-        undrawn(Jvm::Failed),
-        undrawn(running),
-        about(),
+    let restart = Offers {
+        reload: false,
+        ..BOTH
+    };
+    for (about, offers) in [
+        (undrawn(Jvm::NotYet), restart),
+        (undrawn(Jvm::Failed), restart),
+        (undrawn(running), restart),
+        (about(), BOTH),
     ] {
         panel_stage(ctx, ui, egui::vec2(380.0, 176.0), |ui| {
             let corner = egui::Rect::from_min_size(ui.max_rect().min, egui::vec2(88.0, 176.0));
             let button = render_button(ui, corner);
             let popup = egui::Popup::from_response(&button).open(true);
-            ICONS.with(|icons| render_opened(popup, icons, true, || about));
+            ICONS.with(|icons| render_opened(popup, icons, offers, || about));
         });
     }
 }

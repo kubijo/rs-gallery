@@ -1,5 +1,5 @@
 //! The mark in the scenes panel's corner that Kotlin is in use,
-//! and what it opens: what with, and a restart.
+//! and what it opens: what with, a reload and a restart.
 
 use camino::Utf8PathBuf;
 use egui::emath::GuiRounding as _;
@@ -38,18 +38,33 @@ pub(crate) struct Running {
     pub(crate) most: i64,
 }
 
+/// What the mark can be asked for.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub(crate) enum Asked {
+    /// The module, built again in the window as it is.
+    Reload,
+    Restart,
+}
+
+/// Which of them it has a button for.
+#[derive(Clone, Copy)]
+pub(crate) struct Offers {
+    pub(crate) reload: bool,
+    pub(crate) restart: bool,
+}
+
 /// The mark in the bottom right corner of `over`,
-/// and whether a restart was asked for, if one `can_restart`.
+/// and what it was asked for, of what it `offers`.
 pub(crate) fn render_mark(
     ui: &mut egui::Ui,
     over: egui::Rect,
     icons: &Icons,
-    can_restart: bool,
+    offers: Offers,
     about: impl FnOnce() -> About,
-) -> bool {
+) -> Option<Asked> {
     let button = render_button(ui, over);
     let popup = egui::Popup::from_toggle_button_response(&button);
-    render_opened(popup, icons, can_restart, about)
+    render_opened(popup, icons, offers, about)
 }
 
 pub(crate) fn render_button(ui: &mut egui::Ui, over: egui::Rect) -> egui::Response {
@@ -120,27 +135,29 @@ fn logo(side: u32) -> egui::ColorImage {
 }
 
 /// What the mark opens, in `popup`,
-/// and whether a restart was asked for.
+/// and what was asked for there.
 pub(crate) fn render_opened(
     popup: egui::Popup<'_>,
     icons: &Icons,
-    can_restart: bool,
+    offers: Offers,
     about: impl FnOnce() -> About,
-) -> bool {
+) -> Option<Asked> {
     // The header runs to the popup's edges.
     let frame = egui::Frame::popup(&popup.ctx().global_style()).inner_margin(0.0);
     popup
         .align(egui::RectAlign::TOP_START)
         .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
         .frame(frame)
-        .show(|ui| render_about(ui, icons, &about(), can_restart))
-        .is_some_and(|shown| shown.inner)
+        .show(|ui| render_about(ui, icons, &about(), offers))
+        .and_then(|shown| shown.inner)
 }
 
-fn render_about(ui: &mut egui::Ui, icons: &Icons, about: &About, can_restart: bool) -> bool {
-    /// Room for the header's title and button.
+fn render_about(ui: &mut egui::Ui, icons: &Icons, about: &About, offers: Offers) -> Option<Asked> {
+    /// Room for the header's title and a button.
     const LEAST: f32 = 230.0;
-    /// Above, below and after the header's button.
+    /// And for the second.
+    const ANOTHER: f32 = 125.0;
+    /// Above, below and after the header's buttons.
     const AROUND: f32 = 5.0;
     let yet = || "nothing yet".to_owned();
     let jdk = match &about.jvm {
@@ -179,21 +196,31 @@ fn render_about(ui: &mut egui::Ui, icons: &Icons, about: &About, can_restart: bo
 
     let names = space::INSET + widest(ui, rows.iter().map(|(name, _)| *name)) + space::ITEM;
     let values = space::ITEM + widest(ui, rows.iter().map(|(_, value)| value)) + space::INSET;
-    ui.set_width((names + values).max(LEAST));
+    let both = offers.reload && offers.restart;
+    let least = LEAST + if both { ANOTHER } else { 0.0 };
+    ui.set_width((names + values).max(least));
     ui.spacing_mut().item_spacing.y = 0.0;
-    let restart = Bar::titled("Kotlin").show(ui, |ui| {
-        if !can_restart {
-            return false;
-        }
+    let asked = Bar::titled("Kotlin").show(ui, |ui| {
+        let mut asked = None;
         ui.add_space(AROUND - space::INSET);
         let tall = egui::vec2(0.0, size::HEADER - 2.0 * AROUND);
-        let words = "Restart gallery";
-        tinted_icon_button(ui, &icons.reload, text::NORMAL, words, |it| {
-            it.min_size(tall)
-        })
-        .on_hover_cursor(egui::CursorIcon::PointingHand)
-        .on_hover_text("Builds the module again, and opens on this scene and its knobs")
-        .clicked()
+        let mut button = |offered: bool, of: Asked, words: &str, more: &str| {
+            if !offered {
+                return;
+            }
+            let button = tinted_icon_button(ui, &icons.reload, text::NORMAL, words, |it| {
+                it.min_size(tall)
+            });
+            let button = button.on_hover_cursor(egui::CursorIcon::PointingHand);
+            if button.on_hover_text(more).clicked() {
+                asked = Some(of);
+            }
+        };
+        let more = "Builds the module again, and opens on this scene and its knobs";
+        button(offers.restart, Asked::Restart, "Restart gallery", more);
+        let more = "Builds the module again, and starts its composables over";
+        button(offers.reload, Asked::Reload, "Reload Kotlin", more);
+        asked
     });
 
     for (at, (name, value)) in rows.into_iter().enumerate() {
@@ -215,7 +242,7 @@ fn render_about(ui: &mut egui::Ui, icons: &Icons, about: &About, can_restart: bo
         let from_the_left = egui::Layout::left_to_right(middle);
         cell(after, from_the_left, text::NORMAL, value);
     }
-    restart
+    asked
 }
 
 fn widest(ui: &egui::Ui, words: impl Iterator<Item = impl Into<String>>) -> f32 {
@@ -242,7 +269,11 @@ mod tests {
             jvm: Jvm::NotYet,
         };
         let mut window = egui_kittest::Harness::new_ui(|ui| {
-            render_about(ui, &icons, &about, true);
+            let offers = Offers {
+                reload: true,
+                restart: true,
+            };
+            render_about(ui, &icons, &about, offers);
         });
         window.run_steps(4);
         let window = &window.output().viewport_output[&egui::ViewportId::ROOT];

@@ -314,6 +314,16 @@ internal fun Stage.painted(layout: Layout): ByteArray {
     return memory.bytes
 }
 
+internal fun assertGone(held: WeakReference<*>) {
+    // Asking for a collection is only a hint.
+    repeat(50) {
+        if (held.get() == null) return
+        System.gc()
+        Thread.sleep(20)
+    }
+    fail("something still holds ${held.get()}")
+}
+
 class StageTest {
     private val embeds = embedsBeside(this)
     private var woken = 0
@@ -352,14 +362,7 @@ class StageTest {
             stage.use { it.compose(moment()) }
             return WeakReference(stage)
         }
-        val closed = closed()
-        // A collection is only a hint.
-        repeat(50) {
-            if (closed.get() == null) return
-            System.gc()
-            Thread.sleep(20)
-        }
-        fail("something still holds it")
+        assertGone(closed())
     }
 
     @Test

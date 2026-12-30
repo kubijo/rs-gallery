@@ -1,6 +1,7 @@
 //! Compose Multiplatform composables on a stage:
 //! see [`SceneCtx::compose_stage`](crate::SceneCtx::compose_stage).
 
+mod copies;
 mod gradle;
 mod keys;
 pub(crate) mod mark;
@@ -25,6 +26,7 @@ use std::{
 use eframe::egui_wgpu::{RenderState, WgpuSetup, WgpuSetupExisting};
 use egui::emath::GuiRounding as _;
 use keys::Leaving;
+pub(crate) use mark::{Asked, Offers};
 pub(crate) use vm::{Catalog, redraw};
 pub use wire::Value;
 use wire::{Arg, Canvas, Cursor, Event, Failure, Focus, Framebuffer, Image, Layout, Moment};
@@ -316,6 +318,9 @@ pub(crate) struct Stages {
 /// `None` for a catalog with no `[kotlin]` table.
 pub(crate) fn stages(in_window: bool) -> Option<Stages> {
     let host = vm::CATALOG.get()?;
+    if in_window {
+        _ = host.in_window.set(());
+    }
     let kept = HashMap::new();
     Some(Stages {
         host,
@@ -351,25 +356,31 @@ pub(crate) fn warm_up(window: &crash::Child) -> Option<JoinHandle<()>> {
     })
 }
 
-/// End the process and run nothing on the way:
-/// `exit` would wait for a composable that is stuck,
+/// End the process and any build of its, and run nothing else
+/// on the way: `exit` would wait for a composable that is stuck,
 /// and clean up under a JVM that is still starting.
 pub(crate) fn end(code: i32) -> ! {
+    crate::watch::stop_all();
     // SAFETY: it only ends the process.
     unsafe { libc::_exit(code) }
 }
 
 /// The mark over a window's scenes panel that its catalog has Kotlin,
-/// and whether it was asked for a restart, if it `can_restart`.
+/// and what it was asked for, of what it `offers`.
 pub(crate) fn mark(
     ui: &mut egui::Ui,
     over: egui::Rect,
     icons: &crate::svg::Icons,
-    can_restart: bool,
-) -> bool {
-    let catalog = vm::CATALOG.get();
-    catalog
-        .is_some_and(|catalog| mark::render_mark(ui, over, icons, can_restart, || catalog.about()))
+    offers: Offers,
+) -> Option<Asked> {
+    let catalog = vm::CATALOG.get()?;
+    mark::render_mark(ui, over, icons, offers, || catalog.about())
+}
+
+/// Draw the last build of the catalog's module from now on;
+/// whether it is a new one, for which every [`Stages`] is to be dropped.
+pub(crate) fn swap(hot: &crate::watch::Rebuilds) -> bool {
+    vm::CATALOG.get().is_some_and(|catalog| catalog.swap(hot))
 }
 
 /// Take up the `[kotlin]` of a catalog's `gallery.toml`,

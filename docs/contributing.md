@@ -58,9 +58,10 @@ mid-play into `.tmp/evidence/`, and `just dev::shell-scene [PATTERN]` the scenes
 
 `kotlin/runtime/` is what draws [composables](kotlin.md) and `kotlin/gallery.gradle.kts` the script that compiles it
 into a catalog's module. Neither is built on its own: `scripts/compose/ui/` is the demo's module, and
-`just demo::with-kotlin` opens its scenes beside a few of the template's. `just demo::embeds`, a check that the list of
-recipes leaves out, draws them headlessly on both renderers and runs the runtime's own tests. The dev shell has the JDK
-and Gradle for it. What Gradle downloads is kept in `.tmp/gradle/`, unless `GRADLE_USER_HOME` is set.
+`just demo::with-kotlin` opens its scenes beside a few of the template's, and leaves Gradle's daemon running for ten
+minutes. `just demo::embeds`, a check that the list of recipes leaves out, draws them headlessly on both renderers, runs
+the runtime's own tests, and edits a composable to see it reload. The dev shell has the JDK and Gradle for it. What
+Gradle downloads is kept in `.tmp/gradle/`, unless `GRADLE_USER_HOME` is set.
 
 `src/kotlin.rs` is gallery's half, built only with the `kotlin` feature: without it `src/kotlin/absent.rs` is in its
 place. `gallery-test` runs with the feature, and clippy both with and without it.

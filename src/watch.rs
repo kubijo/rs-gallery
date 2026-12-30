@@ -1,4 +1,4 @@
-//! `--hot`: rebuilding the scenes dylib as its sources change,
+//! `--hot`: rebuilding what a catalog draws as its sources change,
 //! and saying where that has got to.
 //!
 //! Gallery watches and builds for itself: a build it started
@@ -8,7 +8,7 @@
 
 use std::{
     collections::VecDeque,
-    io::{BufRead as _, BufReader, Read},
+    io::{self, BufRead as _, BufReader, Read},
     process::{ChildStderr, ChildStdout, Command, Stdio},
     sync::{
         Arc, Mutex, MutexGuard,
@@ -20,7 +20,8 @@ use std::{
 };
 
 use camino::{Utf8Path, Utf8PathBuf};
-use notify::{EventKind, RecursiveMode, Watcher as _, event::CreateKind};
+use gallery_build::canonical;
+use notify::{EventKind, RecursiveMode, Watcher as _, event::ModifyKind};
 use process_wrap::std::{ChildWrapper, CommandWrap};
 
 use crate::theme::status;
@@ -32,22 +33,26 @@ pub(crate) enum HotPhase {
     Watching,
     /// An edit landed; the quiet before a build has not run down.
     Changed,
-    /// Cargo is building; the chip counts from `since`.
+    /// Cargo or Gradle is building;
+    /// the chip counts from `since`.
     Building { since: Instant },
-    /// The build came out; the dylib it wrote is not mapped yet.
+    /// The build came out; what it made is not loaded yet.
     Swapping { since: Instant },
     /// What is on screen is the edit's.
+    /// `took` is zero where nothing was waiting for it.
     Reloaded { at: Instant, took: Duration },
     /// The build failed, and everything it said.
     Failed(Arc<BuildFailure>),
-    /// Nothing is watching any more, and why.
+    /// Edits can't be watched for, and why.
     Stopped { why: String },
 }
 
-/// A failed build: everything it said,
+/// Why what is on disk is not on screen:
+/// everything a failed build said,
 /// and how many errors that came to.
 #[derive(Debug, Default, PartialEq)]
 pub(crate) struct BuildFailure {
+    pub(crate) kind: FailureKind,
     /// Every message cargo rendered, escapes stripped.
     pub(crate) messages: Vec<BuildMessage>,
     /// Errors with a site of their own; zero where nothing rendered
@@ -56,12 +61,60 @@ pub(crate) struct BuildFailure {
     pub(crate) errors: usize,
 }
 
+/// What failed. Several are headed by the last one here.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum FailureKind {
+    /// Nothing, but it takes a restart.
+    Restart,
+    /// What `gallery.toml` says is refused.
+    Config,
+    /// What was built can't be loaded.
+    Load,
+    #[default]
+    Build,
+}
+
 impl BuildFailure {
-    /// One that is all in `text`.
+    /// A build's that is all in `text`.
     pub(crate) fn told(text: impl Into<String>) -> Self {
         let mut failure = Self::default();
         failure.add(text);
         failure
+    }
+
+    /// What `gallery.toml` says can't be used, and `why`.
+    pub(crate) fn refused(why: impl Into<String>) -> Self {
+        Self {
+            kind: FailureKind::Config,
+            ..Self::told(why)
+        }
+    }
+
+    /// What was built can't be loaded, and `why`.
+    pub(crate) fn not_loaded(why: impl Into<String>) -> Self {
+        Self {
+            kind: FailureKind::Load,
+            ..Self::told(why)
+        }
+    }
+
+    /// What changed is not in use without a restart, and `why`.
+    pub(crate) fn restart(why: &str) -> Self {
+        Self {
+            kind: FailureKind::Restart,
+            ..Self::told(format!("{why}: this takes a restart of gallery"))
+        }
+    }
+
+    pub(crate) fn needs_restart(&self) -> bool {
+        self.kind == FailureKind::Restart
+    }
+
+    /// Tell the terminal too.
+    pub(crate) fn print(&self) {
+        for message in &self.messages {
+            anstream::eprintln!("gallery: {}", message.text);
+        }
     }
 
     pub(crate) fn add(&mut self, text: impl Into<String>) {
@@ -88,26 +141,35 @@ pub(crate) enum MessageLevel {
     Note,
 }
 
-/// The rebuild cycle, published by the watcher and polled by the UI.
+/// Where the rebuilds have got to, published
+/// by the watchers and polled by the UI.
 #[derive(Clone)]
 pub(crate) struct HotStatus {
-    cycle: Arc<Mutex<Cycle>>,
-    /// Why the composables are not those on disk.
-    /// No rebuild of the scenes mends it.
-    kotlin: Option<Arc<BuildFailure>>,
+    pub(crate) scenes: Rebuilds,
+    /// Of the `[kotlin]` module, in a cycle of its own:
+    /// neither waits for the other, or mends it.
+    pub(crate) kotlin: Rebuilds,
 }
+
+/// The rebuild cycle of one of the two.
+#[derive(Clone)]
+pub(crate) struct Rebuilds(Arc<Mutex<Cycle>>);
 
 struct Cycle {
     phase: HotPhase,
-    /// Why `gallery.toml` is refused,
-    /// whatever the scenes come to.
+    /// When the first of the last edits was noticed,
+    /// or a build began without one.
+    began: Instant,
+    /// Why what `gallery.toml` now says is not
+    /// in use, whatever the builds come to.
     config: Option<Arc<BuildFailure>>,
-    /// How the scenes last failed to build, until they do.
-    scenes: Option<Arc<BuildFailure>>,
-    /// When they did, as a dylib written since is a build that came out.
+    /// How the last build failed, until one comes out.
+    build: Option<Arc<BuildFailure>>,
+    /// When it did, as what was written
+    /// since is of a build that came out.
     failed_at: SystemTime,
-    /// Why the scenes that did build
-    /// can't be loaded, until some are.
+    /// Why what did build can't be loaded,
+    /// until something is.
     load: Option<Arc<BuildFailure>>,
 }
 
@@ -146,63 +208,172 @@ impl HotStatus {
     }
 
     pub(crate) fn opened(failures: Failures) -> Self {
-        let mut cycle = Cycle {
-            phase: HotPhase::Watching,
-            config: failures.config.map(Arc::new),
-            scenes: failures.scenes.map(Arc::new),
-            failed_at: SystemTime::now(),
-            load: failures.load.map(Arc::new),
-        };
-        cycle.rest();
+        let Failures {
+            config,
+            scenes,
+            load,
+            kotlin,
+        } = failures;
         Self {
-            cycle: Arc::new(Mutex::new(cycle)),
-            kotlin: failures.kotlin.map(Arc::new),
+            scenes: Rebuilds::opened(config, scenes, load),
+            kotlin: Rebuilds::opened(None, kotlin, None),
         }
     }
 
-    fn cycle(&self) -> MutexGuard<'_, Cycle> {
-        self.cycle.lock().expect("the hot cycle")
+    /// What failed and has not come out since,
+    /// but for what is being built again.
+    pub(crate) fn failures(&self) -> Vec<Arc<BuildFailure>> {
+        let of = [&self.scenes, &self.kotlin];
+        of.into_iter().flat_map(Rebuilds::failures).collect()
     }
 
-    /// The phase to draw.
+    /// Let a finished cycle lapse back to watching,
+    /// and give up on a swap that is not coming.
+    pub(crate) fn settle(&self) {
+        self.scenes.give_up(SWAP_WAIT);
+        self.scenes.settle();
+        self.kotlin.settle();
+    }
+
+    /// Whether a phase moves on its own, and so has to be redrawn.
+    pub(crate) fn is_moving(&self) -> bool {
+        [&self.scenes, &self.kotlin].into_iter().any(|rebuilds| {
+            let phase = rebuilds.phase();
+            phase.is_busy() || matches!(phase, HotPhase::Reloaded { .. })
+        })
+    }
+
+    /// The one chip there is room for, and the phase to mark it with:
+    /// first what is under way, then a reload, which soon lapses,
+    /// then a half that isn't watched, which the bar doesn't say,
+    /// and then the trouble that the bar is headed by.
+    fn chip(&self) -> (HotPhase, HotChip) {
+        let halves = [(&self.scenes, Half::Scenes), (&self.kotlin, Half::Kotlin)];
+        let phases = halves.map(|(rebuilds, of)| (rebuilds.phase(), of));
+        let first = |is: fn(&HotPhase) -> bool| phases.iter().find(|(phase, _)| is(phase));
+        let busy = first(HotPhase::is_busy);
+        let reloaded = first(|phase| matches!(phase, HotPhase::Reloaded { .. }));
+        let stopped = first(HotPhase::is_stopped);
+        let failures = halves.iter().flat_map(|(rebuilds, of)| {
+            let failures = rebuilds.failures().into_iter();
+            failures.map(move |failure| (failure, *of))
+        });
+        // Reversed, as `max_by_key` takes the last
+        // of several alike, and the scenes' goes first.
+        let worst = failures.rev().max_by_key(|(failure, _)| failure.kind);
+        let worst = worst.map(|(failure, of)| (HotPhase::Failed(failure), of));
+        let shown = busy.or(reloaded).or(stopped).cloned().or(worst);
+        let (phase, of) = shown.unwrap_or((HotPhase::Watching, Half::Scenes));
+        let mut chip = hot_chip(&phase, of);
+        if phase.is_stopped() {
+            // Both can be, each for its own reason.
+            let stopped = phases.iter().filter(|(phase, _)| phase.is_stopped());
+            let hovers = stopped.map(|(phase, of)| hot_chip(phase, *of).hover);
+            chip.hover = hovers.collect::<Vec<_>>().join("\n");
+        }
+        (phase, chip)
+    }
+}
+
+impl HotPhase {
+    fn is_stopped(&self) -> bool {
+        matches!(self, Self::Stopped { .. })
+    }
+
+    fn is_busy(&self) -> bool {
+        matches!(
+            self,
+            Self::Changed | Self::Building { .. } | Self::Swapping { .. }
+        )
+    }
+}
+
+impl Rebuilds {
+    fn opened(
+        config: Option<BuildFailure>,
+        build: Option<BuildFailure>,
+        load: Option<BuildFailure>,
+    ) -> Self {
+        let mut cycle = Cycle {
+            phase: HotPhase::Watching,
+            began: Instant::now(),
+            config: config.map(Arc::new),
+            build: build.map(Arc::new),
+            failed_at: SystemTime::now(),
+            load: load.map(Arc::new),
+        };
+        cycle.rest();
+        Self(Arc::new(Mutex::new(cycle)))
+    }
+
+    fn cycle(&self) -> MutexGuard<'_, Cycle> {
+        self.0.lock().expect("the hot cycle")
+    }
+
     pub(crate) fn phase(&self) -> HotPhase {
         self.cycle().phase.clone()
     }
 
-    /// What failed and has not come out since,
-    /// but for the scenes while they are built again.
-    pub(crate) fn failures(&self) -> Vec<Arc<BuildFailure>> {
+    fn failures(&self) -> Vec<Arc<BuildFailure>> {
         let cycle = self.cycle();
         let at_rest = matches!(cycle.phase, HotPhase::Failed(_) | HotPhase::Stopped { .. });
-        let scenes = cycle.scenes.clone().filter(|_| at_rest);
-        let (config, load) = (cycle.config.clone(), cycle.load.clone());
-        let failures = [config, scenes, load, self.kotlin.clone()];
+        let build = cycle.build.clone().filter(|_| at_rest);
+        let failures = [cycle.config.clone(), build, cycle.load.clone()];
         failures.into_iter().flatten().collect()
     }
 
-    /// Whether `gallery.toml` is refused as it now is, and `why`.
-    pub(crate) fn refuse_config(&self, why: Option<String>) {
-        self.cycle().config = why.map(|why| Arc::new(BuildFailure::told(why)));
+    /// Whether what `gallery.toml` now says is not in use, and why.
+    pub(crate) fn config_waits(&self, why: Option<BuildFailure>) {
+        self.cycle().config = why.map(Arc::new);
     }
 
     /// Publish without touching egui: a background wait on its
     /// parking_lot locks can miss an unlock from the separately
     /// linked scene dylib. HotDylib polls this on the UI thread.
-    fn set(&self, phase: HotPhase) {
+    pub(crate) fn set(&self, phase: HotPhase) {
         self.cycle().set(phase);
     }
 
-    /// The dylib that was built can't be loaded, and `why`.
+    /// A build came out that can be loaded,
+    /// whatever was the matter with the one before.
+    #[cfg(feature = "kotlin")]
+    pub(crate) fn swapping(&self) {
+        let mut cycle = self.cycle();
+        cycle.load = None;
+        cycle.set(HotPhase::Swapping {
+            since: Instant::now(),
+        });
+    }
+
+    /// A build came out as what is loaded already.
+    #[cfg(feature = "kotlin")]
+    pub(crate) fn unchanged(&self) {
+        let mut cycle = self.cycle();
+        cycle.load = None;
+        cycle.set(HotPhase::Watching);
+    }
+
+    /// A build came out that only a restart can load, and `why`.
+    #[cfg(feature = "kotlin")]
+    pub(crate) fn needs_restart(&self, why: &str) {
+        let failure = BuildFailure::restart(why);
+        failure.print();
+        let mut cycle = self.cycle();
+        cycle.load = Some(Arc::new(failure));
+        cycle.set(HotPhase::Watching);
+    }
+
+    /// What was built can't be loaded, and `why`.
     pub(crate) fn not_loaded(&self, why: String) {
         let mut cycle = self.cycle();
-        cycle.load = Some(Arc::new(BuildFailure::told(why)));
+        cycle.load = Some(Arc::new(BuildFailure::not_loaded(why)));
         // Another build may be under way by now.
         if matches!(cycle.phase, HotPhase::Swapping { .. }) {
             cycle.set(HotPhase::Watching);
         }
     }
 
-    /// The dylib `written` then was swapped in.
+    /// What was `written` then was swapped in.
     ///
     /// It isn't always the last build's: a hidden window
     /// swaps nothing in until it is shown again.
@@ -210,14 +381,14 @@ impl HotStatus {
         let mut cycle = self.cycle();
         cycle.load = None;
         if written > cycle.failed_at {
-            cycle.scenes = None;
+            cycle.build = None;
         }
         let took = match cycle.phase {
-            HotPhase::Swapping { since } => since.elapsed(),
+            HotPhase::Swapping { .. } => cycle.began.elapsed(),
             // A bare `cargo build` elsewhere rebuilt it; it reloaded all the same.
             HotPhase::Watching | HotPhase::Reloaded { .. } => Duration::ZERO,
-            HotPhase::Failed(_) if cycle.scenes.is_none() => Duration::ZERO,
-            // Newer than the dylib, or true whatever is loaded.
+            HotPhase::Failed(_) if cycle.build.is_none() => Duration::ZERO,
+            // Newer than what was swapped in, or true whatever is.
             HotPhase::Changed
             | HotPhase::Building { .. }
             | HotPhase::Failed(_)
@@ -229,61 +400,56 @@ impl HotStatus {
         });
     }
 
-    /// Let a finished cycle lapse back to watching,
-    /// and give up on a swap that is not coming.
-    pub(crate) fn settle(&self) {
+    fn settle(&self) {
         let mut cycle = self.cycle();
-        let lapsed = match cycle.phase {
-            HotPhase::Reloaded { at, .. } => at.elapsed() >= LINGER,
-            HotPhase::Swapping { since } => since.elapsed() >= SWAP_WAIT,
-            _ => false,
-        };
-        if lapsed {
+        if matches!(cycle.phase, HotPhase::Reloaded { at, .. } if at.elapsed() >= LINGER) {
             cycle.set(HotPhase::Watching);
         }
     }
 
-    /// Whether the phase moves on its own, and so has to be redrawn.
-    pub(crate) fn is_moving(&self) -> bool {
-        matches!(
-            self.phase(),
-            HotPhase::Changed
-                | HotPhase::Building { .. }
-                | HotPhase::Swapping { .. }
-                | HotPhase::Reloaded { .. }
-        )
+    /// Stop waiting for a swap that has not come `after` this long.
+    pub(crate) fn give_up(&self, after: Duration) {
+        let mut cycle = self.cycle();
+        if matches!(cycle.phase, HotPhase::Swapping { since } if since.elapsed() >= after) {
+            cycle.set(HotPhase::Watching);
+        }
     }
 }
 
 impl Cycle {
     fn set(&mut self, phase: HotPhase) {
+        // `Changed` is set again for as long as edits go on.
+        let begins = matches!(phase, HotPhase::Changed | HotPhase::Building { .. });
+        if begins && self.phase != HotPhase::Changed {
+            self.began = Instant::now();
+        }
         match &phase {
             HotPhase::Failed(failure) => {
-                self.scenes = Some(failure.clone());
+                self.build = Some(failure.clone());
                 self.failed_at = SystemTime::now();
             }
             HotPhase::Watching | HotPhase::Swapping { .. } | HotPhase::Reloaded { .. } => {
-                self.scenes = None;
+                self.build = None;
             }
             HotPhase::Changed | HotPhase::Building { .. } | HotPhase::Stopped { .. } => {}
         }
         self.phase = phase;
     }
 
-    /// Back to how the scenes last came out, with nothing built.
+    /// Back to how the last build came out, with nothing built.
     fn rest(&mut self) {
-        let failed = self.scenes.clone().map(HotPhase::Failed);
+        let failed = self.build.clone().map(HotPhase::Failed);
         self.phase = failed.unwrap_or(HotPhase::Watching);
     }
 }
 
 #[cfg(any(test, feature = "shell-scenes"))]
 impl HotStatus {
-    /// A cycle held at `phase` — for a test or
-    /// a shell scene, neither of which has a cargo.
+    /// The scenes' cycle held at `phase`, for a test
+    /// or a shell scene: neither has a cargo.
     pub(crate) fn posed(phase: HotPhase) -> Self {
         let hot = Self::new();
-        hot.set(phase);
+        hot.scenes.set(phase);
         hot
     }
 }
@@ -299,6 +465,7 @@ impl HotStatus {
                 text: said.to_owned(),
             }],
             errors,
+            ..BuildFailure::default()
         })))
     }
 }
@@ -312,11 +479,24 @@ pub(crate) type RebuildCommand = Box<dyn Fn() -> Option<Command> + Send>;
 type BuildInFlight = Arc<Mutex<Option<Box<dyn ChildWrapper>>>>;
 
 /// A running watcher: the thread that builds, and the build it is running.
-#[derive(Clone)]
-pub(crate) struct SceneWatcher {
+#[derive(Clone, Default)]
+pub(crate) struct HotWatcher {
     building: BuildInFlight,
     stopped: Arc<AtomicBool>,
+    /// Whether to build with nothing edited.
+    asked: Arc<AtomicBool>,
     thread: Arc<Mutex<Option<thread::JoinHandle<()>>>>,
+}
+
+/// All that were [spawned](spawn), for [`stop_all`].
+static WATCHERS: Mutex<Vec<HotWatcher>> = Mutex::new(Vec::new());
+
+/// Take down any build in flight: it is in a process group
+/// of its own, and would outlive a process that just ends.
+pub(crate) fn stop_all() {
+    for watcher in &*WATCHERS.lock().expect("the watchers") {
+        watcher.stop();
+    }
 }
 
 /// What is watched, its edits kept
@@ -348,20 +528,64 @@ impl Watching {
             roots,
         })
     }
+
+    /// All but the sources of the Gradle build in `project`:
+    /// cargo has nothing to build for them,
+    /// except for those `listed` as something a scene reads.
+    pub(crate) fn but_kotlin_of(mut self, project: &Utf8Path, listed: &[Utf8PathBuf]) -> Self {
+        let listed = listed.iter().filter(|path| path.starts_with(project));
+        let gradles = Gradles {
+            project: project.to_owned(),
+            listed: listed.cloned().collect(),
+        };
+        for root in &mut self.roots {
+            root.gradles = Some(gradles.clone());
+        }
+        self
+    }
+
+    #[cfg(test)]
+    pub(crate) fn rebuilds_for(&self, path: &Utf8Path) -> bool {
+        is_edit(&self.roots, path)
+    }
 }
 
-/// Rebuild the dylib for each edit to what
-/// is `watching`, reporting the cycle into `hot`.
-pub(crate) fn spawn(
+/// The sources of a Gradle build, but for some of them.
+#[derive(Clone)]
+struct Gradles {
+    project: Utf8PathBuf,
+    listed: Vec<Utf8PathBuf>,
+}
+
+impl Gradles {
+    fn includes(&self, path: &Utf8Path) -> bool {
+        matches!(path.extension(), Some("kt" | "kts" | "java"))
+            && path.starts_with(&self.project)
+            && !self.listed.iter().any(|listed| path.starts_with(listed))
+    }
+}
+
+/// Rebuild the dylib for each edit
+/// to what is `watching`, and tell `scenes` how it goes.
+pub(crate) fn spawn_scenes(
     watching: Result<Watching, String>,
     rebuild: RebuildCommand,
-    hot: &HotStatus,
-) -> SceneWatcher {
-    let watcher = SceneWatcher {
-        building: BuildInFlight::default(),
-        stopped: Arc::new(AtomicBool::new(false)),
-        thread: Arc::new(Mutex::new(None)),
-    };
+    scenes: &Rebuilds,
+) -> HotWatcher {
+    let hot = scenes.clone();
+    spawn(watching, scenes, move |watcher, _| {
+        build(&rebuild, &hot, watcher);
+    })
+}
+
+/// Call `rebuild` for each edit to what is `watching`,
+/// and with `true` when [asked to](HotWatcher::rebuild).
+pub(crate) fn spawn(
+    watching: Result<Watching, String>,
+    hot: &Rebuilds,
+    mut rebuild: impl FnMut(&HotWatcher, bool) + Send + 'static,
+) -> HotWatcher {
+    let watcher = HotWatcher::default();
     let mut watching = match watching {
         Ok(watching) => watching,
         Err(why) => {
@@ -378,16 +602,67 @@ pub(crate) fn spawn(
             roots: &watching.roots,
             watcher: &running,
             hot: &reporting,
-            rebuild: &mut || build(&rebuild, &reporting, &running),
+            rebuild: &mut |by_hand| rebuild(&running, by_hand),
             quiet: QUIET,
         }
         .run();
     });
     *watcher.thread.lock().expect("the watcher thread") = Some(handle);
+    let mut watchers = WATCHERS.lock().expect("the watchers");
+    watchers.push(watcher.clone());
     watcher
 }
 
-impl SceneWatcher {
+impl HotWatcher {
+    /// Build again with nothing edited,
+    /// after any build under way.
+    pub(crate) fn rebuild(&self) {
+        self.asked.store(true, Ordering::Release);
+    }
+
+    /// Whether there is a thread to build,
+    /// as there isn't where nothing can be watched.
+    pub(crate) fn is_running(&self) -> bool {
+        self.thread.lock().expect("the watcher thread").is_some()
+    }
+
+    /// Start a build that [`stop`](Self::stop) can take down;
+    /// its output, where the `command` pipes it.
+    pub(crate) fn start(
+        &self,
+        command: Command,
+    ) -> io::Result<(Option<ChildStdout>, Option<ChildStderr>)> {
+        let mut wrapped = CommandWrap::from(command);
+        #[cfg(unix)]
+        wrapped.wrap(process_wrap::std::ProcessGroup::leader());
+        #[cfg(windows)]
+        wrapped.wrap(process_wrap::std::JobObject);
+        // Held until the child is in it: a stop meanwhile
+        // would find nothing to take down.
+        let mut building = self.building.lock().expect("the build in flight");
+        if !self.going() {
+            return Err(io::ErrorKind::Interrupted.into());
+        }
+        let mut child = wrapped.spawn()?;
+        let output = (child.stdout().take(), child.stderr().take());
+        *building = Some(child);
+        Ok(output)
+    }
+
+    /// Wait for what was [started](Self::start)
+    /// to end, and whether it succeeded.
+    pub(crate) fn finish(&self) -> bool {
+        // Taken out before it is waited on: holding the lock across
+        // the wait leaves [`stop`](Self::stop) blocking on the child
+        // it is killing, and hangs the window on close.
+        //
+        // A statement of its own, an `if let` scrutinee's guard living
+        // to the end of its body — the shape `stopping_does_not_wait…` catches.
+        let child = self.building.lock().expect("the build in flight").take();
+        let ended = child.map(|mut child| child.wait());
+        matches!(ended, Some(Ok(status)) if status.success())
+    }
+
     /// Stop watching and take down any build
     /// in flight without waiting for its thread.
     pub(crate) fn stop(&self) {
@@ -398,7 +673,7 @@ impl SceneWatcher {
     }
 
     /// Stop all watcher work and wait until neither
-    /// it nor a cargo child can touch the hot dylib.
+    /// it nor a build of its can touch what is loaded.
     pub(crate) fn stop_and_join(&self) {
         self.stop();
         let handle = self.thread.lock().expect("the watcher thread").take();
@@ -407,7 +682,7 @@ impl SceneWatcher {
         }
     }
 
-    fn going(&self) -> bool {
+    pub(crate) fn going(&self) -> bool {
         !self.stopped.load(Ordering::Acquire)
     }
 }
@@ -419,9 +694,9 @@ struct WatchLoop<'a, W: notify::Watcher> {
     events: &'a mpsc::Receiver<notify::Result<notify::Event>>,
     notify: &'a mut W,
     roots: &'a [WatchRoot],
-    watcher: &'a SceneWatcher,
-    hot: &'a HotStatus,
-    rebuild: &'a mut dyn FnMut(),
+    watcher: &'a HotWatcher,
+    hot: &'a Rebuilds,
+    rebuild: &'a mut dyn FnMut(bool),
     quiet: Duration,
 }
 
@@ -434,6 +709,9 @@ impl<W: notify::Watcher> WatchLoop<'_, W> {
         while self.watcher.going() {
             // A watcher whose sender is gone has nothing left to say.
             let event = loop {
+                if self.take_asked() {
+                    (self.rebuild)(true);
+                }
                 match self.events.recv_timeout(STOP_POLL) {
                     Ok(event) => break event,
                     Err(RecvTimeoutError::Timeout) if self.watcher.going() => {}
@@ -462,9 +740,14 @@ impl<W: notify::Watcher> WatchLoop<'_, W> {
             }
 
             if edited && self.watcher.going() {
-                (self.rebuild)();
+                let by_hand = self.take_asked();
+                (self.rebuild)(by_hand);
             }
         }
+    }
+
+    fn take_asked(&self) -> bool {
+        self.watcher.asked.swap(false, Ordering::AcqRel)
     }
 }
 
@@ -503,23 +786,33 @@ fn edit_landed(
         // Everything gallery builds from is named in UTF-8, so one
         // that cannot be spelled is not one to rebuild for.
         .filter_map(|path| Utf8Path::from_path(path))
-        .filter(|path| roots.iter().any(|root| root.includes(path)))
-        .filter(|path| rebuilds_for(path))
+        .filter(|path| is_edit(roots, path))
         .collect();
     if matches!(
         event.kind,
-        EventKind::Create(CreateKind::Folder | CreateKind::Any)
+        EventKind::Create(_) | EventKind::Modify(ModifyKind::Name(_))
     ) {
         for edit in &edits {
             let under_a_root = roots
                 .iter()
                 .any(|root| root.only.is_none() && Some(root.dir.as_path()) == edit.parent());
-            if under_a_root && edit.is_dir() {
-                let _ = notify.watch(edit.as_std_path(), RecursiveMode::Recursive);
+            if !under_a_root || !edit.is_dir() {
+                continue;
+            }
+            match notify.watch(edit.as_std_path(), RecursiveMode::Recursive) {
+                Ok(()) => {}
+                // Gone again.
+                Err(e) if matches!(e.kind, notify::ErrorKind::PathNotFound) => {}
+                Err(e) => eprintln!("gallery: file watcher: {e}"),
             }
         }
     }
     !edits.is_empty()
+}
+
+/// Whether what is watched has the `path`, and it is one to rebuild for.
+fn is_edit(roots: &[WatchRoot], path: &Utf8Path) -> bool {
+    roots.iter().any(|root| root.includes(path)) && rebuilds_for(path)
 }
 
 /// A directory to watch, and whether what lies under it is watched with it.
@@ -527,6 +820,9 @@ struct WatchRoot {
     dir: Utf8PathBuf,
     mode: RecursiveMode,
     only: Option<Utf8PathBuf>,
+    /// What is under it and not watched.
+    gradles: Option<Gradles>,
+    gradle_home: Option<GradleHome>,
 }
 
 impl WatchRoot {
@@ -534,20 +830,47 @@ impl WatchRoot {
         if let Some(only) = &self.only {
             return path == only;
         }
-        path == self.dir
-            || match self.mode {
-                RecursiveMode::Recursive => path.starts_with(&self.dir),
-                RecursiveMode::NonRecursive => path.parent() == Some(self.dir.as_path()),
-            }
+        let (gradles, home) = (self.gradles.as_ref(), self.gradle_home.as_ref());
+        // At any depth, even where `mode` is shallow:
+        // a directory that turns up in `dir` gets a watch of its own.
+        path.starts_with(&self.dir)
+            && !gradles.is_some_and(|of| of.includes(path))
+            && !home.is_some_and(|home| home.includes(path))
     }
+}
+
+/// Gradle's user home, where `GRADLE_USER_HOME`
+/// puts it: every one of its builds writes there.
+/// The usual `~/.gradle` is [known by its name](gradle_output).
+#[derive(Clone)]
+struct GradleHome(Utf8PathBuf);
+
+impl GradleHome {
+    /// None if `dir` is in there itself.
+    fn apart_from(dir: &Utf8Path) -> Option<Self> {
+        let home = std::env::var("GRADLE_USER_HOME").ok()?;
+        let home = canonical(&camino::absolute_utf8(home).ok()?);
+        (!canonical(dir).starts_with(&home)).then_some(Self(home))
+    }
+
+    fn includes(&self, path: &Utf8Path) -> bool {
+        canonical(path).starts_with(&self.0)
+    }
+}
+
+/// Whether `path` is under `dir`, and not in a home
+/// of Gradle's there, which isn't watched with it.
+pub(crate) fn covers(dir: &Utf8Path, path: &Utf8Path) -> bool {
+    let home = GradleHome::apart_from(dir);
+    path.starts_with(dir) && !home.is_some_and(|home| home.includes(path))
 }
 
 /// Watching a crate root recursively takes its `target/` with it — a watch descriptor
 /// per directory and an event per file a build writes. So a root is watched by itself,
-/// its children recursively, minus any holding a build or a repository.
+/// its children recursively, minus any that is a build's, a repository or Gradle's home.
 ///
 /// One further down still costs churn, its events dropped
-/// by [`rebuilds_for`] rather than never arriving.
+/// by [`is_edit`] rather than never arriving.
 ///
 /// Files are watched through their parent so atomic replacements
 /// remain observable, and so is what isn't there, to come back.
@@ -562,6 +885,8 @@ fn watch_roots(paths: &[Utf8PathBuf]) -> Vec<WatchRoot> {
                 dir: parent.to_owned(),
                 mode: RecursiveMode::NonRecursive,
                 only: Some(path.clone()),
+                gradles: None,
+                gradle_home: None,
             });
             continue;
         }
@@ -570,13 +895,19 @@ fn watch_roots(paths: &[Utf8PathBuf]) -> Vec<WatchRoot> {
             // Unreadable.
             continue;
         };
+        let gradle_home = GradleHome::apart_from(path);
         for entry in entries.flatten() {
             let child = entry.into_path();
-            if child.is_dir() && rebuilds_for(&child) {
+            let in_home = gradle_home
+                .as_ref()
+                .is_some_and(|home| home.includes(&child));
+            if child.is_dir() && rebuilds_for(&child) && !in_home {
                 roots.push(WatchRoot {
                     dir: child,
                     mode: RecursiveMode::Recursive,
                     only: None,
+                    gradles: None,
+                    gradle_home: gradle_home.clone(),
                 });
             }
         }
@@ -584,6 +915,8 @@ fn watch_roots(paths: &[Utf8PathBuf]) -> Vec<WatchRoot> {
             dir,
             mode: RecursiveMode::NonRecursive,
             only: None,
+            gradles: None,
+            gradle_home,
         });
     }
     roots
@@ -608,11 +941,18 @@ fn rebuilds_for(path: &Utf8Path) -> bool {
 }
 
 /// Whether the path is inside what Gradle writes beside
-/// a module's sources. It tags none of it as cargo does.
+/// a module's sources, or beside the settings of all of them.
+/// It tags none of it as cargo does.
 fn gradle_output(path: &Utf8Path) -> bool {
+    const SCRIPTS: [&str; 4] = [
+        "build.gradle.kts",
+        "build.gradle",
+        "settings.gradle.kts",
+        "settings.gradle",
+    ];
     path.ancestors().any(|dir| match dir.file_name() {
         Some(".gradle" | ".kotlin") => true,
-        Some("build") => ["build.gradle.kts", "build.gradle"]
+        Some("build") => SCRIPTS
             .iter()
             .any(|script| dir.with_file_name(script).is_file()),
         _ => false,
@@ -640,20 +980,27 @@ fn repository(path: &Utf8Path) -> bool {
         .any(|part| matches!(part.as_str(), ".git" | ".hg" | ".jj" | ".svn"))
 }
 
-/// Whether the file is what an editor writes beside the one being saved.
+/// Whether the file is what an editor writes beside the one being saved,
+/// or what JetBrains' keep of a project.
 fn editor_debris(path: &Utf8Path) -> bool {
     let Some(name) = path.file_name() else {
         return false;
     };
-    name.ends_with('~')
+    path.components().any(|part| part.as_str() == ".idea")
+        // Vim's, to see whether it may write to the directory.
+        || name == "4913"
+        || name.ends_with('~')
         || name.starts_with('#')
         || name.starts_with(".#")
         || name.contains("___jb_")
-        || matches!(path.extension(), Some("swp" | "swx" | "swo" | "tmp"))
+        || matches!(
+            path.extension(),
+            Some("swp" | "swx" | "swo" | "bck" | "tmp")
+        )
 }
 
 /// Run one build, reporting what it comes to into `hot`.
-fn build(rebuild: &RebuildCommand, hot: &HotStatus, watcher: &SceneWatcher) {
+fn build(rebuild: &RebuildCommand, hot: &Rebuilds, watcher: &HotWatcher) {
     hot.set(HotPhase::Building {
         since: Instant::now(),
     });
@@ -662,43 +1009,22 @@ fn build(rebuild: &RebuildCommand, hot: &HotStatus, watcher: &SceneWatcher) {
         hot.cycle().rest();
         return;
     };
-    let mut wrapped = CommandWrap::from(reporting(command));
-    #[cfg(unix)]
-    wrapped.wrap(process_wrap::std::ProcessGroup::leader());
-    #[cfg(windows)]
-    wrapped.wrap(process_wrap::std::JobObject);
-
-    let mut child = match wrapped.spawn() {
-        Ok(child) => child,
+    let (stdout, stderr) = match watcher.start(reporting(command)) {
+        Ok(output) => output,
+        Err(_) if !watcher.going() => return,
         Err(e) => {
-            hot.set(HotPhase::Stopped {
-                why: format!("cargo did not start: {e}"),
-            });
+            let failure = BuildFailure::told(format!("cargo did not start: {e}"));
+            failure.print();
+            hot.set(HotPhase::Failed(Arc::new(failure)));
             return;
         }
     };
-    let stdout = child.stdout().take();
-    let stderr = child.stderr().take();
-    *watcher.building.lock().expect("the build in flight") = Some(child);
-    // Stopped as it started, before there was anything to take down.
-    if !watcher.going() {
-        watcher.stop();
-    }
-
     let (report, tail) = listen(stdout, stderr);
+    // Its own report says how it went.
+    watcher.finish();
 
-    // Taken out before it is waited on: holding the lock across
-    // the wait leaves [`SceneWatcher::stop`] blocking on the child
-    // it is killing, and hangs the window on close.
-    //
-    // A statement of its own, an `if let` scrutinee's guard living to the end
-    // of its body — the shape `stopping_does_not_wait_on_a_build_that_has_gone_quiet` catches.
-    let child = watcher.building.lock().expect("the build in flight").take();
-    if let Some(mut child) = child {
-        let _ = child.wait();
-    }
-
-    // A build stopped on the way out is not a failure to report, and the window is going anyway.
+    // A build stopped on the way out is not
+    // a failure to report, and the window is going anyway.
     if watcher.going() {
         hot.set(report.came_to(tail));
     }
@@ -909,6 +1235,7 @@ impl BuildReport {
             self.messages.push(BuildMessage { level, text: tail });
         }
         BuildFailure {
+            kind: FailureKind::Build,
             messages: self.messages,
             errors: self.errors,
         }
@@ -960,38 +1287,7 @@ const GAP: f32 = 5.0;
 /// from whichever fallback face has the glyph,
 /// at that face's weight and baseline.
 pub(crate) fn render_hot_chip(ui: &egui::Ui, over: egui::Rect, hot: &HotStatus) {
-    let phase = hot.phase();
-    let (config, load) = {
-        let cycle = hot.cycle();
-        (cycle.config.clone(), cycle.load.clone())
-    };
-    let standing = config
-        .map(|failure| {
-            let hover = "The window is still on the last one that was accepted";
-            (failure, "Config refused", hover)
-        })
-        .or_else(|| {
-            let hover = "The scenes that were built can't be loaded";
-            Some((load?, "Load failed", hover))
-        })
-        .or_else(|| {
-            let hover = "The composables are not the ones on disk";
-            Some((hot.kotlin.clone()?, "Kotlin failed", hover))
-        });
-    let (phase, chip) = match (phase, standing) {
-        (HotPhase::Watching, Some((failure, text, hover))) => {
-            let chip = HotChip {
-                text: text.to_owned(),
-                colour: status::BAD,
-                hover: hover.to_owned(),
-            };
-            (HotPhase::Failed(failure), chip)
-        }
-        (phase, _) => {
-            let chip = hot_chip(&phase);
-            (phase, chip)
-        }
-    };
+    let (phase, chip) = hot.chip();
     let painter = ui.painter();
     let words = painter.layout_no_wrap(
         chip.text.clone(),
@@ -1061,7 +1357,28 @@ fn paint_mark(painter: &egui::Painter, at: egui::Pos2, phase: &HotPhase, colour:
     }
 }
 
-fn hot_chip(phase: &HotPhase) -> HotChip {
+/// Which half of [`HotStatus`] a phase is of.
+#[derive(Clone, Copy)]
+enum Half {
+    Scenes,
+    Kotlin,
+}
+
+fn hot_chip(phase: &HotPhase, of: Half) -> HotChip {
+    let (not_built, not_loaded, builds, what) = match of {
+        Half::Scenes => (
+            "Build failed",
+            "Load failed",
+            "Cargo is rebuilding",
+            "scenes",
+        ),
+        Half::Kotlin => (
+            "Kotlin failed",
+            "Kotlin failed",
+            "Gradle is rebuilding",
+            "composables",
+        ),
+    };
     let (text, colour, hover) = match phase {
         HotPhase::Watching => (
             "Watching".to_owned(),
@@ -1076,24 +1393,47 @@ fn hot_chip(phase: &HotPhase) -> HotChip {
         HotPhase::Building { since } => (
             format!("Building {:.1}s", since.elapsed().as_secs_f32()),
             status::BUSY,
-            "Cargo is rebuilding the scenes".to_owned(),
+            format!("{builds} the {what}"),
         ),
         HotPhase::Swapping { .. } => (
             "Swapping".to_owned(),
             status::BUSY,
-            "Built; loading it over the scenes on screen".to_owned(),
+            format!("Built; loading it over the {what} on screen"),
         ),
         HotPhase::Reloaded { took, .. } => (
-            format!("Reloaded · {:.1}s", took.as_secs_f32()),
+            match took.is_zero() {
+                true => "Reloaded".to_owned(),
+                false => format!("Reloaded · {:.1}s", took.as_secs_f32()),
+            },
             status::OK,
-            "What is on screen is the edit's".to_owned(),
+            format!("The {what} on screen are as last edited"),
         ),
-        HotPhase::Failed(_) => (
-            "Build failed".to_owned(),
+        HotPhase::Failed(failure) => {
+            let (text, hover) = match failure.kind {
+                FailureKind::Restart => (
+                    "Restart needed",
+                    "What changed takes more than a reload".to_owned(),
+                ),
+                FailureKind::Config => (
+                    "Config refused",
+                    "The window is still on the last one that was accepted".to_owned(),
+                ),
+                FailureKind::Load => (
+                    not_loaded,
+                    format!("The {what} that were built can't be loaded"),
+                ),
+                FailureKind::Build => (
+                    not_built,
+                    format!("The {what} on screen are the last ones that built"),
+                ),
+            };
+            (text.to_owned(), status::BAD, hover)
+        }
+        HotPhase::Stopped { why } => (
+            "Not watching".to_owned(),
             status::BAD,
-            "The scenes on screen are the last ones that built".to_owned(),
+            format!("Editing the {what} doesn't rebuild them: {why}"),
         ),
-        HotPhase::Stopped { why } => ("Not watching".to_owned(), status::BAD, why.clone()),
     };
     HotChip {
         text,
@@ -1102,35 +1442,39 @@ fn hot_chip(phase: &HotPhase) -> HotChip {
     }
 }
 
-/// The bar over the canvas while a build is failing, and the report a click on it opens.
+/// The bar over the canvas while a build is failing,
+/// and the report a click on it opens.
+///
 /// `open` is the shell's, so the report survives a frame; a build that comes out shuts it.
-pub(crate) fn render_build_bar(ui: &mut egui::Ui, hot: &HotStatus, open: &mut bool) {
+///
+/// Whether a restart was asked for: it is offered
+/// where it would help, if the window `can_restart`.
+pub(crate) fn render_build_bar(
+    ui: &mut egui::Ui,
+    hot: &HotStatus,
+    open: &mut bool,
+    can_restart: bool,
+) -> bool {
     let failures = hot.failures();
     if failures.is_empty() {
         *open = false;
-        return;
+        return false;
     }
+    let restarts = can_restart && failures.iter().any(|failure| failure.needs_restart());
 
-    let bar = egui::Frame::NONE
-        .fill(BAR_BG)
-        .inner_margin(egui::Margin::symmetric(8, 3))
-        .show(ui, |ui| {
-            ui.horizontal(|ui| {
-                ui.label(
-                    egui::RichText::new(headline(&failures))
-                        .color(status::BAD)
-                        .strong(),
-                );
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.label(
-                        egui::RichText::new("Click for what the build said")
-                            .color(crate::theme::text::FAINT),
-                    );
-                });
-            });
-        })
-        .response
-        .interact(egui::Sense::click());
+    // Sensed by the `Ui` itself, which is under
+    // the button, rather than over it.
+    let sense = egui::UiBuilder::new().sense(egui::Sense::click());
+    let bar = ui.scope_builder(sense, |ui| {
+        ui.style_mut().interaction.selectable_labels = false;
+        let frame = egui::Frame::NONE
+            .fill(BAR_BG)
+            .inner_margin(egui::Margin::symmetric(8, 3));
+        frame
+            .show(ui, |ui| render_bar(ui, &failures, restarts))
+            .inner
+    });
+    let (bar, restart) = (bar.response, bar.inner);
     if bar.hovered() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
@@ -1150,26 +1494,66 @@ pub(crate) fn render_build_bar(ui: &mut egui::Ui, hot: &HotStatus, open: &mut bo
             *open = false;
         }
     }
+    restart
 }
 
-/// What the bar says: the count where the messages carry one, and the fact where they do not.
+/// What is in the bar, and whether its restart was asked for.
+fn render_bar(ui: &mut egui::Ui, failures: &[Arc<BuildFailure>], restarts: bool) -> bool {
+    let row = ui.horizontal(|ui| {
+        let headline = egui::RichText::new(headline(failures));
+        ui.label(headline.color(status::BAD).strong());
+        let from_the_right = egui::Layout::right_to_left(egui::Align::Center);
+        let right = ui.with_layout(from_the_right, |ui| {
+            let restart = restarts
+                && ui
+                    .small_button("Restart gallery")
+                    .on_hover_cursor(egui::CursorIcon::PointingHand)
+                    .on_hover_text("Opens on this scene and its knobs")
+                    .clicked();
+            let what = match worst(failures) {
+                FailureKind::Build => "Click for what the build said",
+                _ => "Click for why",
+            };
+            ui.label(egui::RichText::new(what).color(crate::theme::text::FAINT));
+            restart
+        });
+        right.inner
+    });
+    row.inner
+}
+
+/// What of the `failures` the others are told under.
+fn worst(failures: &[Arc<BuildFailure>]) -> FailureKind {
+    let kinds = failures.iter().map(|failure| failure.kind);
+    kinds.max().unwrap_or_default()
+}
+
+/// What the bar says: the count where the messages
+/// carry one, and the fact where they do not.
 fn headline(failures: &[Arc<BuildFailure>]) -> String {
-    match failures.iter().map(|failure| failure.errors).sum() {
-        0 => "Build failed".to_owned(),
-        1 => "Build failed — 1 error".to_owned(),
-        errors => format!("Build failed — {errors} errors"),
+    let errors = failures.iter().map(|failure| failure.errors).sum();
+    match (worst(failures), errors) {
+        (FailureKind::Restart, _) => "Restart needed".to_owned(),
+        (FailureKind::Config, _) => "Config refused".to_owned(),
+        (FailureKind::Load, _) => "Load failed".to_owned(),
+        (FailureKind::Build, 0) => "Build failed".to_owned(),
+        (FailureKind::Build, 1) => "Build failed — 1 error".to_owned(),
+        (FailureKind::Build, errors) => format!("Build failed — {errors} errors"),
     }
 }
 
 /// The whole of what the build said, each message in the colour of what it weighs.
-/// Titled by what the bar promised rather than restating it — the bar is right behind, dimmed.
+/// Titled by what the bar promised rather than
+/// restating it — the bar is right behind, dimmed.
 pub(crate) fn render_build_report(ui: &mut egui::Ui, failures: &[Arc<BuildFailure>]) {
+    let title = match worst(failures) {
+        FailureKind::Restart => "Why a restart is needed",
+        FailureKind::Config => "Why the config is refused",
+        FailureKind::Load => "Why it can't be loaded",
+        FailureKind::Build => "What the build said",
+    };
     ui.horizontal(|ui| {
-        ui.label(
-            egui::RichText::new("What the build said")
-                .color(status::BAD)
-                .strong(),
-        );
+        ui.label(egui::RichText::new(title).color(status::BAD).strong());
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             if ui
                 .button("Close")
@@ -1201,6 +1585,8 @@ pub(crate) fn render_build_report(ui: &mut egui::Ui, failures: &[Arc<BuildFailur
 #[cfg(test)]
 mod tests {
     use std::fs;
+
+    use notify::event::CreateKind;
 
     use super::*;
 
@@ -1325,6 +1711,9 @@ mod tests {
             "src/#button.rs#",
             "src/.button.rs.swp",
             "src/button.rs___jb_tmp___",
+            "src/4913",
+            "src/button.rsXkf2aQ.bck",
+            "ui/.idea/workspace.xml",
         ] {
             assert!(!rebuilds_for(Utf8Path::new(left)), "`{left}` is debris");
         }
@@ -1401,12 +1790,8 @@ mod tests {
     }
 
     /// A watcher with nothing building, as one is between rebuilds.
-    fn idle() -> SceneWatcher {
-        SceneWatcher {
-            building: BuildInFlight::default(),
-            stopped: Arc::new(AtomicBool::new(false)),
-            thread: Arc::new(Mutex::new(None)),
-        }
+    fn idle() -> HotWatcher {
+        HotWatcher::default()
     }
 
     fn event(kind: EventKind, path: &Utf8Path) -> notify::Result<notify::Event> {
@@ -1549,7 +1934,7 @@ mod tests {
     fn drive(
         events: &mpsc::Receiver<notify::Result<notify::Event>>,
         roots: &[WatchRoot],
-        watcher: &SceneWatcher,
+        watcher: &HotWatcher,
         rebuild: &mut dyn FnMut(),
     ) {
         WatchLoop {
@@ -1557,8 +1942,8 @@ mod tests {
             notify: &mut Recording::default(),
             roots,
             watcher,
-            hot: &HotStatus::new(),
-            rebuild,
+            hot: &HotStatus::new().scenes,
+            rebuild: &mut |_| rebuild(),
             // Long enough to gather what is already waiting, short enough to test.
             quiet: Duration::from_millis(20),
         }
@@ -1666,17 +2051,29 @@ mod tests {
         };
         let hot = HotStatus::opened(failures);
         let nothing: RebuildCommand = Box::new(|| None);
-        build(&nothing, &hot, &idle());
+        build(&nothing, &hot.scenes, &idle());
         assert_eq!(told(&hot), ["error[E0308]"], "nothing was built");
 
         let refused = Err("inotify watch limit reached".to_owned());
-        spawn(refused, stand_in("exit 0"), &hot);
-        assert!(matches!(hot.phase(), HotPhase::Stopped { .. }));
+        spawn_scenes(refused, stand_in("exit 0"), &hot.scenes);
+        assert!(matches!(hot.scenes.phase(), HotPhase::Stopped { .. }));
         assert_eq!(told(&hot), ["error[E0308]"], "nothing will be, either");
 
         let built = stand_in(&format!("echo '{}'", finished(true)));
-        build(&built, &hot, &idle());
+        build(&built, &hot.scenes, &idle());
         assert_eq!(told(&hot), [""; 0]);
+    }
+
+    #[test]
+    fn a_cargo_that_does_not_start_is_a_failed_build() {
+        let hot = HotStatus::new();
+        let missing: RebuildCommand = Box::new(|| Some(Command::new("/no/such/cargo")));
+        build(&missing, &hot.scenes, &idle());
+        let told = told(&hot);
+        assert!(
+            matches!(&told[..], [why] if why.starts_with("cargo did not start: ")),
+            "{told:?}"
+        );
     }
 
     #[test]
@@ -1692,7 +2089,7 @@ mod tests {
             ..BuildFailure::told("error[E0308]")
         };
         let hot = HotStatus::opened(Failures {
-            config: Some(BuildFailure::told("[kotlin] jdk")),
+            config: Some(BuildFailure::refused("[kotlin] jdk")),
             scenes: Some(scenes),
             kotlin: Some(BuildFailure::told("e: Dial.kt")),
             ..Failures::default()
@@ -1700,13 +2097,187 @@ mod tests {
         assert_eq!(told(&hot), ["[kotlin] jdk", "error[E0308]", "e: Dial.kt"]);
         assert_eq!(headline(&hot.failures()), "Build failed — 1 error");
 
-        hot.set(HotPhase::Watching);
+        hot.scenes.set(HotPhase::Watching);
         assert_eq!(told(&hot), ["[kotlin] jdk", "e: Dial.kt"]);
-        chip(&hot).get_by_label("Config refused");
-
-        hot.refuse_config(None);
-        assert_eq!(told(&hot), ["e: Dial.kt"]);
         chip(&hot).get_by_label("Kotlin failed");
+
+        hot.kotlin.set(HotPhase::Watching);
+        assert_eq!(told(&hot), ["[kotlin] jdk"]);
+        chip(&hot).get_by_label("Config refused");
+    }
+
+    #[test]
+    fn the_chip_shows_what_is_under_way_before_how_the_other_ended() {
+        let reloaded = || HotPhase::Reloaded {
+            at: Instant::now(),
+            took: Duration::from_secs(1),
+        };
+        let failed = || HotPhase::Failed(Arc::new(BuildFailure::told("why")));
+        let building = || HotPhase::Building {
+            since: Instant::now(),
+        };
+        let stopped = || HotPhase::Stopped {
+            why: "no file watcher".to_owned(),
+        };
+        for (scenes, kotlin, shown) in [
+            (HotPhase::Watching, building(), "Building"),
+            (reloaded(), building(), "Building"),
+            (failed(), building(), "Building"),
+            (building(), failed(), "Building"),
+            (failed(), reloaded(), "Reloaded"),
+            (reloaded(), failed(), "Reloaded"),
+            (stopped(), reloaded(), "Reloaded"),
+            (failed(), stopped(), "Not watching"),
+            (failed(), failed(), "Build failed"),
+            (HotPhase::Watching, failed(), "Kotlin failed"),
+            (HotPhase::Watching, reloaded(), "Reloaded"),
+        ] {
+            let hot = HotStatus::posed(scenes);
+            hot.kotlin.set(kotlin);
+            let text = hot.chip().1.text;
+            assert!(text.starts_with(shown), "{text}, not {shown}");
+        }
+        let hot = HotStatus::posed(failed());
+        hot.kotlin.set(reloaded());
+        let kotlin = "The composables on screen are as last edited";
+        assert_eq!(hot.chip().1.hover, kotlin, "and the scenes are not");
+
+        let hot = HotStatus::new();
+        hot.kotlin.set(building());
+        assert!(hot.is_moving(), "the seconds it counts have to be drawn");
+        hot.kotlin.set(stopped());
+        let kotlin = "Editing the composables doesn't rebuild them: no file watcher";
+        assert_eq!(hot.chip().1.hover, kotlin);
+        hot.scenes.set(stopped());
+        let scenes = "Editing the scenes doesn't rebuild them: no file watcher";
+        assert_eq!(hot.chip().1.hover, format!("{scenes}\n{kotlin}"));
+    }
+
+    #[test]
+    fn the_chip_names_what_the_bar_is_headed_by() {
+        let restart = || Some(BuildFailure::restart("Compose is now 1.14.0"));
+        let refused = || Some(BuildFailure::refused("[kotlin] jdk"));
+        let not_loaded = || Some(BuildFailure::not_loaded("undefined symbol"));
+        let not_built = || Some(BuildFailure::told("error[E0308]"));
+        // The config and the last build of each, and what can't be loaded.
+        for (scenes, kotlin, bar, chip) in [
+            (
+                [refused(), None, None],
+                [restart(), None, None],
+                "Config refused",
+                "Config refused",
+            ),
+            (
+                [refused(), None, not_loaded()],
+                [None, None, None],
+                "Load failed",
+                "Load failed",
+            ),
+            (
+                [refused(), None, not_loaded()],
+                [None, not_built(), None],
+                "Build failed",
+                "Kotlin failed",
+            ),
+            (
+                [None, None, None],
+                [restart(), None, not_loaded()],
+                "Load failed",
+                "Kotlin failed",
+            ),
+            (
+                [None, not_built(), None],
+                [None, not_built(), restart()],
+                "Build failed",
+                "Build failed",
+            ),
+        ] {
+            let opened = |[config, build, load]: [_; 3]| Rebuilds::opened(config, build, load);
+            let hot = HotStatus {
+                scenes: opened(scenes),
+                kotlin: opened(kotlin),
+            };
+            assert_eq!(headline(&hot.failures()), bar);
+            assert_eq!(hot.chip().1.text, chip, "as the bar says {bar}");
+        }
+    }
+
+    #[test]
+    fn the_bar_offers_a_restart_where_only_that_helps() {
+        use egui_kittest::kittest::Queryable as _;
+
+        let shown = |hot: &HotStatus, can_restart| {
+            let hot = hot.clone();
+            let bar = move |ui: &mut egui::Ui, (open, asked): &mut (bool, bool)| {
+                *asked |= render_build_bar(ui, &hot, open, can_restart);
+            };
+            egui_kittest::Harness::new_ui_state(bar, (false, false))
+        };
+        let label = "Restart gallery";
+        let hot = HotStatus::new();
+        let why = BuildFailure::restart("The module's libraries changed");
+        hot.kotlin.config_waits(Some(why));
+        assert_eq!(hot.chip().1.text, "Restart needed");
+        assert!(shown(&hot, false).query_by_label(label).is_none());
+
+        let mut bar = shown(&hot, true);
+        bar.get_by_label("Restart needed").click();
+        bar.run();
+        assert_eq!(*bar.state(), (true, false), "the bar opens the report");
+        bar.get_by_label("Close").click();
+        bar.run();
+        bar.get_by_label(label).click();
+        bar.run();
+        assert_eq!(*bar.state(), (false, true), "and its button does not");
+
+        hot.scenes
+            .set(HotPhase::Failed(Arc::new(BuildFailure::told("error"))));
+        assert_eq!(headline(&hot.failures()), "Build failed");
+        assert!(shown(&hot, true).query_by_label(label).is_some());
+        hot.kotlin.config_waits(None);
+        assert!(shown(&hot, true).query_by_label(label).is_none());
+    }
+
+    #[test]
+    fn a_build_is_asked_for_with_nothing_edited() {
+        let root = tree("asked", &["src/Dial.kt"]);
+        let watching = Watching::of(std::slice::from_ref(&root));
+        let (tx, rx) = mpsc::channel();
+        let hot = HotStatus::new();
+        let watcher = spawn(watching, &hot.kotlin, move |_, by_hand| {
+            _ = tx.send(by_hand);
+        });
+        assert!(watcher.is_running());
+        let next = || rx.recv_timeout(Duration::from_secs(10)).expect("a build");
+        watcher.rebuild();
+        assert!(next(), "by hand");
+        fs::write(root.join("src/Dial.kt"), "edited").expect("written");
+        assert!(!next(), "for the edit");
+        watcher.stop_and_join();
+
+        let refused = Err("inotify watch limit reached".to_owned());
+        let watcher = spawn(refused, &hot.kotlin, |_, _| {});
+        assert!(!watcher.is_running(), "there is nobody to ask");
+    }
+
+    #[test]
+    fn what_only_gradle_builds_is_no_edit_of_the_scenes() {
+        let files = ["ui/src/Dial.kt", "ui/src/dial.svg", "src/Dial.kt"];
+        let root = tree("kotlin", &files);
+        let edited = |file: &str, listed: &str| {
+            let watching = Watching::of(std::slice::from_ref(&root)).expect("watched");
+            let watching = watching.but_kotlin_of(&root.join("ui"), &[root.join(listed)]);
+            watching.rebuilds_for(&root.join(file))
+        };
+        assert!(!edited("ui/src/Dial.kt", "shared"));
+        assert!(edited("ui/src/dial.svg", "shared"), "a scene can draw it");
+        assert!(edited("src/Dial.kt", "shared"), "it is another's");
+        assert!(
+            edited("ui/src/Dial.kt", "ui/src/Dial.kt"),
+            "a scene reads it"
+        );
+        assert!(!edited("ui/src/Knob.kt", "ui/src/Dial.kt"));
+        assert!(!edited("ui/src/Dial.kt", ""), "it isn't listed by itself");
     }
 
     #[test]
@@ -1714,10 +2285,10 @@ mod tests {
         use egui_kittest::kittest::Queryable as _;
 
         let hot = HotStatus::new();
-        hot.set(HotPhase::Swapping {
+        hot.scenes.set(HotPhase::Swapping {
             since: Instant::now(),
         });
-        hot.not_loaded("undefined symbol".to_owned());
+        hot.scenes.not_loaded("undefined symbol".to_owned());
         assert_eq!(told(&hot), ["undefined symbol"]);
         let shown = hot.clone();
         let chip = egui_kittest::Harness::new_ui(move |ui| {
@@ -1726,9 +2297,9 @@ mod tests {
         chip.get_by_label("Load failed");
 
         // As a build that had nothing to compile comes out.
-        hot.set(HotPhase::Watching);
+        hot.scenes.set(HotPhase::Watching);
         assert_eq!(told(&hot), ["undefined symbol"]);
-        hot.swapped(SystemTime::now());
+        hot.scenes.swapped(SystemTime::now());
         assert_eq!(told(&hot), [""; 0]);
     }
 
@@ -1745,23 +2316,24 @@ mod tests {
         ];
         for phase in under_way {
             let hot = HotStatus::posed(phase.clone());
-            hot.not_loaded("undefined symbol".to_owned());
-            assert_eq!(hot.phase(), phase, "though it didn't load");
-            hot.swapped(SystemTime::now());
-            assert_eq!(hot.phase(), phase, "though it did");
+            hot.scenes.not_loaded("undefined symbol".to_owned());
+            assert_eq!(hot.scenes.phase(), phase, "though it didn't load");
+            hot.scenes.swapped(SystemTime::now());
+            assert_eq!(hot.scenes.phase(), phase, "though it did");
             assert_eq!(told(&hot), [""; 0]);
         }
 
         let earlier = SystemTime::now();
         let hot = HotStatus::failing(1, "error[E0308]");
-        hot.swapped(earlier);
+        hot.scenes.swapped(earlier);
         assert_eq!(told(&hot), ["error[E0308]"]);
-        assert!(matches!(hot.phase(), HotPhase::Failed(_)));
+        assert!(matches!(hot.scenes.phase(), HotPhase::Failed(_)));
 
         // A `cargo build` by hand, of what the failed one couldn't.
-        hot.swapped(SystemTime::now() + Duration::from_secs(1));
+        hot.scenes
+            .swapped(SystemTime::now() + Duration::from_secs(1));
         assert_eq!(told(&hot), [""; 0]);
-        assert!(matches!(hot.phase(), HotPhase::Reloaded { .. }));
+        assert!(matches!(hot.scenes.phase(), HotPhase::Reloaded { .. }));
     }
 
     #[test]
@@ -1775,19 +2347,143 @@ mod tests {
             _ = tx.send(());
             None
         });
-        let watcher = spawn(Ok(watching), rebuild, &HotStatus::new());
+        let watcher = spawn_scenes(Ok(watching), rebuild, &HotStatus::new().scenes);
         rx.recv_timeout(Duration::from_secs(10)).expect("a rebuild");
         watcher.stop_and_join();
     }
 
     #[test]
+    fn an_edit_in_a_directory_that_turned_up_since_is_built() {
+        let root = tree("turned-up", &["src/button.rs"]);
+        let elsewhere = tree("elsewhere", &["dial.rs"]);
+        let (watcher, builds) = watched(&root);
+
+        let (made, moved) = (root.join("made"), root.join("moved"));
+        fs::create_dir(&made).expect("made");
+        builds("the one made");
+        fs::write(made.join("dial.rs"), "// source").expect("written");
+        builds("what is in it");
+
+        fs::rename(elsewhere, &moved).expect("moved");
+        builds("the one moved here");
+        fs::write(moved.join("dial.rs"), "// edited").expect("written");
+        builds("what is in that");
+        watcher.stop_and_join();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_edit_in_a_directory_linked_to_since_is_built() {
+        let root = tree("linked-to", &["src/button.rs"]);
+        let elsewhere = tree("linked-from", &["dial.rs"]);
+        let (watcher, builds) = watched(&root);
+
+        std::os::unix::fs::symlink(&elsewhere, root.join("linked")).expect("a link");
+        builds("the link");
+        fs::write(elsewhere.join("dial.rs"), "// edited").expect("written");
+        builds("what is in it");
+        watcher.stop_and_join();
+    }
+
+    /// A real watcher of `path`, and what waits for the builds of all it has
+    /// heard of so far. That panics when there is none, naming what it was for.
+    fn watched(path: &Utf8Path) -> (HotWatcher, impl Fn(&str)) {
+        let (tx, rx) = mpsc::channel();
+        let rebuild: RebuildCommand = Box::new(move || {
+            _ = tx.send(());
+            None
+        });
+        let watching = Watching::of(&[path.to_owned()]);
+        let watcher = spawn_scenes(watching, rebuild, &HotStatus::new().scenes);
+        let builds = move |what: &str| {
+            let built = rx.recv_timeout(Duration::from_secs(10));
+            built.unwrap_or_else(|_| panic!("no build for {what}"));
+            while rx.recv_timeout(QUIET * 3 / 2).is_ok() {}
+        };
+        (watcher, builds)
+    }
+
+    #[test]
     fn what_gradle_writes_is_not_an_edit_to_rebuild_for() {
-        let root = tree("gradle", &["ui/build.gradle.kts", "src/build/mod.rs"]);
-        for written in ["ui/build/classes/Dial.class", "ui/.gradle/x", ".kotlin/x"] {
+        let sources = [
+            "ui/settings.gradle.kts",
+            "ui/catalog/build.gradle.kts",
+            "src/build/mod.rs",
+        ];
+        let root = tree("gradle", &sources);
+        for written in [
+            "ui/catalog/build/classes/Dial.class",
+            "ui/build/reports/problems/problems-report.html",
+            "ui/.gradle/x",
+            ".kotlin/x",
+        ] {
             assert!(!rebuilds_for(&root.join(written)), "{written}");
         }
-        for source in ["ui/build.gradle.kts", "src/build/mod.rs"] {
+        for source in sources {
             assert!(rebuilds_for(&root.join(source)), "{source}");
+        }
+    }
+
+    #[test]
+    fn what_is_an_edit_with_gradles_home_set_fixture() {
+        let Ok(root) = std::env::var("GALLERY_TEST_WATCHED") else {
+            return;
+        };
+        let root = Utf8PathBuf::from(root);
+        let watching = Watching::of(std::slice::from_ref(&root)).expect("watched");
+        let mut edits = vec!["src/button.rs", "cache/gradle/profile"];
+        edits.retain(|file| watching.rebuilds_for(&root.join(file)));
+        let children = watching.roots.iter().filter(|watched| watched.dir != root);
+        let mut children: Vec<_> = children.filter_map(|child| child.dir.file_name()).collect();
+        children.sort_unstable();
+        let said = format!("{} in {}", edits.join(" "), children.join(" "));
+        fs::write(root.join("edits"), said).expect("written");
+    }
+
+    #[test]
+    fn what_gradle_keeps_for_every_project_is_not_an_edit() {
+        let fixture = "watch::tests::what_is_an_edit_with_gradles_home_set_fixture";
+        let edits = |root: &Utf8Path, home: &Utf8Path| {
+            let ran = Command::new(std::env::current_exe().expect("test executable"))
+                .args(["--exact", fixture])
+                .env("GALLERY_TEST_WATCHED", root)
+                .env("GRADLE_USER_HOME", home)
+                .output()
+                .expect("the fixture");
+            assert!(ran.status.success(), "{ran:?}");
+            let edits = root.join("edits");
+            let said = fs::read_to_string(&edits).unwrap_or_else(|_| panic!("no `{fixture}`"));
+            fs::remove_file(edits).expect("removed");
+            said
+        };
+        let source = "src/button.rs in cache src";
+        let both = "src/button.rs cache/gradle/profile in cache src";
+
+        let root = tree("gradles-home", &["src/button.rs", "cache/gradle/profile"]);
+        let home = root.join("cache/gradle");
+        assert_eq!(edits(&root, &home), source);
+        assert_eq!(edits(&root, &root), both, "the crate is in it");
+        assert_eq!(edits(&root, "".into()), both, "it is set to nothing");
+        let child = edits(&root, &root.join("cache"));
+        assert_eq!(child, "src/button.rs in src", "none of it is watched");
+
+        #[cfg(unix)]
+        {
+            let linked = |to: &Utf8Path, from: &Utf8Path| {
+                let _ = fs::remove_file(from);
+                std::os::unix::fs::symlink(to, from).expect("a link");
+            };
+            let link = root.with_file_name("gallery-watch-gradles-home-link");
+            linked(&root, &link);
+            assert_eq!(edits(&link, &home), source, "the crate by a link");
+            fs::remove_dir_all(&home).expect("removed");
+            let home = link.join("cache/gradle");
+            assert_eq!(edits(&root, &home), source, "before the first build");
+
+            let disk = tree("gradles-disk", &["gradle/profile"]);
+            fs::remove_dir_all(root.join("cache")).expect("removed");
+            linked(&disk, &root.join("cache"));
+            assert_eq!(edits(&root, &home), source, "a link on the way to it");
         }
     }
 
@@ -1798,11 +2494,11 @@ mod tests {
         let said = record("error", true, "error[E0308]: mismatched types\n");
         build(
             &stand_in(&format!("printf '%s\\n' '{said}' '{}'", finished(false))),
-            &hot,
+            &hot.scenes,
             &idle(),
         );
 
-        let failure = failure(hot.phase());
+        let failure = failure(hot.scenes.phase());
         assert_eq!(headline(&hot.failures()), "Build failed — 1 error");
         assert!(failure.messages[0].text.contains("mismatched types"));
 
@@ -1813,11 +2509,11 @@ mod tests {
                 artifact(false),
                 finished(true)
             )),
-            &hot,
+            &hot.scenes,
             &idle(),
         );
         assert!(
-            matches!(hot.phase(), HotPhase::Swapping { .. }),
+            matches!(hot.scenes.phase(), HotPhase::Swapping { .. }),
             "a build that came out waits for the dylib to be mapped"
         );
     }
@@ -1828,11 +2524,11 @@ mod tests {
         let hot = HotStatus::new();
         build(
             &stand_in("printf '%s\\n' 'error: failed to parse manifest' >&2; exit 101"),
-            &hot,
+            &hot.scenes,
             &idle(),
         );
 
-        let failure = failure(hot.phase());
+        let failure = failure(hot.scenes.phase());
         assert!(
             failure.messages[0]
                 .text
@@ -1848,7 +2544,7 @@ mod tests {
         let hot = HotStatus::new();
         let watcher = idle();
         let (done, ended) = mpsc::channel();
-        let (building, reporting) = (watcher.clone(), hot.clone());
+        let (building, reporting) = (watcher.clone(), hot.scenes.clone());
         thread::spawn(move || {
             build(&stand_in("sleep 30"), &reporting, &building);
             let _ = done.send(());
@@ -1863,28 +2559,30 @@ mod tests {
             "a stopped build ends with the process it started, rather than being waited out",
         );
         assert!(
-            !matches!(hot.phase(), HotPhase::Failed(_)),
+            !matches!(hot.scenes.phase(), HotPhase::Failed(_)),
             "a build stopped on the way out is not a failure to report"
         );
     }
 
     #[cfg(unix)]
     #[test]
-    fn a_build_that_starts_as_the_watcher_stops_is_taken_down_too() {
-        let watcher = idle();
+    fn no_build_starts_once_the_watcher_is_stopped() {
+        let dir = tempfile::tempdir().expect("a directory");
+        let ran = dir.path().join("ran");
+        let script = format!("touch '{}'", ran.display());
+        let (hot, watcher) = (HotStatus::new(), idle());
         watcher.stop();
-        let (done, ended) = mpsc::channel();
-        thread::spawn(move || {
-            build(&stand_in("sleep 30"), &HotStatus::new(), &watcher);
-            let _ = done.send(());
-        });
-        ended
-            .recv_timeout(Duration::from_secs(10))
-            .expect("closing a window waits for this thread");
+        build(&stand_in(&script), &hot.scenes, &watcher);
+        assert!(!ran.exists());
+        let phase = hot.scenes.phase();
+        assert!(!matches!(phase, HotPhase::Stopped { .. }), "{phase:?}");
+
+        build(&stand_in(&script), &hot.scenes, &idle());
+        assert!(ran.exists(), "it does until then");
     }
 
     /// Wait for the build to have a child of its own to stop, and give up rather than spin forever.
-    fn under_way(watcher: &SceneWatcher) {
+    fn under_way(watcher: &HotWatcher) {
         for _ in 0..500 {
             if watcher
                 .building
@@ -1906,7 +2604,7 @@ mod tests {
     #[test]
     fn stopping_does_not_wait_on_a_build_that_has_gone_quiet() {
         let watcher = idle();
-        let (building, reporting) = (watcher.clone(), HotStatus::new());
+        let (building, reporting) = (watcher.clone(), HotStatus::new().scenes);
         thread::spawn(move || build(&stand_in("exec >&- 2>&-; sleep 5"), &reporting, &building));
         // Waited out rather than polled for: the reading is over as soon as it starts,
         // so the build holds its child for a moment too short to catch, and what this needs
@@ -1925,9 +2623,51 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn a_build_as_gallery_ends_itself_fixture() {
+        let Some(pid) = std::env::var_os("GALLERY_TEST_PID") else {
+            return;
+        };
+        let script = format!("echo $$ > '{}'; exec sleep 60", pid.display());
+        let scenes = HotStatus::new().scenes;
+        let watcher = spawn_scenes(Watching::of(&[]), stand_in(&script), &scenes);
+        watcher.rebuild();
+        while !fs::read_to_string(&pid).is_ok_and(|pid| pid.ends_with('\n')) {
+            thread::sleep(Duration::from_millis(10));
+        }
+        crate::kotlin::end(7);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_build_does_not_outlive_a_gallery_that_ends_itself() {
+        let dir = tempfile::tempdir().expect("a directory");
+        let pid = dir.path().join("pid");
+        let fixture = "watch::tests::a_build_as_gallery_ends_itself_fixture";
+        let ended = Command::new(std::env::current_exe().expect("test executable"))
+            .args(["--exact", fixture])
+            .env("GALLERY_TEST_PID", &pid)
+            .status()
+            .expect("the fixture");
+        assert_eq!(ended.code(), Some(7), "no `{fixture}`");
+
+        let pid = fs::read_to_string(pid).expect("the build's");
+        let began = Instant::now();
+        let runs = || {
+            let asked = Command::new("kill").args(["-0", pid.trim()]).output();
+            asked.expect("`kill`").status.success()
+        };
+        while runs() {
+            assert!(began.elapsed() < Duration::from_secs(10), "it goes on");
+            thread::sleep(Duration::from_millis(10));
+        }
+    }
+
     #[test]
     fn orderly_shutdown_joins_an_idle_watcher() {
-        let watcher = spawn(Watching::of(&[]), stand_in("exit 0"), &HotStatus::new());
+        let scenes = HotStatus::new().scenes;
+        let watcher = spawn_scenes(Watching::of(&[]), stand_in("exit 0"), &scenes);
 
         watcher.stop_and_join();
 
@@ -2188,7 +2928,7 @@ mod tests {
                 let hot = hot.clone();
                 let (send, receive) = mpsc::channel();
                 let worker = thread::spawn(move || {
-                    hot.set(phase);
+                    hot.scenes.set(phase);
                     send.send(()).unwrap();
                 });
                 assert!(
@@ -2213,42 +2953,59 @@ mod tests {
         // Something did compile and the dylib was rewritten, but it came to the same bytes:
         // the reloader hashes it, finds what it already has, and no reload follows.
         let hot = HotStatus::new();
-        hot.set(HotPhase::Swapping {
+        hot.scenes.set(HotPhase::Swapping {
             since: Instant::now() - SWAP_WAIT,
         });
 
         hot.settle();
 
         assert_eq!(
-            hot.phase(),
+            hot.scenes.phase(),
             HotPhase::Watching,
             "rather than waited on forever"
         );
     }
 
     #[test]
-    fn a_reload_is_timed_from_the_build_that_produced_it_and_lapses_on_its_own() {
+    fn a_reload_is_timed_from_the_edit_or_a_build_by_hand_and_lapses_on_its_own() {
+        const STEP: Duration = Duration::from_millis(30);
         let hot = HotStatus::new();
-        hot.set(HotPhase::Swapping {
-            since: Instant::now() - Duration::from_millis(200),
-        });
-        hot.swapped(SystemTime::now());
-
-        let HotPhase::Reloaded { took, .. } = hot.phase() else {
-            panic!("swapping in the dylib is what reloaded means")
+        let reload = |phases: &[fn() -> HotPhase]| {
+            for phase in phases {
+                hot.scenes.set(phase());
+                thread::sleep(STEP);
+            }
+            hot.scenes.swapped(SystemTime::now());
+            let HotPhase::Reloaded { took, .. } = hot.scenes.phase() else {
+                panic!("swapping in the dylib is what reloaded means")
+            };
+            took
         };
-        assert!(took >= Duration::from_millis(200), "timed from the build");
+        let changed = || HotPhase::Changed;
+        let building = || HotPhase::Building {
+            since: Instant::now(),
+        };
+        let swapping = || HotPhase::Swapping {
+            since: Instant::now(),
+        };
+        // Said again while the edits go on.
+        let took = reload(&[changed, changed, building, swapping]);
+        assert!(took >= STEP * 4, "{took:?} from the edit");
+        let began = Instant::now();
+        let took = reload(&[building, swapping]);
+        assert!(took >= STEP * 2, "{took:?} from the build");
+        assert!(took <= began.elapsed(), "and not from the edit before");
 
         hot.settle();
         assert!(hot.is_moving(), "shown for a while first");
 
-        hot.set(HotPhase::Reloaded {
+        hot.scenes.set(HotPhase::Reloaded {
             at: Instant::now() - LINGER,
             took,
         });
         hot.settle();
         assert_eq!(
-            hot.phase(),
+            hot.scenes.phase(),
             HotPhase::Watching,
             "and lapses once it is read"
         );
@@ -2258,8 +3015,8 @@ mod tests {
     fn a_swap_gallery_did_not_build_is_still_a_reload() {
         // A bare `cargo build` in another terminal writes the same dylib.
         let hot = HotStatus::new();
-        hot.swapped(SystemTime::now());
-        assert!(matches!(hot.phase(), HotPhase::Reloaded { .. }));
+        hot.scenes.swapped(SystemTime::now());
+        assert_eq!(hot.chip().1.text, "Reloaded", "it took no time to tell");
     }
 
     #[test]
@@ -2278,15 +3035,18 @@ mod tests {
                 took: Duration::from_millis(1_800),
             },
             HotPhase::Failed(Arc::new(BuildFailure {
-                messages: Vec::new(),
                 errors: 2,
+                ..BuildFailure::default()
             })),
             HotPhase::Stopped {
                 why: "no file watcher".to_owned(),
             },
         ];
-        for phase in phases {
-            let chip = hot_chip(&phase);
+        for (phase, of) in phases
+            .into_iter()
+            .flat_map(|phase| [(phase.clone(), Half::Scenes), (phase, Half::Kotlin)])
+        {
+            let chip = hot_chip(&phase, of);
             assert!(!chip.hover.is_empty(), "{phase:?} says more on hover");
             assert!(
                 chip.text.starts_with(char::is_uppercase),
@@ -2305,10 +3065,13 @@ mod tests {
             );
         }
         assert_eq!(
-            hot_chip(&HotPhase::Reloaded {
-                at: Instant::now(),
-                took: Duration::from_millis(1_800),
-            })
+            hot_chip(
+                &HotPhase::Reloaded {
+                    at: Instant::now(),
+                    took: Duration::from_millis(1_800),
+                },
+                Half::Scenes
+            )
             .text,
             "Reloaded · 1.8s",
             "a reload says how long it took, not when it was"

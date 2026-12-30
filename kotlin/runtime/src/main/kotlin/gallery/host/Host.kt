@@ -14,6 +14,7 @@ import org.jetbrains.skia.DirectContext
 import org.jetbrains.skia.GLAssembledInterface
 import org.jetbrains.skia.makeGLWithInterface
 import org.jetbrains.skiko.ExperimentalSkikoApi
+import java.io.File
 import java.io.PrintStream
 
 // The least Skia takes. wgpu can have opened
@@ -37,11 +38,18 @@ private val libraries =
         "sun.",
     )
 
-private val embeds: Map<String, Embedded> by lazy {
-    val facades = System.getProperty("gallery.facades").split(',').filter { it.isNotEmpty() }
-    facades.flatMap { embedsIn(Class.forName(it)) }.associateBy { it.id }
-}
+// The directories and jars of the build that gallery started on.
+internal val startedOn = listed("gallery.own", File.pathSeparator)
+
+// The build of the catalog's module that is drawn:
+// the one gallery started on, until the first `Reload`.
+private var module: Module? = null
 private val stages = HashMap<UInt, Stage>()
+
+private fun module(): Module = module ?: firstModule().also { module = it }
+
+internal fun listed(property: String, separator: String): List<String> =
+    System.getProperty(property).orEmpty().split(separator).filter { it.isNotEmpty() }
 
 // Kotlin's stdout: stderr, as a headless run's
 // stdout lists the files it wrote.
@@ -58,6 +66,9 @@ private object Stdout : PrintStream(System.err, true) {
 
 // Ask gallery for another frame of its window, from any thread.
 internal external fun wake()
+
+// What a stage calls for that: tests have no gallery to ask.
+internal var waking: () -> Unit = ::wake
 
 internal fun start(sans: ByteArray, mono: ByteArray): ByteArray = answering {
     System.setOut(Stdout)
@@ -103,13 +114,12 @@ internal fun lendVulkan(
 }
 
 internal fun handle(request: ByteArray, memory: Long): ByteArray = answering {
-    // Compose loads images and fonts with it,
-    // and a thread that Java didn't start has none.
-    val thread = Thread.currentThread()
-    if (thread.contextClassLoader == null) {
-        thread.contextClassLoader = Stage::class.java.classLoader
-    }
-    when (val asked = Json.decodeFromString(Request.serializer(), request.decodeToString())) {
+    val asked = Json.decodeFromString(Request.serializer(), request.decodeToString())
+    // Ahead of `module()`: the first may be one that can't be loaded.
+    if (asked is Request.Reload) module = Module(asked.content)
+    // Compose loads images and fonts with it.
+    Thread.currentThread().contextClassLoader = module().loader
+    when (asked) {
         is Request.Compose -> Reply.Composed(stage(asked.content).compose(asked.content))
         is Request.Paint -> {
             checkNotNull(stages[asked.content.stage]) { "no such stage was composed" }
@@ -124,6 +134,7 @@ internal fun handle(request: ByteArray, memory: Long): ByteArray = answering {
             warmUp()
             Reply.Done
         }
+        is Request.Reload -> Reply.Done
     }
 }
 
@@ -145,6 +156,7 @@ internal fun told(stuck: Throwable): ByteArray = encoded(failed(stuck))
 internal fun settle(): Boolean = Thread.interrupted()
 
 private fun stage(moment: Moment): Stage = stages.getOrPut(moment.stage) {
+    val embeds = module().embeds
     val embed =
         requireNotNull(embeds[moment.embed]) {
             val known =
@@ -155,7 +167,7 @@ private fun stage(moment: Moment): Stage = stages.getOrPut(moment.stage) {
                 }
             "nothing is marked `@Embed(\"${moment.embed}\")`; $known"
         }
-    Stage(embed, moment, ::wake)
+    Stage(embed, moment, waking)
 }
 
 private fun answering(answer: () -> Reply): ByteArray = try {
