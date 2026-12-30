@@ -29,6 +29,9 @@ Upgrading from 0.17: [docs/MIGRATING.md](docs/MIGRATING.md#from-017).
   `gallery.toml` that `--config` names, wherever it is, and a file of `hot_watch_paths` that turns up later.
 - **A folder made in a crate under `--hot`, or moved or linked into it**, beside its `src`, is watched like the others.
   Edits in it did nothing until gallery was started again.
+- **What `--hot` watches can go away and come back**, as when switching branches, by itself or with a folder it is in,
+  and be replaced or linked to elsewhere. Edits in it did nothing until gallery was started again, or counted for the
+  one that was moved away. On macOS, an edit in what a link led to before still starts a build.
 - **`--hot` says in the window** why `gallery.toml` is refused, why rebuilt scenes can't be loaded, and what cargo said
   of a failed build beside rustc's messages. The terminal had these at best.
 - **A failed build's error stays up under `--hot`** when the scenes of the build before it are loaded late, as in a

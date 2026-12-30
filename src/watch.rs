@@ -21,7 +21,7 @@ use std::{
 
 use camino::{Utf8Path, Utf8PathBuf};
 use gallery_build::canonical;
-use notify::{EventKind, RecursiveMode, Watcher as _, event::ModifyKind};
+use notify::{EventKind, RecursiveMode, event::ModifyKind};
 use process_wrap::std::{ChildWrapper, CommandWrap};
 
 use crate::theme::status;
@@ -516,11 +516,10 @@ impl Watching {
         let (tx, events) = mpsc::channel();
         let mut notify =
             notify::recommended_watcher(tx).map_err(|e| format!("no file watcher: {e}"))?;
-        let roots = watch_roots(paths);
+        let roots: Vec<_> = paths.iter().map(|path| WatchRoot::of(path)).collect();
         for root in &roots {
-            notify
-                .watch(root.dir.as_std_path(), root.mode)
-                .map_err(|e| format!("cannot watch `{}`: {e}", root.dir))?;
+            root.watch(&roots, &mut notify)
+                .map_err(|e| format!("cannot watch `{}`: {e}", root.path))?;
         }
         Ok(Self {
             events,
@@ -751,14 +750,13 @@ impl<W: notify::Watcher> WatchLoop<'_, W> {
     }
 }
 
-/// Whether one event is an edit to rebuild for, and where a directory
-/// that has just appeared under a root starts being watched
-/// — [`watch_roots`] watches a root shallowly, so edits inside
-/// a new one would otherwise go unheard.
-fn edit_landed(
+/// Whether one event is an edit to rebuild for, and where
+/// what has just appeared starts being watched: a root that was gone,
+/// or a directory in one, which is itself watched shallowly.
+fn edit_landed<W: notify::Watcher>(
     event: notify::Result<notify::Event>,
     roots: &[WatchRoot],
-    notify: &mut impl notify::Watcher,
+    notify: &mut W,
 ) -> bool {
     // An overflowed queue arrives as an error;
     // rebuilding on one would answer a flood
@@ -780,34 +778,51 @@ fn edit_landed(
     ) {
         return false;
     }
-    let edits: Vec<&Utf8Path> = event
+    let came_or_went = matches!(
+        event.kind,
+        EventKind::Create(_) | EventKind::Remove(_) | EventKind::Modify(ModifyKind::Name(_))
+    );
+    let mut edited = false;
+    let mut rewatched = false;
+    // Everything gallery builds from is named in UTF-8,
+    // so one that cannot be spelled is not one to rebuild for.
+    for path in event
         .paths
         .iter()
-        // Everything gallery builds from is named in UTF-8, so one
-        // that cannot be spelled is not one to rebuild for.
         .filter_map(|path| Utf8Path::from_path(path))
-        .filter(|path| is_edit(roots, path))
-        .collect();
-    if matches!(
-        event.kind,
-        EventKind::Create(_) | EventKind::Modify(ModifyKind::Name(_))
-    ) {
-        for edit in &edits {
-            let under_a_root = roots
-                .iter()
-                .any(|root| root.only.is_none() && Some(root.dir.as_path()) == edit.parent());
-            if !under_a_root || !edit.is_dir() {
+    {
+        let is_edit = is_edit(roots, path);
+        edited |= is_edit;
+        if !came_or_went {
+            continue;
+        }
+        for root in roots {
+            let watching = if root.path.starts_with(path) {
+                // The root itself, or a directory it is in.
+                edited = true;
+                root.watch(roots, notify)
+            } else if is_edit && path.parent() == Some(&root.path) && path.is_dir() {
+                watch(notify, path, RecursiveMode::Recursive)
+            } else {
                 continue;
-            }
-            match notify.watch(edit.as_std_path(), RecursiveMode::Recursive) {
-                Ok(()) => {}
-                // Gone again.
-                Err(e) if matches!(e.kind, notify::ErrorKind::PathNotFound) => {}
-                Err(e) => eprintln!("gallery: file watcher: {e}"),
+            };
+            rewatched = true;
+            if let Err(e) = watching {
+                eprintln!("gallery: file watcher: {e}");
             }
         }
     }
-    !edits.is_empty()
+    // For a new watch, notify starts its FSEvents stream again,
+    // and loses what was yet to say that another root went away:
+    // that has no event ID to resume from (`resume_id` in notify 9.0.1).
+    if rewatched && W::kind() == notify::WatcherKind::Fsevent {
+        for root in roots {
+            if let Err(e) = root.watch(roots, notify) {
+                eprintln!("gallery: file watcher: {e}");
+            }
+        }
+    }
+    edited
 }
 
 /// Whether what is watched has the `path`, and it is one to rebuild for.
@@ -815,34 +830,106 @@ fn is_edit(roots: &[WatchRoot], path: &Utf8Path) -> bool {
     roots.iter().any(|root| root.includes(path)) && rebuilds_for(path)
 }
 
-/// A directory to watch, and whether what lies under it is watched with it.
-struct WatchRoot {
-    dir: Utf8PathBuf,
+/// Watch `path`, unless it is gone by now.
+fn watch(
+    notify: &mut impl notify::Watcher,
+    path: &Utf8Path,
     mode: RecursiveMode,
-    only: Option<Utf8PathBuf>,
-    /// What is under it and not watched.
+) -> notify::Result<()> {
+    match notify.watch(path.as_std_path(), mode) {
+        Err(e) if matches!(e.kind, notify::ErrorKind::PathNotFound) => Ok(()),
+        watching => watching,
+    }
+}
+
+/// A file whose edits to hear of, or a directory
+/// and all that is in it. It can be gone for a while.
+struct WatchRoot {
+    path: Utf8PathBuf,
+    /// What is under it whose edits don't count.
     gradles: Option<Gradles>,
     gradle_home: Option<GradleHome>,
 }
 
 impl WatchRoot {
-    fn includes(&self, path: &Utf8Path) -> bool {
-        if let Some(only) = &self.only {
-            return path == only;
+    fn of(path: &Utf8Path) -> Self {
+        Self {
+            path: path.to_owned(),
+            gradles: None,
+            gradle_home: GradleHome::apart_from(path),
         }
+    }
+
+    fn includes(&self, path: &Utf8Path) -> bool {
         let (gradles, home) = (self.gradles.as_ref(), self.gradle_home.as_ref());
-        // At any depth, even where `mode` is shallow:
-        // a directory that turns up in `dir` gets a watch of its own.
-        path.starts_with(&self.dir)
+        path.starts_with(&self.path)
             && !gradles.is_some_and(|of| of.includes(path))
             && !home.is_some_and(|home| home.includes(path))
+    }
+
+    /// Watching a crate root recursively takes its `target/` with it
+    /// — a watch descriptor per directory and an event per file a build writes.
+    ///
+    /// So a directory is watched by itself, its children recursively,
+    /// minus any that is a build's, a repository or Gradle's home.
+    ///
+    /// One further down still costs churn, its events dropped
+    /// by [`is_edit`] rather than never arriving.
+    ///
+    /// # Errors
+    /// The first there is, with all watched that can be.
+    fn watch(&self, roots: &[Self], notify: &mut impl notify::Watcher) -> notify::Result<()> {
+        let above = self.watch_above(roots, notify);
+        if self.path.read_dir_utf8().is_err() {
+            // A file is heard of through its directory, and so is
+            // what is gone, but what a link leads to is elsewhere.
+            let link = self.path.is_symlink();
+            let link = link.then(|| watch(notify, &self.path, RecursiveMode::NonRecursive));
+            return above.and(link.unwrap_or(Ok(())));
+        }
+        // Where `above` failed, a directory
+        // is heard of all the same, until it is gone.
+        //
+        // Before its children are listed,
+        // to hear of one that turns up meanwhile.
+        let mut watching = watch(notify, &self.path, RecursiveMode::NonRecursive);
+        for child in self.path.read_dir_utf8().into_iter().flatten().flatten() {
+            let child = child.path();
+            if child.is_dir() && self.includes(child) && rebuilds_for(child) {
+                watching = watching.and(watch(notify, child, RecursiveMode::Recursive));
+            }
+        }
+        watching
+    }
+
+    /// Watch the directories it is in, to hear of what
+    /// takes it away, brings it back or replaces it.
+    ///
+    /// # Errors
+    /// When the one right above it can't be watched.
+    fn watch_above(&self, roots: &[Self], notify: &mut impl notify::Watcher) -> notify::Result<()> {
+        // FSEvents says so itself of a directory that is no link,
+        // and notify has room for about twenty paths there in all.
+        let is_told_of =
+            |path: &Utf8Path| cfg!(target_os = "macos") && path.is_dir() && !path.is_symlink();
+        let untold = self.path.ancestors().filter(|path| !is_told_of(path));
+        let mut above: Vec<_> = untold.filter_map(Utf8Path::parent).collect();
+        // Another root watches what is in it by itself, and maybe
+        // more than shallowly, which this would put an end to.
+        above.retain(|dir| !roots.iter().any(|root| root.includes(dir)));
+        // From the top: one that turns up meanwhile
+        // is heard of through the one it is in.
+        let mut watching = Ok(());
+        for dir in above.into_iter().rev() {
+            watching = watch(notify, dir, RecursiveMode::NonRecursive);
+        }
+        watching
     }
 }
 
 /// Gradle's user home, where `GRADLE_USER_HOME`
 /// puts it: every one of its builds writes there.
 /// The usual `~/.gradle` is [known by its name](gradle_output).
-#[derive(Clone)]
 struct GradleHome(Utf8PathBuf);
 
 impl GradleHome {
@@ -861,65 +948,7 @@ impl GradleHome {
 /// Whether `path` is under `dir`, and not in a home
 /// of Gradle's there, which isn't watched with it.
 pub(crate) fn covers(dir: &Utf8Path, path: &Utf8Path) -> bool {
-    let home = GradleHome::apart_from(dir);
-    path.starts_with(dir) && !home.is_some_and(|home| home.includes(path))
-}
-
-/// Watching a crate root recursively takes its `target/` with it — a watch descriptor
-/// per directory and an event per file a build writes. So a root is watched by itself,
-/// its children recursively, minus any that is a build's, a repository or Gradle's home.
-///
-/// One further down still costs churn, its events dropped
-/// by [`is_edit`] rather than never arriving.
-///
-/// Files are watched through their parent so atomic replacements
-/// remain observable, and so is what isn't there, to come back.
-fn watch_roots(paths: &[Utf8PathBuf]) -> Vec<WatchRoot> {
-    let mut roots = Vec::new();
-    for path in paths {
-        if !path.is_dir() {
-            let Some(parent) = path.parent().filter(|parent| parent.is_dir()) else {
-                continue;
-            };
-            roots.push(WatchRoot {
-                dir: parent.to_owned(),
-                mode: RecursiveMode::NonRecursive,
-                only: Some(path.clone()),
-                gradles: None,
-                gradle_home: None,
-            });
-            continue;
-        }
-        let dir = path.clone();
-        let Ok(entries) = dir.read_dir_utf8() else {
-            // Unreadable.
-            continue;
-        };
-        let gradle_home = GradleHome::apart_from(path);
-        for entry in entries.flatten() {
-            let child = entry.into_path();
-            let in_home = gradle_home
-                .as_ref()
-                .is_some_and(|home| home.includes(&child));
-            if child.is_dir() && rebuilds_for(&child) && !in_home {
-                roots.push(WatchRoot {
-                    dir: child,
-                    mode: RecursiveMode::Recursive,
-                    only: None,
-                    gradles: None,
-                    gradle_home: gradle_home.clone(),
-                });
-            }
-        }
-        roots.push(WatchRoot {
-            dir,
-            mode: RecursiveMode::NonRecursive,
-            only: None,
-            gradles: None,
-            gradle_home,
-        });
-    }
-    roots
+    WatchRoot::of(dir).includes(path)
 }
 
 /// Whether a changed path is one to rebuild for.
@@ -1590,6 +1619,9 @@ mod tests {
 
     use super::*;
 
+    #[cfg(unix)]
+    mod gone;
+
     /// A scratch tree of `files`, much as `gallery-build`'s own tests build one.
     fn tree(name: &str, files: &[&str]) -> Utf8PathBuf {
         let root = crate::test_support::temp_dir().join(format!("gallery-watch-{name}"));
@@ -1731,12 +1763,10 @@ mod tests {
                 ".git/HEAD",
             ],
         );
-        let watched = watch_roots(std::slice::from_ref(&root));
+        let watched = watched_for(&root);
         let at = |dir: &Utf8Path| {
-            watched
-                .iter()
-                .find(|root| root.dir == dir)
-                .map(|root| root.mode)
+            let mut found = watched.iter().filter(|(watched, _)| watched == dir);
+            found.next().map(|(_, mode)| *mode)
         };
 
         assert_eq!(
@@ -1753,30 +1783,68 @@ mod tests {
             assert_eq!(at(&root.join(skipped)), None, "`{skipped}` is not watched");
         }
 
-        let file = root.join("gallery.toml");
-        let watched = watch_roots(std::slice::from_ref(&file));
-        assert_eq!(watched.len(), 1);
         assert_eq!(
-            watched[0].dir, root,
+            watched_for(&root.join("gallery.toml")).last(),
+            Some(&(root, RecursiveMode::NonRecursive)),
             "an explicitly enrolled file watches its parent so replacing the file keeps working"
         );
-        assert_eq!(watched[0].mode, RecursiveMode::NonRecursive);
-        assert_eq!(watched[0].only.as_ref(), Some(&file));
+    }
+
+    #[test]
+    fn a_root_in_gradles_home_leaves_the_watches_of_the_one_around_it_be() {
+        let outer = tree(
+            "nested",
+            &["cache/data/dial.svg", "cache/gradle/demo/lib.rs"],
+        );
+        let home = outer.join("cache/gradle");
+        let roots = [
+            WatchRoot {
+                gradle_home: Some(GradleHome(home.clone())),
+                ..WatchRoot::of(&outer)
+            },
+            WatchRoot::of(&home.join("demo")),
+        ];
+        let mut notify = Recording::default();
+        for root in &roots {
+            root.watch(&roots, &mut notify).expect("watched");
+        }
+
+        let cache = outer.join("cache");
+        let modes = notify.0.iter().filter(|(dir, _)| *dir == cache);
+        let modes: Vec<_> = modes.map(|(_, mode)| *mode).collect();
+        assert_eq!(
+            modes,
+            [RecursiveMode::Recursive],
+            "a shallow one would replace it"
+        );
+        assert_eq!(
+            notify.0.iter().any(|(dir, _)| *dir == home),
+            cfg!(not(target_os = "macos")),
+            "FSEvents needs none above a directory"
+        );
+    }
+
+    /// What is asked to be watched for the edits of `path`.
+    fn watched_for(path: &Utf8Path) -> Vec<(Utf8PathBuf, RecursiveMode)> {
+        let mut notify = Recording::default();
+        let watching = WatchRoot::of(path).watch(&[], &mut notify);
+        watching.expect("watched");
+        notify.0
     }
 
     /// A watcher that records what it was asked to watch,
     /// so the loop can be driven without a kernel to raise events.
     #[derive(Default)]
-    struct Recording(Vec<Utf8PathBuf>);
+    struct Recording(Vec<(Utf8PathBuf, RecursiveMode)>);
 
     impl notify::Watcher for Recording {
         fn new<F: notify::EventHandler>(_: F, _: notify::Config) -> notify::Result<Self> {
             Ok(Self::default())
         }
 
-        fn watch(&mut self, path: &std::path::Path, _: RecursiveMode) -> notify::Result<()> {
-            self.0
-                .push(Utf8PathBuf::from_path_buf(path.to_owned()).expect("a UTF-8 path"));
+        fn watch(&mut self, path: &std::path::Path, mode: RecursiveMode) -> notify::Result<()> {
+            let path = Utf8PathBuf::from_path_buf(path.to_owned()).expect("a UTF-8 path");
+            self.0.push((path, mode));
             Ok(())
         }
 
@@ -1786,6 +1854,28 @@ mod tests {
 
         fn kind() -> notify::WatcherKind {
             notify::WatcherKind::NullWatcher
+        }
+    }
+
+    /// A [`Recording`] that passes for macOS's watcher.
+    #[derive(Default)]
+    struct FsEvents(Recording);
+
+    impl notify::Watcher for FsEvents {
+        fn new<F: notify::EventHandler>(_: F, _: notify::Config) -> notify::Result<Self> {
+            Ok(Self::default())
+        }
+
+        fn watch(&mut self, path: &std::path::Path, mode: RecursiveMode) -> notify::Result<()> {
+            self.0.watch(path, mode)
+        }
+
+        fn unwatch(&mut self, path: &std::path::Path) -> notify::Result<()> {
+            self.0.unwatch(path)
+        }
+
+        fn kind() -> notify::WatcherKind {
+            notify::WatcherKind::Fsevent
         }
     }
 
@@ -1815,7 +1905,7 @@ mod tests {
     fn an_explicit_file_rebuilds_without_enrolling_its_siblings() {
         let root = tree("explicit-file", &["palette.json", "notes.txt"]);
         let palette = root.join("palette.json");
-        let roots = watch_roots(std::slice::from_ref(&palette));
+        let roots = [WatchRoot::of(&palette)];
         let mut notify = Recording::default();
 
         assert!(edit_landed(edited(&palette), &roots, &mut notify));
@@ -1836,7 +1926,7 @@ mod tests {
         );
 
         let gone = root.join("gallery.toml");
-        let roots = watch_roots(std::slice::from_ref(&gone));
+        let roots = [WatchRoot::of(&gone)];
         let back = event(EventKind::Create(CreateKind::File), &gone);
         assert!(edit_landed(back, &roots, &mut notify), "it comes back");
     }
@@ -1852,7 +1942,7 @@ mod tests {
                 "target/debug/libapp.so",
             ],
         );
-        let roots = watch_roots(std::slice::from_ref(&root));
+        let roots = [WatchRoot::of(&root)];
         let mut notify = Recording::default();
         let source = root.join("src/button.rs");
 
@@ -1915,7 +2005,7 @@ mod tests {
     #[test]
     fn a_directory_appearing_beside_the_sources_starts_being_watched() {
         let root = tree("appeared", &["src/button.rs"]);
-        let roots = watch_roots(std::slice::from_ref(&root));
+        let roots = [WatchRoot::of(&root)];
         let added = root.join("parts");
         fs::create_dir(&added).expect("a directory appearing while the gallery runs");
         let mut notify = Recording::default();
@@ -1924,9 +2014,34 @@ mod tests {
 
         assert_eq!(
             notify.0,
-            [added],
+            [(added, RecursiveMode::Recursive)],
             "the root is watched shallowly, so a directory added under it is watched by itself \
              or edits inside it are never heard"
+        );
+    }
+
+    #[test]
+    fn what_is_back_has_every_root_watched_again_on_fsevents_alone() {
+        let top = tree("afresh", &["assets/icons/knob.svg", "fonts/inter.ttf"]);
+        let [assets, icons, fonts] =
+            ["assets", "assets/icons", "fonts"].map(|directory| top.join(directory));
+        let roots = [&assets, &fonts].map(|root| WatchRoot::of(root));
+
+        let mut fsevents = FsEvents::default();
+        assert!(edit_landed(created(&icons), &roots, &mut fsevents));
+        for directory in [&assets, &icons, &fonts] {
+            assert!(
+                fsevents.0.0.iter().any(|(watched, _)| watched == directory),
+                "{directory} may have gone too, its event lost"
+            );
+        }
+
+        let mut others = Recording::default();
+        assert!(edit_landed(created(&icons), &roots, &mut others));
+        assert_eq!(
+            others.0,
+            [(icons, RecursiveMode::Recursive)],
+            "inotify would walk all that is watched, for nothing"
         );
     }
 
@@ -1953,7 +2068,7 @@ mod tests {
     #[test]
     fn edits_arriving_together_come_to_one_build() {
         let root = tree("coalesce", &["src/button.rs"]);
-        let roots = watch_roots(std::slice::from_ref(&root));
+        let roots = [WatchRoot::of(&root)];
         let (tx, rx) = mpsc::channel();
         for _ in 0..3 {
             tx.send(edited(&root.join("src/button.rs")))
@@ -1979,7 +2094,7 @@ mod tests {
     #[test]
     fn changing_a_watched_local_dependency_triggers_one_rebuild() {
         let dependency = tree("local-dependency", &["src/widget.rs"]);
-        let roots = watch_roots(std::slice::from_ref(&dependency));
+        let roots = [WatchRoot::of(&dependency)];
         let (tx, rx) = mpsc::channel();
         tx.send(edited(&dependency.join("src/widget.rs")))
             .expect("the loop has not started reading yet");
@@ -1998,7 +2113,7 @@ mod tests {
     #[test]
     fn an_edit_landing_during_a_build_is_built_after_it_rather_than_restarting_it() {
         let root = tree("queued", &["src/button.rs"]);
-        let roots = watch_roots(std::slice::from_ref(&root));
+        let roots = [WatchRoot::of(&root)];
         let file = root.join("src/button.rs");
         let (tx, rx) = mpsc::channel();
         tx.send(edited(&file))
@@ -2433,8 +2548,10 @@ mod tests {
         let watching = Watching::of(std::slice::from_ref(&root)).expect("watched");
         let mut edits = vec!["src/button.rs", "cache/gradle/profile"];
         edits.retain(|file| watching.rebuilds_for(&root.join(file)));
-        let children = watching.roots.iter().filter(|watched| watched.dir != root);
-        let mut children: Vec<_> = children.filter_map(|child| child.dir.file_name()).collect();
+        let mut children = watched_for(&root);
+        children.retain(|(_, mode)| *mode == RecursiveMode::Recursive);
+        let children = children.iter().map(|(dir, _)| dir);
+        let mut children: Vec<_> = children.filter_map(|child| child.file_name()).collect();
         children.sort_unstable();
         let said = format!("{} in {}", edits.join(" "), children.join(" "));
         fs::write(root.join("edits"), said).expect("written");
