@@ -5,9 +5,13 @@ import re
 import signal
 import subprocess
 import sys
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
+from functools import cache
 from itertools import chain
 from pathlib import Path
+from typing import Literal, get_args
+
+from tyro.conf import Positional
 
 from gallery_demo.catalog import Catalog
 from gallery_demo.scaffold import Demo
@@ -20,6 +24,7 @@ from .run import (
     explained,
     keep_results,
     meant_to_crash,
+    names,
     only_the_meant_trials_failed,
     say,
     scaffolded,
@@ -27,7 +32,8 @@ from .run import (
 )
 from .verdicts import Run
 
-DEMOS: tuple[Demo, ...] = ("with-kotlin", "with-kotlin-wgpu")
+Part = Literal["with-kotlin", "with-kotlin-wgpu", "kotlin-tests", "reload"]
+PARTS: tuple[Part, ...] = get_args(Part)
 
 GPU = "draws on the GPU: "
 # The same path, with Mesa's software renderer for a GPU.
@@ -52,23 +58,30 @@ REPORT = re.compile(r"^# (/.+/crash-\d+\.log)$", re.MULTILINE)
 RELOADS = "an_edited_composable_is_drawn_in_place_of_the_last"
 
 
-def embeds() -> None:
+def embeds(parts: Positional[tuple[Part, ...]] = PARTS) -> None:
     """Capture and test the composables under both renderers.
 
     Then run gallery's Kotlin tests, and edit a composable as `--hot` watches.
+
+    Args:
+        parts: Which of these to do.
     """
     repo = root()
-    catalogs: dict[Demo, Catalog] = {demo: scaffolded(repo, demo) for demo in DEMOS}
-    parts = {demo: embedded(catalog, repo, demo) for demo, catalog in catalogs.items()}
+
+    @cache
+    def catalog(demo: Demo) -> Catalog:
+        return scaffolded(repo, demo)
+
+    checks: dict[Part, Callable[[], Iterator[str]]] = {
+        "with-kotlin": lambda: embedded(catalog("with-kotlin"), repo, "with-kotlin"),
+        "with-kotlin-wgpu": lambda: embedded(catalog("with-kotlin-wgpu"), repo, "with-kotlin-wgpu"),
+        "kotlin-tests": lambda: kotlin_tests_pass(catalog("with-kotlin"), repo),
+        # Last, as it leaves the module with what it edited.
+        "reload": lambda: an_edit_is_drawn(catalog("with-kotlin"), repo),
+    }
     conclude(
-        {
-            **parts,
-            "gallery's Kotlin tests": kotlin_tests_pass(catalogs["with-kotlin"], repo),
-            # Last, as it leaves the module with what it edited.
-            "a reload": an_edit_is_drawn(catalogs["with-kotlin"], repo),
-        },
-        as_meant="as meant on both renderers, with Compose on the GPU; "
-        "the images are in .tmp/embeds/",
+        {part: check() for part, check in checks.items() if part in parts},
+        as_meant=f"as meant: {names(parts)}",
     )
 
 

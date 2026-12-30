@@ -730,6 +730,57 @@ def test_the_reload_is_of_the_catalog_and_in_gallerys_own_builds(
     assert f"fn {embeds.RELOADS}()" in (REPO / "src/kotlin/tests/reload.rs").read_text()
 
 
+@pytest.mark.parametrize(
+    ("asked", "done", "demos"),
+    [
+        (
+            [],
+            ["with-kotlin", "with-kotlin-wgpu", "kotlin-tests", "reload"],
+            ["with-kotlin", "with-kotlin-wgpu"],
+        ),
+        (["with-kotlin-wgpu"], ["with-kotlin-wgpu"], ["with-kotlin-wgpu"]),
+        (["reload", "kotlin-tests"], ["kotlin-tests", "reload"], ["with-kotlin"]),
+    ],
+)
+def test_the_embeds_are_checked_in_part(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    catalog: Catalog,
+    asked: list[str],
+    done: list[str],
+    demos: list[str],
+):
+    made: list[str] = []
+    ran: list[str] = []
+
+    def scaffolded(_repo: Path, demo: str) -> Catalog:
+        made.append(demo)
+        return catalog
+
+    def part(name: str) -> Iterator[str]:
+        ran.append(name)
+        yield from ()
+
+    def embedded(_catalog: Catalog, _repo: Path, demo: str) -> Iterator[str]:
+        return part(demo)
+
+    def tests(_catalog: Catalog, _repo: Path) -> Iterator[str]:
+        return part("kotlin-tests")
+
+    def edit(_catalog: Catalog, _repo: Path) -> Iterator[str]:
+        return part("reload")
+
+    monkeypatch.setattr(embeds, "root", lambda: tmp_path)
+    monkeypatch.setattr(embeds, "scaffolded", scaffolded)
+    monkeypatch.setattr(embeds, "embedded", embedded)
+    monkeypatch.setattr(embeds, "kotlin_tests_pass", tests)
+    monkeypatch.setattr(embeds, "an_edit_is_drawn", edit)
+    monkeypatch.setattr("sys.argv", ["gallery-check", "embeds", *asked])
+    cli.main()
+    assert ran == done, "the reload last, as it edits the catalog"
+    assert made == demos, "another part may be running in the rest"
+
+
 def test_every_parts_problems_are_told_at_the_end(capsys: pytest.CaptureFixture[str]):
     def breaks_off() -> Iterator[str]:
         yield "one"
@@ -789,8 +840,8 @@ def test_every_parts_problems_are_told_at_the_end(capsys: pytest.CaptureFixture[
             {
                 "with-kotlin": "embedded with-kotlin",
                 "with-kotlin-wgpu": "embedded with-kotlin-wgpu",
-                "gallery's Kotlin tests": "kotlin_tests_pass",
-                "a reload": "an_edit_is_drawn",
+                "kotlin-tests": "kotlin_tests_pass",
+                "reload": "an_edit_is_drawn",
             },
         ),
     ],
