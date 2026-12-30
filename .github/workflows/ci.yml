@@ -59,6 +59,20 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           PR: ${{ github.event.pull_request.number }}
         run: scripts/ci-coverage.sh coverage.txt
+  # What `--hot` watches differs on macOS, and so does what the system tells of it.
+  watch-macos:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: cachix/install-nix-action@v32
+        with:
+          extra_nix_config: |
+            experimental-features = nix-command flakes
+      # notify watches only as many paths as a twelfth of the open files allowed,
+      # and these tests have many watchers at once.
+      - run: |
+          ulimit -n 4096
+          nix develop --command cargo test --lib watch::
   # A tag has to name the version the manifests and the CHANGELOG carry. The other jobs run on the
   # tagged commit too, so what is released is what passed.
   release:

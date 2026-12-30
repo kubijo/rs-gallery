@@ -3,11 +3,9 @@
 //!
 //! Every order of doing so is tried on real files.
 
-use std::{
-    os::unix::fs::{MetadataExt as _, symlink},
-    thread::available_parallelism,
-};
+use std::os::unix::fs::{MetadataExt as _, symlink};
 
+use indoc::formatdoc;
 use notify::Watcher as _;
 
 use super::*;
@@ -55,6 +53,11 @@ fn steps() -> Vec<Step> {
     steps
 }
 
+/// How long to listen on once the mark was told of.
+/// inotify tells of everything in order,
+/// but nothing says so of FSEvents.
+const LATE: Duration = Duration::from_millis(if cfg!(target_os = "macos") { 100 } else { 0 });
+
 /// The files, and a real watcher of [`WATCHED`].
 struct Trial {
     top: Utf8PathBuf,
@@ -62,18 +65,22 @@ struct Trial {
     /// So that each name is new.
     names: usize,
     moved_away: Vec<Utf8PathBuf>,
+    /// What was done and what was told of it, for when it goes wrong.
+    log: Vec<String>,
 }
 
 impl Trial {
     fn new(top: &Utf8Path) -> Self {
         fill(top);
         fs::create_dir_all(top.join("marks")).expect("made");
+        thread::sleep(LATE);
         let watched = WATCHED.map(|path| top.join(path));
         let mut trial = Self {
             top: top.to_owned(),
             watching: Watching::of(&watched).expect("watched"),
             names: 0,
             moved_away: Vec::new(),
+            log: Vec::new(),
         };
         trial.settle();
         trial
@@ -131,14 +138,33 @@ impl Trial {
         self.settle();
         fs::write(&mark, "").expect("written");
         let mut edited = false;
+        let mut is_marked = false;
         loop {
-            let event = self.watching.events.recv_timeout(Duration::from_secs(10));
-            let event = event.expect("the mark at the least");
+            let wait = if is_marked {
+                LATE
+            } else {
+                Duration::from_secs(10)
+            };
+            let Ok(event) = self.watching.events.recv_timeout(wait) else {
+                assert!(is_marked, "nothing told of the mark: {:#?}", self.log);
+                break;
+            };
             let is_mark = |event: &notify::Event| event.paths.iter().any(|path| *path == mark);
             if event.as_ref().is_ok_and(is_mark) {
-                break;
+                is_marked = true;
+                continue;
             }
-            edited |= edit_landed(event, &self.watching.roots, &mut self.watching.notify);
+            let told = match &event {
+                Ok(event) => format!("{:?} {:?}", event.kind, event.paths),
+                Err(e) => e.to_string(),
+            };
+            let is_edit = edit_landed(event, &self.watching.roots, &mut self.watching.notify);
+            let told = told.replace(self.top.as_str(), "");
+            self.log.push(format!(
+                "  {told}{}",
+                if is_edit { ", an edit" } else { "" }
+            ));
+            edited |= is_edit;
         }
         self.settle();
         edited
@@ -165,6 +191,8 @@ impl Trial {
     /// Whether writing to the file is heard of, if it is there.
     fn hears_of(&mut self, file: &Utf8Path) -> Option<bool> {
         file.is_file().then(|| {
+            let name = file.strip_prefix(&self.top).expect("in it");
+            self.log.push(format!("edit {name}"));
             fs::write(file, "edited").expect("written");
             self.hears()
         })
@@ -181,8 +209,8 @@ fn fill(top: &Utf8Path) {
 }
 
 /// What goes wrong when `steps` are done, heard of
-/// one by one, or only once all are done.
-fn wrong(steps: &[Step], one_by_one: bool) -> Vec<String> {
+/// one by one, or only once all are done; and the log of it.
+fn wrong(steps: &[Step], one_by_one: bool) -> (Vec<String>, Vec<String>) {
     let top = tempfile::tempdir().expect("a directory");
     let top = canonical(Utf8Path::from_path(top.path()).expect("UTF-8"));
     let mut trial = Trial::new(&top);
@@ -191,6 +219,7 @@ fn wrong(steps: &[Step], one_by_one: bool) -> Vec<String> {
     let groups = steps.chunks(if one_by_one { 1 } else { steps.len().max(1) });
     for group in groups {
         let before = trial.sources();
+        trial.log.push(format!("{group:?}"));
         for step in group {
             trial.does(*step);
         }
@@ -222,7 +251,7 @@ fn wrong(steps: &[Step], one_by_one: bool) -> Vec<String> {
             }
         }
     }
-    wrong
+    (wrong, trial.log)
 }
 
 /// Every order of up to `most` steps.
@@ -245,20 +274,21 @@ fn orders(most: usize) -> Vec<Vec<Step>> {
 }
 
 fn try_orders(most: usize) {
+    const THREADS: usize = 8;
     let orders = orders(most);
-    let threads = available_parallelism().map_or(1, usize::from).min(8);
     let found = Mutex::new(Vec::new());
     thread::scope(|scope| {
-        for nth in 0..threads {
+        for nth in 0..THREADS {
             let (orders, found) = (&orders, &found);
             scope.spawn(move || {
-                for order in orders.iter().skip(nth).step_by(threads) {
+                for order in orders.iter().skip(nth).step_by(THREADS) {
                     for one_by_one in [true, false] {
-                        let wrong = wrong(order, one_by_one);
+                        let (wrong, log) = wrong(order, one_by_one);
                         if !wrong.is_empty() {
                             let how = if one_by_one { "one by one" } else { "at once" };
                             let said = format!("{order:?} {how}: {}", wrong.join(", "));
-                            found.lock().expect("the list").push((order.len(), said));
+                            let mut found = found.lock().expect("the list");
+                            found.push((order.len(), said, log));
                         }
                     }
                 }
@@ -267,17 +297,24 @@ fn try_orders(most: usize) {
     });
     let mut found = found.into_inner().expect("the list");
     found.sort();
-    let shortest: Vec<_> = found
-        .iter()
-        .take(20)
-        .map(|(_, said)| said.as_str())
-        .collect();
+    let shortest = found.iter().take(100).map(|(_, said, _)| said.as_str());
+    let logs = found.iter().take(5);
+    let logs = logs.flat_map(|(_, said, log)| [said].into_iter().chain(log));
     assert!(
         found.is_empty(),
-        "{} of {} orders go wrong, the shortest:\n{}",
-        found.len(),
-        orders.len() * 2,
-        shortest.join("\n")
+        "{}",
+        formatdoc! {"
+            {} of {} orders go wrong, the shortest:
+            {}
+
+            What was told:
+            {}
+            ",
+            found.len(),
+            orders.len() * 2,
+            shortest.collect::<Vec<_>>().join("\n"),
+            logs.map(String::as_str).collect::<Vec<_>>().join("\n"),
+        }
     );
 }
 
