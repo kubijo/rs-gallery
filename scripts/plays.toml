@@ -78,6 +78,11 @@ scene = "todo"
 play = "panics_outside_a_step"
 
 [[shot]]
+name = "fails-softly"
+scene = "todo"
+play = "fails_in_four_places"
+
+[[shot]]
 name = "fails-out-of-sight"
 scene = "tags"
 play = "clicks_a_tag_scrolled_out_of_sight"

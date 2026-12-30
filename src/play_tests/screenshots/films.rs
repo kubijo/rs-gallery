@@ -263,7 +263,7 @@ fn filmed(
 }
 
 /// A catalog's test of `run`, which writes no image.
-fn checked(
+pub(in crate::play_tests) fn checked(
     scene: SceneFn,
     run: PlayFn,
     dir: &Utf8Path,

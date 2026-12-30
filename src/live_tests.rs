@@ -125,6 +125,24 @@ fn counts_to_nine(p: &mut Play<'_>) -> PlayResult {
     p.expect("9 clicked").within(3).to_exist()
 }
 
+fn looks_in_vain(p: &mut Play<'_>) -> PlayResult {
+    p.step("look", |p| {
+        p.soft().expect("9 clicked").within(1).to_exist()
+    })?;
+    p.step("count", |p| {
+        p.click("Count")?;
+        p.soft().expect("8 clicked").within(1).to_exist()
+    })?;
+    p.step("count on", |p| p.click("Count"))
+}
+
+fn looks_in_vain_then_idles(p: &mut Play<'_>) -> PlayResult {
+    p.soft().expect("9 clicked").within(1).to_exist()?;
+    loop {
+        p.idle(1)?;
+    }
+}
+
 /// The counter the showcase's plays work, as a card a knob of every kind restyles:
 /// what the Controls panel holds is then worth a look.
 fn badge(ctx: &mut SceneCtx<'_>, ui: &mut egui::Ui) {
@@ -355,9 +373,9 @@ fn a_play_clicks_the_live_canvas_and_the_panel_lists_its_steps() {
     until_over(&mut harness);
     let finished = harness.state().state.plays.finished().expect("over");
     assert!(
-        finished.failure.is_none(),
+        finished.failures.is_empty(),
         "it passed: {:?}",
-        finished.failure.as_ref().map(play::PlayError::reason)
+        finished.failures.first().map(play::PlayError::reason)
     );
     harness.run_steps(2);
     assert!(
@@ -503,7 +521,7 @@ fn a_slowed_play_rests_as_long_after_a_gesture_as_at_full_speed() {
         until_over(&mut harness);
         let plays = &harness.state().state.plays;
         let finished = plays.finished().expect("over");
-        assert!(finished.failure.is_none());
+        assert!(finished.failures.is_empty());
         let window_frame = f64::from(1.0 / SHELL_HZ);
         let at_full_speed = |span: &Option<crate::live::Span>| {
             span.is_some_and(|span| span.to_last < window_frame / 2.0)
@@ -556,9 +574,9 @@ fn paused_a_play_draws_nothing_and_a_step_runs_exactly_one_more() {
     assert_eq!(steps_done(&harness), 3);
     let finished = harness.state().state.plays.finished().expect("over");
     assert!(
-        finished.failure.is_none(),
+        finished.failures.is_empty(),
         "{:?}",
-        finished.failure.as_ref().map(play::PlayError::reason)
+        finished.failures.first().map(play::PlayError::reason)
     );
 }
 
@@ -602,8 +620,8 @@ fn a_gesture_failed_between_its_press_and_release_lets_go_and_the_play_still_pau
     until_over(&mut harness);
     let finished = harness.state().state.plays.finished().expect("over");
     let blamed = finished
-        .failure
-        .as_ref()
+        .failures
+        .first()
         .and_then(play::PlayError::at)
         .filter(|at| at.file.ends_with("live_tests.rs"))
         .and_then(|at| {
@@ -699,9 +717,9 @@ fn tab_wraps_round_the_scenes_widgets_live_as_headless() {
         until_over(&mut harness);
         let finished = harness.state().state.plays.finished().expect("over");
         assert!(
-            finished.failure.is_none(),
+            finished.failures.is_empty(),
             "{name}: {:?}",
-            finished.failure.as_ref().map(play::PlayError::reason)
+            finished.failures.first().map(play::PlayError::reason)
         );
     }
 }
@@ -735,9 +753,9 @@ fn a_tab_right_after_a_resume_still_wraps_round_the_scenes_widgets() {
     until_over(&mut harness);
     let finished = harness.state().state.plays.finished().expect("over");
     assert!(
-        finished.failure.is_none(),
+        finished.failures.is_empty(),
         "{:?}",
-        finished.failure.as_ref().map(play::PlayError::reason)
+        finished.failures.first().map(play::PlayError::reason)
     );
 }
 
@@ -868,9 +886,9 @@ fn a_plays_typing_reaches_a_scene_field_scrolled_out_of_the_canvas() {
     until_over(&mut harness);
     let finished = harness.state().state.plays.finished().expect("over");
     assert!(
-        finished.failure.is_none(),
+        finished.failures.is_empty(),
         "{:?}",
-        finished.failure.as_ref().map(play::PlayError::reason)
+        finished.failures.first().map(play::PlayError::reason)
     );
 }
 
@@ -977,9 +995,9 @@ fn a_link_opens_for_the_users_click_and_not_for_a_plays() {
         });
         let finished = harness.state().state.plays.finished().expect("over");
         assert!(
-            finished.failure.is_none(),
+            finished.failures.is_empty(),
             "{:?}",
-            finished.failure.as_ref().map(play::PlayError::reason)
+            finished.failures.first().map(play::PlayError::reason)
         );
         assert_eq!(plays_own, Vec::<String>::new());
 
@@ -1026,9 +1044,9 @@ fn what_a_play_selects_is_not_left_for_the_users_middle_click() {
     });
     let finished = harness.state().state.plays.finished().expect("over");
     assert!(
-        finished.failure.is_none(),
+        finished.failures.is_empty(),
         "{:?}",
-        finished.failure.as_ref().map(play::PlayError::reason)
+        finished.failures.first().map(play::PlayError::reason)
     );
     assert_eq!(left, Vec::<String>::new());
 }
@@ -1174,7 +1192,7 @@ fn a_click_on_the_live_canvas_at_a_widget_under_a_window_fails_naming_it() {
         .run(KEY, "counts_under_a_window");
     until_over(&mut harness);
     let finished = harness.state().state.plays.finished().expect("over");
-    let reason = finished.failure.as_ref().map(play::PlayError::reason);
+    let reason = finished.failures.first().map(play::PlayError::reason);
     assert_eq!(
         reason,
         Some("`Count` is under a window, `Over`, where the pointer aims; move or close it first")
@@ -1214,7 +1232,7 @@ fn a_stop_after_a_knob_was_set_right_is_blamed_on_no_set_knob() {
     harness.state().state.plays.stop();
     until_over(&mut harness);
     let finished = harness.state().state.plays.finished().expect("over");
-    let failure = finished.failure.as_ref().expect("stopped");
+    let failure = finished.failures.first().expect("stopped");
     assert_eq!(failure.reason(), "the play was stopped");
     let blamed = failure
         .at()
@@ -1317,9 +1335,9 @@ fn a_play_shows_the_canvas_even_from_the_source_view() {
     until_over(&mut harness);
     let finished = harness.state().state.plays.finished().expect("over");
     assert!(
-        finished.failure.is_none(),
+        finished.failures.is_empty(),
         "{:?}",
-        finished.failure.as_ref().map(play::PlayError::reason)
+        finished.failures.first().map(play::PlayError::reason)
     );
 }
 
@@ -1332,9 +1350,9 @@ fn a_play_run_again_starts_the_scene_afresh() {
         until_over(&mut harness);
         let finished = harness.state().state.plays.finished().expect("over");
         assert!(
-            finished.failure.is_none(),
+            finished.failures.is_empty(),
             "the count starts at 0 each run: {:?}",
-            finished.failure.as_ref().map(play::PlayError::reason)
+            finished.failures.first().map(play::PlayError::reason)
         );
     }
 }
@@ -1346,9 +1364,9 @@ fn a_knob_a_play_sets_holds_on_the_live_canvas_while_it_runs() {
     until_over(&mut harness);
     let finished = harness.state().state.plays.finished().expect("over");
     assert!(
-        finished.failure.is_none(),
+        finished.failures.is_empty(),
         "the scene saw the knob: {:?}",
-        finished.failure.as_ref().map(play::PlayError::reason)
+        finished.failures.first().map(play::PlayError::reason)
     );
 }
 
@@ -1378,7 +1396,7 @@ fn new_scene_code_runs_the_last_play_again() {
     until_over(&mut harness);
     let finished = harness.state().state.plays.finished().expect("over");
     assert!(
-        finished.failure.is_none(),
+        finished.failures.is_empty(),
         "it ran again, from the new code"
     );
 }
@@ -1410,9 +1428,9 @@ fn a_screenshot_check_is_judged_headless_and_shows_its_reference() {
     until_over(&mut harness);
     let finished = harness.state().state.plays.finished().expect("over");
     assert!(
-        finished.failure.is_none(),
+        finished.failures.is_empty(),
         "a live run judges nothing: {:?}",
-        finished.failure.as_ref().map(play::PlayError::reason)
+        finished.failures.first().map(play::PlayError::reason)
     );
     let log = harness.state().state.plays.log();
     let check = log.last().expect("the check");
@@ -1516,9 +1534,9 @@ fn a_slowed_play_draws_its_own_frames_over_more_of_the_windows_clock_and_clicks_
         until_over(&mut harness);
         let finished = harness.state().state.plays.finished().expect("over");
         assert!(
-            finished.failure.is_none(),
+            finished.failures.is_empty(),
             "every click still a click at a pace of {slow}: {:?}",
-            finished.failure.as_ref().map(play::PlayError::reason)
+            finished.failures.first().map(play::PlayError::reason)
         );
         (finished.frames, harness.state().state.plays.spans())
     };
@@ -1604,9 +1622,9 @@ fn a_wait_is_a_second_of_the_scenes_clock_on_a_display_of_any_rate() {
         until_over(&mut harness);
         let finished = harness.state().state.plays.finished().expect("over");
         assert!(
-            finished.failure.is_none(),
+            finished.failures.is_empty(),
             "a save 0.9 s off lands within the wait at {hz} Hz: {:?}",
-            finished.failure.as_ref().map(play::PlayError::reason)
+            finished.failures.first().map(play::PlayError::reason)
         );
     }
 }
@@ -2489,15 +2507,15 @@ fn a_play_sees_only_its_canvas_not_the_window_around_it() {
     until_over(&mut harness);
     let finished = harness.state().state.plays.finished().expect("over");
     assert!(
-        finished.failure.is_none(),
+        finished.failures.is_empty(),
         "the window's own button is no widget of the scene's: {:?}",
-        finished.failure.as_ref().map(play::PlayError::reason)
+        finished.failures.first().map(play::PlayError::reason)
     );
     harness.state_mut().state.plays.run(KEY, "counts_to_nine");
     harness.step();
     until_over(&mut harness);
     let finished = harness.state().state.plays.finished().expect("over");
-    let on_screen = finished.failure.as_ref().expect("it failed").on_screen();
+    let on_screen = finished.failures.first().expect("it failed").on_screen();
     assert!(on_screen.contains(&"Count".to_owned()), "{on_screen:?}");
     assert!(
         !on_screen
@@ -2541,9 +2559,9 @@ fn while_a_play_runs_the_canvas_takes_none_of_the_users_input_and_says_so() {
     until_over(&mut harness);
     let finished = harness.state().state.plays.finished().expect("over");
     assert!(
-        finished.failure.is_none(),
+        finished.failures.is_empty(),
         "the play counted on undisturbed: {:?}",
-        finished.failure.as_ref().map(play::PlayError::reason)
+        finished.failures.first().map(play::PlayError::reason)
     );
 }
 
@@ -2598,7 +2616,7 @@ fn escape_stops_a_running_play() {
     harness.key_press(egui::Key::Escape);
     until_over(&mut harness);
     let finished = harness.state().state.plays.finished().expect("over");
-    let failure = finished.failure.as_ref().expect("stopped short");
+    let failure = finished.failures.first().expect("stopped short");
     assert!(failure.reason().contains("stopped"), "{}", failure.reason());
 }
 
@@ -2616,9 +2634,9 @@ fn a_plays_keys_reach_its_scene_and_not_the_shell() {
     until_over(&mut harness);
     let finished = harness.state().state.plays.finished().expect("over");
     assert!(
-        finished.failure.is_none(),
+        finished.failures.is_empty(),
         "the scene took the key: {:?}",
-        finished.failure.as_ref().map(play::PlayError::reason)
+        finished.failures.first().map(play::PlayError::reason)
     );
     assert!(
         !harness.state().state.show_perf,
@@ -2632,7 +2650,7 @@ fn a_failing_play_says_why_and_marks_its_step() {
     harness.state_mut().state.plays.run(KEY, "counts_to_nine");
     until_over(&mut harness);
     let finished = harness.state().state.plays.finished().expect("over");
-    let failure = finished.failure.as_ref().expect("it failed");
+    let failure = finished.failures.first().expect("it failed");
     assert!(
         failure.reason().contains("9 clicked"),
         "{}",
@@ -2642,8 +2660,71 @@ fn a_failing_play_says_why_and_marks_its_step() {
     assert!(harness.query_by_label_contains("Failed after").is_some());
     let log = harness.state().state.plays.log();
     assert!(
-        log.iter().any(play::log::Entry::failed),
+        log.iter()
+            .any(|entry| entry.outcome == Some(play::log::Outcome::Failed)),
         "its check is marked failed: {log:?}"
+    );
+}
+
+#[test]
+fn every_soft_failure_is_listed_and_the_play_goes_on_past_it() {
+    let mut harness = shell(vec![entry("looks_in_vain", looks_in_vain)]);
+    harness.state_mut().state.plays.run(KEY, "looks_in_vain");
+    until_over(&mut harness);
+    harness.run_steps(2);
+    assert!(
+        harness.query_by_label("2 clicked").is_some(),
+        "it counted on"
+    );
+    let log = harness.state().state.plays.log();
+    let steps: Vec<_> = log
+        .iter()
+        .filter(|entry| entry.depth == 0)
+        .map(|entry| (entry.step_path().expect("a step"), entry.outcome))
+        .collect();
+    let [passed, failed] = [play::log::Outcome::Passed, play::log::Outcome::Failed].map(Some);
+    assert_eq!(
+        steps,
+        [("look", failed), ("count", failed), ("count on", passed)]
+    );
+    for said in [
+        r#"expected "9 clicked" exists, got nothing matched"#,
+        "in step look",
+        r#"expected "8 clicked" exists, got nothing matched"#,
+        "in step count",
+    ] {
+        assert!(harness.query_by_label(said).is_some(), "{said}");
+    }
+}
+
+#[test]
+fn a_stop_is_reported_after_the_soft_failures_before_it() {
+    let mut harness = shell(vec![entry(
+        "looks_in_vain_then_idles",
+        looks_in_vain_then_idles,
+    )]);
+    harness
+        .state_mut()
+        .state
+        .plays
+        .run(KEY, "looks_in_vain_then_idles");
+    until(&mut harness, |harness| {
+        !harness.state().state.plays.log().is_empty()
+    });
+    harness.state().state.plays.stop();
+    until_over(&mut harness);
+    let finished = harness.state().state.plays.finished().expect("over");
+    let reasons: Vec<&str> = finished
+        .failures
+        .iter()
+        .map(play::PlayError::reason)
+        .collect();
+    assert_eq!(
+        reasons,
+        [
+            r#"expected "9 clicked" exists, got nothing matched"#,
+            "the play was stopped"
+        ]
     );
 }
 
@@ -2670,7 +2751,7 @@ fn a_play_stopped_mid_drag_lets_go_of_its_button() {
             .state
             .plays
             .finished()
-            .and_then(|run| run.failure.as_ref())
+            .and_then(|run| run.failures.first())
             .map(play::PlayError::reason)
     );
     harness.state().state.plays.stop();
@@ -2697,7 +2778,7 @@ fn a_knob_set_last_is_held_to_account_live_too() {
         .run(KEY, "sets_a_misspelt_knob_last");
     until_over(&mut harness);
     let finished = harness.state().state.plays.finished().expect("over");
-    let failure = finished.failure.as_ref().expect("it failed");
+    let failure = finished.failures.first().expect("it failed");
     assert!(failure.reason().contains("nigth"), "{}", failure.reason());
 }
 
@@ -2715,9 +2796,9 @@ fn a_scene_asking_for_another_pass_on_every_one_still_plays() {
     until_over(&mut harness);
     let finished = harness.state().state.plays.finished().expect("over");
     assert!(
-        finished.failure.is_none(),
+        finished.failures.is_empty(),
         "{:?}",
-        finished.failure.as_ref().map(play::PlayError::reason)
+        finished.failures.first().map(play::PlayError::reason)
     );
 }
 
@@ -2892,9 +2973,9 @@ fn resuming_with_a_click_gives_the_scene_its_focus_back() {
     until_over(&mut harness);
     let finished = harness.state().state.plays.finished().expect("over");
     assert!(
-        finished.failure.is_none(),
+        finished.failures.is_empty(),
         "{:?}",
-        finished.failure.as_ref().map(play::PlayError::reason)
+        finished.failures.first().map(play::PlayError::reason)
     );
 }
 
@@ -2951,9 +3032,9 @@ fn space_pauses_a_running_play_and_resumes_it() {
     until_over(&mut harness);
     let finished = harness.state().state.plays.finished().expect("over");
     assert!(
-        finished.failure.is_none(),
+        finished.failures.is_empty(),
         "{:?}",
-        finished.failure.as_ref().map(play::PlayError::reason)
+        finished.failures.first().map(play::PlayError::reason)
     );
 }
 
@@ -3032,7 +3113,7 @@ fn escape_while_parked_after_the_last_step_fails_the_run() {
     harness.key_press(egui::Key::Escape);
     until_over(&mut harness);
     let finished = harness.state().state.plays.finished().expect("over");
-    let failure = finished.failure.as_ref().expect("stopped, not passed");
+    let failure = finished.failures.first().expect("stopped, not passed");
     assert!(failure.reason().contains("stopped"), "{}", failure.reason());
 }
 
@@ -3062,7 +3143,7 @@ fn a_knob_refused_on_resuming_after_the_last_step_fails_at_its_set_knob() {
     harness.state().state.plays.resume();
     until_over(&mut harness);
     let finished = harness.state().state.plays.finished().expect("over");
-    let failure = finished.failure.as_ref().expect("refused");
+    let failure = finished.failures.first().expect("refused");
     assert!(
         failure
             .at()
@@ -3301,9 +3382,9 @@ fn a_play_resumed_aims_at_the_scene_as_it_is_now() {
     until_over(&mut harness);
     let finished = harness.state().state.plays.finished().expect("over");
     assert!(
-        finished.failure.is_none(),
+        finished.failures.is_empty(),
         "{:?}",
-        finished.failure.as_ref().map(play::PlayError::reason)
+        finished.failures.first().map(play::PlayError::reason)
     );
 }
 

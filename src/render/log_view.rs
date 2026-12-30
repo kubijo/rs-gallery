@@ -183,12 +183,12 @@ impl LogView {
 
     /// The play is over: its tree stays when
     /// it failed or was asked for, else one line does.
-    pub(super) fn end(&mut self, failed: bool, frames: u32) {
+    pub(super) fn end(&mut self, failures: &[PlayError], frames: u32) {
         let Some(playing) = self.playing.take() else {
             return;
         };
-        let text = if failed || playing.expand {
-            step_list(&playing.shot, &playing.play, &playing.log, failed)
+        let text = if !failures.is_empty() || playing.expand {
+            step_list(&playing.shot, &playing.play, &playing.log, failures)
         } else {
             let aside = Style::new().dimmed();
             format!(
@@ -221,7 +221,7 @@ impl LogView {
         let Some(playing) = &self.playing else {
             return;
         };
-        let text = step_list(&playing.shot, &playing.play, &playing.log, false);
+        let text = step_list(&playing.shot, &playing.play, &playing.log, &[]);
 
         // A play only just begun has done nothing yet,
         // which is not the same as having no steps.

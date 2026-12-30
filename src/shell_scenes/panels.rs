@@ -139,9 +139,12 @@ fn interactions(ctx: &mut SceneCtx, ui: &mut Ui) {
             Some(PlayRun {
                 frames: 212,
                 log: TOUR.to_vec(),
-                failure: Some(PlayError::new(
+                failures: [
                     r#"expected "Done cards" has a child labelled "Record a demo", got nothing matched"#,
-                )),
+                    r#"expected actions include one that is equal to "plan finished", got ["card moved"]"#,
+                ]
+                .map(PlayError::new)
+                .to_vec(),
             }),
             false,
             None,
@@ -154,7 +157,13 @@ fn interactions(ctx: &mut SceneCtx, ui: &mut Ui) {
         if let Some(picked) = picked {
             panel.select(KEY, picked);
         }
-        shell_stage(ctx, ui, egui::vec2(760.0, 240.0), |ui| {
+        // The failures come below the whole log.
+        let height = if panel.finished().is_some() {
+            300.0
+        } else {
+            240.0
+        };
+        shell_stage(ctx, ui, egui::vec2(760.0, height), |ui| {
             // Each panel's log scrolls on its own, as only one would in the window.
             ui.push_id(at, |ui| {
                 render_interactions(
@@ -171,7 +180,7 @@ fn interactions(ctx: &mut SceneCtx, ui: &mut Ui) {
 }
 
 /// A board's tour as its log would read:
-/// two steps passed, the third failing on its check.
+/// two steps passed, the third failing on its checks.
 static TOUR: std::sync::LazyLock<Vec<Entry>> = std::sync::LazyLock::new(|| {
     let entry = |depth, frames: std::ops::Range<u32>, outcome, what| Entry {
         depth,

@@ -1,8 +1,9 @@
 //! Snapshot checks: where references go, what a check
 //! leaves behind, and how a run takes a new reference.
 
-mod films;
+pub(super) mod films;
 mod reports;
+mod soft;
 mod tree;
 
 use super::*;
@@ -866,12 +867,34 @@ fn a_name_checked_twice_in_one_play_fails_as_a_check() {
         judged.actual()
     );
     assert!(
-        judged
-            .panel
-            .contains("taken as a reference before it failed"),
+        judged.panel.contains("taken as a reference by this play"),
         "the first check's reference is named:\n{}",
         judged.panel
     );
+}
+
+#[test]
+fn a_reference_is_named_when_the_play_passes_and_the_scene_fails_after_it() {
+    fn ranged(ctx: &mut SceneCtx<'_>, ui: &mut egui::Ui) {
+        let top = ctx.slider("top", 9.0, 1.0, 9.0, 1.0).get();
+        ctx.slider("level", 1.0, 0.0, top, 1.0);
+        ui.label("Hello");
+    }
+    fn narrows(p: &mut Play<'_>) -> PlayResult {
+        p.expect(Canvas).to_match_screenshot("greeting")?;
+        p.set_knob("level", 8);
+        p.idle(2)?;
+        p.set_knob("top", 5);
+        p.idle(2)
+    }
+    let dir = scratch("screenshot-then-fails");
+    let judged = judge(ranged, narrows, &dir, updating(Update::Failing));
+    assert!(
+        judged.panel.contains("the state it left fails the shot"),
+        "{}",
+        judged.panel
+    );
+    assert!(judged.panel.contains(REFERENCE), "{}", judged.panel);
 }
 
 #[test]

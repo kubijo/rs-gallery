@@ -33,6 +33,10 @@ strict = true
 type = "file"
 min_size = 1
 
+[paths."app_gallery/plays/fails_in_four_places/snapshots-wgpu/one-task-open.wgpu.new.png"]
+type = "file"
+min_size = 1
+
 [paths."app_gallery/plays/differs_from_its_reference/snapshots-wgpu/one-task.wgpu.{png,new.png,diff.png}"]
 type = "file"
 count = 3

@@ -234,14 +234,14 @@ impl Bridge {
                         Err(stopped) => PlayRun {
                             log: Vec::new(),
                             frames: 0,
-                            failure: Some(play::PlayError::new(stopped)),
+                            failures: vec![play::PlayError::new(stopped)],
                         },
                     }
                 }))
                 .unwrap_or_else(|panic| PlayRun {
                     log: bridge.lock().log.clone(),
                     frames: driver.frames,
-                    failure: Some(play::panicked(panic)),
+                    failures: vec![play::panicked(panic)],
                 });
                 let release = driver.releases(bridge.click_dist());
                 let mut shared = bridge.lock();
@@ -256,9 +256,9 @@ impl Bridge {
             self.lock().life = Life::Over(PlayRun {
                 log: Vec::new(),
                 frames: 0,
-                failure: Some(play::PlayError::new(format!(
+                failures: vec![play::PlayError::new(format!(
                     "start the play's thread: {error}"
-                ))),
+                ))],
             });
         }
     }

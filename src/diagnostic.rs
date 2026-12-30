@@ -32,9 +32,11 @@ pub(crate) struct Diagnostic {
     /// Why it happened, beneath the headline, each reason a line of its own.
     causes: Vec<String>,
     /// Names a pattern matched, or the ones it could have matched instead.
-    candidates: Vec<String>,
+    candidates: Box<[String]>,
     /// The source line to show, read when the report is drawn.
     source: Option<Box<SourceLine>>,
+    /// What the headline sums up, when that is several failures.
+    parts: Box<[Self]>,
     hints: Vec<Hint>,
 }
 
@@ -73,8 +75,9 @@ impl Diagnostic {
             severity,
             headline: headline.into(),
             causes: Vec::new(),
-            candidates: Vec::new(),
+            candidates: Box::default(),
             source: None,
+            parts: Box::default(),
             hints: Vec::new(),
         }
     }
@@ -115,6 +118,13 @@ impl Diagnostic {
         self
     }
 
+    /// The failures the headline sums up, each drawn beneath it as a report of its own.
+    /// The hints for them all come after the last.
+    pub(crate) fn parts(mut self, parts: impl IntoIterator<Item = Self>) -> Self {
+        self.parts = parts.into_iter().collect();
+        self
+    }
+
     /// What to do next, in the imperative; each call adds a line.
     pub(crate) fn hint(mut self, hint: impl Into<String>) -> Self {
         self.hints.push(Hint {
@@ -139,7 +149,7 @@ impl Diagnostic {
         self.hint(format!("{gap}{hint}"))
     }
 
-    fn render(&self, handler: impl FnOnce(Tokens<'_>) -> Box<dyn ReportHandler>) -> String {
+    fn render(&self, handler: impl Fn(Tokens<'_>) -> Box<dyn ReportHandler>) -> String {
         self.render_with(handler, |_| true)
     }
 
@@ -147,9 +157,29 @@ impl Diagnostic {
     /// by the `handler` made with the tokens of its source, if it reads them.
     fn render_with(
         &self,
-        handler: impl FnOnce(Tokens<'_>) -> Box<dyn ReportHandler>,
+        handler: impl Fn(Tokens<'_>) -> Box<dyn ReportHandler>,
         shown: fn(&Hint) -> bool,
     ) -> String {
+        let hints = |of: &Self| {
+            let shown = of.hints.iter().filter(|hint| shown(hint));
+            let shown: Vec<String> = shown.map(|hint| highlight(&hint.text)).collect();
+            // The first may be set apart from one that is not shown.
+            shown.join("\n").trim_start().to_owned()
+        };
+        let Some((last, earlier)) = self.parts.split_last() else {
+            return self.draw(&hints(self), &handler);
+        };
+        let mut drawn = vec![self.draw("", &handler)];
+        drawn.extend(earlier.iter().map(|part| part.draw(&hints(part), &handler)));
+        let closing = [hints(last), hints(self)];
+        let closing: Vec<String> = closing.into_iter().filter(|it| !it.is_empty()).collect();
+        drawn.push(last.draw(&closing.join("\n\n"), &handler));
+        let drawn: Vec<&str> = drawn.iter().map(|one| one.trim_end()).collect();
+        drawn.join("\n\n")
+    }
+
+    /// Render it without its parts, closed by `hints`.
+    fn draw(&self, hints: &str, handler: &impl Fn(Tokens<'_>) -> Box<dyn ReportHandler>) -> String {
         struct Rendered<'a>(&'a dyn ReportHandler, &'a Report);
         impl fmt::Display for Rendered<'_> {
             fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -173,8 +203,6 @@ impl Diagnostic {
         if source.is_some() {
             causes.last_mut().unwrap_or(&mut message).push('\n');
         }
-        let hints = self.hints.iter().filter(|hint| shown(hint));
-        let hints: Vec<String> = hints.map(|hint| highlight(&hint.text)).collect();
         let report = Report {
             severity: match self.severity {
                 Severity::Error => miette::Severity::Error,
@@ -186,8 +214,7 @@ impl Diagnostic {
                 .rev()
                 .fold(None, |next, cause| Some(Cause(cause, next.map(Box::new)))),
             source,
-            // The first may be set apart from one that is not shown.
-            hint: (!hints.is_empty()).then(|| hints.join("\n").trim_start().to_owned()),
+            hint: (!hints.is_empty()).then(|| hints.to_owned()),
         };
         let tokens = || {
             let file = &self.source.as_ref()?.file;
@@ -264,7 +291,7 @@ impl Diagnostic {
         };
         let edge = Style::new().dimmed().fg_color(Some(colour.into()));
         let colour = crate::style::coloured(stream);
-        let text = self.render(|tokens| terminal_handler(options, colour, tokens));
+        let text = self.render(|tokens| terminal_handler(&options, colour, tokens));
         (text.trim_end().to_owned(), edge)
     }
 
@@ -311,6 +338,10 @@ impl Diagnostic {
         }
         if !self.candidates.is_empty() {
             summary.push_str(&format!(" ({})", self.candidates.join(", ")));
+        }
+        for part in &self.parts {
+            summary.push_str("; ");
+            summary.push_str(&part.summary());
         }
         for hint in &self.hints {
             summary.push_str("; ");
@@ -405,11 +436,11 @@ impl miette::Diagnostic for Report {
 
 /// A terminal's handler, in `colour` or not, colouring the source by its `tokens` if in colour.
 fn terminal_handler(
-    options: MietteHandlerOpts,
+    options: &MietteHandlerOpts,
     colour: bool,
     tokens: Tokens<'_>,
 ) -> Box<dyn ReportHandler> {
-    let options = options.color(colour);
+    let options = options.clone().color(colour);
     let options = match colour.then(tokens).flatten() {
         Some(code) => options.with_syntax_highlighting(Frame::coloured(code)),
         None => options,
@@ -561,6 +592,45 @@ mod tests {
     }
 
     #[test]
+    fn parts_follow_their_headline_and_its_hints_close_the_last() {
+        let whole = Diagnostic::new("play `p` failed in 2 places")
+            .parts([
+                Diagnostic::new("1 of 2, at step `s`")
+                    .cause("too dark")
+                    .hint("actual: a.png"),
+                Diagnostic::new("2 of 2")
+                    .cause("too light")
+                    .hint("actual: b.png"),
+            ])
+            .recorded("its video is in /tmp/v.mp4")
+            .hint("`UPDATE=1` takes them");
+        assert_eq!(
+            whole.plain(),
+            indoc! {"
+                × play `p` failed in 2 places
+
+                × 1 of 2, at step `s`
+                ╰─▶ too dark
+                help: actual: a.png
+
+                × 2 of 2
+                ╰─▶ too light
+                help: actual: b.png
+
+                      its video is in /tmp/v.mp4
+                      `UPDATE=1` takes them"}
+        );
+        let beside = whole.beside_recordings();
+        assert!(!beside.text.contains("v.mp4"), "{}", beside.text);
+        assert!(beside.text.contains("`UPDATE=1`"), "{}", beside.text);
+        assert_eq!(
+            whole.summary(),
+            "play `p` failed in 2 places; 1 of 2, at step `s`: too dark; actual: a.png; \
+             2 of 2: too light; actual: b.png; its video is in /tmp/v.mp4; `UPDATE=1` takes them"
+        );
+    }
+
+    #[test]
     fn a_warning_is_marked_apart_from_an_error() {
         assert_eq!(
             Diagnostic::warning("it was skipped").plain(),
@@ -583,7 +653,7 @@ mod tests {
     /// What miette draws for a terminal, as `for_terminal` sets it up, in colour or not.
     fn on_a_terminal(diagnostic: &Diagnostic, colour: bool) -> String {
         let options = MietteHandlerOpts::new().force_graphical(true);
-        diagnostic.render(|tokens| terminal_handler(options, colour, tokens))
+        diagnostic.render(|tokens| terminal_handler(&options, colour, tokens))
     }
 
     #[test]

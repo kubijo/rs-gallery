@@ -180,7 +180,7 @@ impl Interactions {
         let failed = self
             .finished
             .as_ref()
-            .is_some_and(|run| run.failure.is_some());
+            .is_some_and(|run| !run.failures.is_empty());
         if !failed {
             log.extend(self.outline.iter().skip(reached).cloned());
         }
@@ -926,7 +926,7 @@ fn run_log(
                 }
             }
             ui.painter().set(rail, rail_between(&nodes));
-            if let Some(failure) = plays.finished().and_then(|run| run.failure.as_ref()) {
+            for failure in plays.finished().iter().flat_map(|run| &run.failures) {
                 ui.add_space(space::ITEM);
                 ui.colored_label(ui.visuals().error_fg_color, failure.reason());
                 if let Some(step) = failure.step() {
@@ -1039,7 +1039,7 @@ fn status(standing: Option<Standing>, finished: Option<&PlayRun>) -> String {
         (Some(Standing::Paused), _) => "Paused".to_owned(),
         (Some(Standing::Pausing), _) => "Pausing at its gesture's end…".to_owned(),
         (Some(Standing::Playing), _) => "Running…".to_owned(),
-        (None, Some(run)) if run.failure.is_some() => {
+        (None, Some(run)) if !run.failures.is_empty() => {
             format!("Failed after {} frames", run.frames)
         }
         (None, Some(run)) => format!("Passed in {} frames", run.frames),

@@ -354,7 +354,7 @@ pub(super) fn shoot_with_globals(
             if let Ok(Some(film)) = &mut film {
                 film.end(&mut harness);
             }
-            watch.view.end(run.failure.is_some(), run.frames);
+            watch.view.end(&run.failures, run.frames);
             let (videos, lost) = finish(&mut harness);
             let mut video_paths: Vec<Utf8PathBuf> =
                 videos.iter().map(|video| video.path.clone()).collect();
@@ -378,60 +378,23 @@ pub(super) fn shoot_with_globals(
                 }
                 (report, std::mem::take(&mut video_paths))
             };
+            let with_taken = |report: Diagnostic, log: &[Entry]| {
+                log.iter()
+                    .filter_map(Entry::taken)
+                    .fold(report, |report, path| {
+                        let path = crate::style::path(path, watch.stream);
+                        report.hint(format!("taken as a reference by this play: {path}"))
+                    })
+            };
             // Reported before anything else is drawn: settling again
             // could fail on the very thing the play did, and that
             // would stop the run instead of reporting the play.
-            if let Some(failure) = &run.failure {
-                let at = failure
-                    .step()
-                    .map(|step| format!(" at step `{step}`"))
-                    .unwrap_or_default();
-                let mut report = Diagnostic::new(format!(
-                    "play `{}` on `{}` failed{at}",
-                    play.name, scene.name
-                ));
-                report = match failure.check() {
-                    Some(check) => {
-                        if let Some(message) = &check.message {
-                            report = report.cause(message);
-                        }
-                        report = report
-                            .cause(format!("expected {} {}", check.subject, check.expected))
-                            .cause(format!(
-                                "found {}",
-                                check.actual.as_deref().unwrap_or("nothing matched")
-                            ));
-                        if let Some(explanation) = &check.explanation {
-                            report = report.cause(explanation);
-                        }
-                        match &check.kept {
-                            Some(kept) => with_kept(report, kept, watch.stream),
-                            None => report,
-                        }
-                    }
-                    None => report.cause(failure.reason()),
-                };
-                for path in run.log.iter().filter_map(Entry::taken) {
-                    report = report.hint(format!(
-                        "taken as a reference before it failed: {}",
-                        crate::style::path(path, watch.stream)
-                    ));
-                }
-                if !failure.on_screen().is_empty() {
-                    report = report.cause(on_screen(failure.on_screen()));
-                }
+            if !run.failures.is_empty() {
+                let report = play_failed(&play.name, scene.name, &run.failures, watch.stream);
+                let mut report = with_taken(report, &run.log);
                 // Likely why: a knob is not at the value set for it.
                 for reason in ledger.not_yet_reasons() {
                     report = report.hint(format!("not at the value set: {reason}"));
-                }
-                if let Some(at) = failure.at() {
-                    let label = if failure.check().is_some() {
-                        "expected here"
-                    } else {
-                        "failed here"
-                    };
-                    let file = play_file(&at.file).map_or_else(|| at.file.clone(), String::from);
-                    report = report.source_at(file, at.line, at.column, label);
                 }
                 if let Some(dir) = &trace_dir
                     && run.log.iter().any(|entry| entry.trace.is_some())
@@ -442,13 +405,12 @@ pub(super) fn shoot_with_globals(
                     ));
                 }
                 let (report, video_paths) = with_video(with_lost(report, &lost), film);
-                let kept = failure.check().and_then(|check| check.kept.as_ref());
-                let report = with_offer(report, kept);
+                let report = with_offer(report, &run.failures);
                 watch.failed = Some(FailedShot::of(
                     shot,
                     &scene,
                     play,
-                    failure.clone(),
+                    std::mem::take(&mut run.failures),
                     &mut run,
                     video_paths,
                     lost,
@@ -485,7 +447,7 @@ pub(super) fn shoot_with_globals(
                 Ok(()) => None,
             };
             if let Some((what, reasons, untold)) = failed {
-                let error = crate::play::PlayError::new(reasons.join("; "));
+                let error = PlayError::new(reasons.join("; "));
                 let headline = format!(
                     "play `{}` on `{}` passed, but {what}",
                     play.name, scene.name
@@ -493,12 +455,13 @@ pub(super) fn shoot_with_globals(
                 let report = reasons
                     .into_iter()
                     .fold(Diagnostic::new(headline), Diagnostic::cause);
+                let report = with_taken(report, &run.log);
                 let (report, video_paths) = with_video(with_lost(report, untold), film);
                 watch.failed = Some(FailedShot::of(
                     shot,
                     &scene,
                     play,
-                    error,
+                    vec![error],
                     &mut run,
                     video_paths,
                     lost,
@@ -633,6 +596,65 @@ pub(super) fn shoot_with_globals(
     Ok(None)
 }
 
+/// That `play` on `scene` failed, for `stream`:
+/// by the one of its `failures`, or by each in turn.
+fn play_failed(play: &str, scene: &str, failures: &[PlayError], stream: Stream) -> Diagnostic {
+    let step = |failure: &PlayError, before: &str| {
+        let step = failure.step().map(|step| format!("{before} step `{step}`"));
+        step.unwrap_or_default()
+    };
+    let failed = format!("play `{play}` on `{scene}` failed");
+    if let [only] = failures {
+        let headline = format!("{failed}{}", step(only, " at"));
+        return with_failure(Diagnostic::new(headline), only, stream);
+    }
+    let count = failures.len();
+    let each = failures.iter().zip(1..).map(|(one, nth)| {
+        let headline = format!("{nth} of {count}{}", step(one, ", at"));
+        with_failure(Diagnostic::new(headline), one, stream)
+    });
+    Diagnostic::new(format!("{failed} in {count} places")).parts(each)
+}
+
+/// `report`, bound for `stream`, with what the check expected and found
+/// or why else it failed, and the play's line.
+fn with_failure(mut report: Diagnostic, failure: &PlayError, stream: Stream) -> Diagnostic {
+    report = match failure.check() {
+        Some(check) => {
+            if let Some(message) = &check.message {
+                report = report.cause(message);
+            }
+            report = report
+                .cause(format!("expected {} {}", check.subject, check.expected))
+                .cause(format!(
+                    "found {}",
+                    check.actual.as_deref().unwrap_or("nothing matched")
+                ));
+            if let Some(explanation) = &check.explanation {
+                report = report.cause(explanation);
+            }
+            match &check.kept {
+                Some(kept) => with_kept(report, kept, stream),
+                None => report,
+            }
+        }
+        None => report.cause(failure.reason()),
+    };
+    if !failure.on_screen().is_empty() {
+        report = report.cause(on_screen(failure.on_screen()));
+    }
+    if let Some(at) = failure.at() {
+        let label = if failure.check().is_some() {
+            "expected here"
+        } else {
+            "failed here"
+        };
+        let file = play_file(&at.file).map_or_else(|| at.file.clone(), String::from);
+        report = report.source_at(file, at.line, at.column, label);
+    }
+    report
+}
+
 /// `report`, bound for `stream`, with what a failed snapshot check left to look at.
 pub(super) fn with_kept(mut report: Diagnostic, kept: &Kept, stream: Stream) -> Diagnostic {
     if let Some(diff) = &kept.diff {
@@ -666,15 +688,24 @@ pub(super) fn with_lost(report: Diagnostic, lost: &[String]) -> Diagnostic {
     })
 }
 
-/// `report` with how to take what a failed snapshot check saw, if that is on offer:
-/// last, set apart from the files before it.
-pub(super) fn with_offer(report: Diagnostic, kept: Option<&Kept>) -> Diagnostic {
-    match kept {
-        Some(kept) if kept.acceptance == Acceptance::Offered => {
-            report.hint_apart("`UPDATE_SNAPSHOTS=1` takes what it saw as the reference")
-        }
-        _ => report,
+/// `report` with how to take what the snapshot checks among `failures` saw,
+/// if that is on offer: last, set apart from the files before it.
+fn with_offer(report: Diagnostic, failures: &[PlayError]) -> Diagnostic {
+    let offered = |failure: &PlayError| {
+        let kept = failure.check().and_then(|check| check.kept.as_ref());
+        kept.is_some_and(|kept| kept.acceptance == Acceptance::Offered)
+    };
+    if !failures.iter().any(offered) {
+        return report;
     }
+    report.hint_apart(match failures {
+        [_] => "`UPDATE_SNAPSHOTS=1` takes what it saw as the reference",
+        // Drawn under the last failure, which may be no snapshot check.
+        _ => {
+            "with `UPDATE_SNAPSHOTS=1`, each failed snapshot check that settled \
+             takes what it saw as its reference"
+        }
+    })
 }
 
 /// A snapshot's diff in its colours, changed lines `tinted`

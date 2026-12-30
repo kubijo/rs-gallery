@@ -99,6 +99,7 @@ def the_trials_came_out_as_meant(run: Run, scenes: Path, out: Path) -> Iterator[
     yield from results_and_report_have_every_trial(run, out, page)
     yield from a_screenshot_within_its_budget_is_tolerated(page)
     yield from a_panic_at_a_frames_end_is_told_at_its_line(run)
+    yield from every_place_a_play_failed_in_is_told(run)
 
 
 def results_and_report_have_every_trial(run: Run, out: Path, page: ReportPage) -> Iterator[str]:
@@ -126,6 +127,11 @@ def a_panic_at_a_frames_end_is_told_at_its_line(run: Run) -> Iterator[str]:
         yield "a panic at a frame's end did not fail its play at the line that panics"
 
 
+def every_place_a_play_failed_in_is_told(run: Run) -> Iterator[str]:
+    if "4 of 4" not in run.output:
+        yield "a play did not tell its panic after its three soft failures"
+
+
 def failing_snapshots_are_shown(catalog: Catalog) -> Iterator[str]:
     """Not captured, so that a terminal has them in colour."""
     say("what failing snapshots look like:")
@@ -142,6 +148,8 @@ def a_reference_is_taken_when_asked_for(catalog: Catalog) -> Iterator[str]:
         run = tests(catalog, play, UPDATE_SNAPSHOTS=update)
         if run.status or run.passed != 1:
             yield from explained(run, [f"{play} did not pass with it at {update}"])
+        elif (f"{play} took as its reference: " in run.output) != (update == "1"):
+            yield from explained(run, [f"{play} did not say right what it took at {update}"])
 
 
 def a_panicking_callback_is_named(catalog: Catalog, out: Path) -> Iterator[str]:

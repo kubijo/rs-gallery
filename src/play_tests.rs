@@ -14,6 +14,7 @@ use crate::{
 
 mod matchers;
 mod screenshots;
+mod soft;
 
 /// A fresh directory of this test's own.
 fn scratch(name: &str) -> Utf8PathBuf {

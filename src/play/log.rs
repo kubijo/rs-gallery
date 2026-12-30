@@ -148,10 +148,6 @@ impl Entry {
             .find(|attachment| attachment.kind == AttachmentKind::Reference)
             .map(|attachment| attachment.path.as_path())
     }
-
-    pub(crate) fn failed(&self) -> bool {
-        self.outcome == Some(Outcome::Failed)
-    }
 }
 
 impl Check {

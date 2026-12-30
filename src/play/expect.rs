@@ -176,6 +176,7 @@ fn widgets(count: usize) -> String {
 #[must_use = "an expectation checks nothing until one of its matchers is called"]
 pub struct Expect<'p, 'd> {
     play: &'p mut Play<'d>,
+    soft: bool,
     by: By,
     negated: bool,
     message: Option<String>,
@@ -188,7 +189,7 @@ pub trait Subject<'p, 'd: 'p>: sealed::Sealed {
     type Expect;
 
     #[doc(hidden)]
-    fn expect(self, play: &'p mut Play<'d>) -> Self::Expect;
+    fn expect(self, play: &'p mut Play<'d>, soft: bool) -> Self::Expect;
 }
 
 mod sealed {
@@ -202,9 +203,10 @@ mod sealed {
 impl<'p, 'd: 'p> Subject<'p, 'd> for By {
     type Expect = Expect<'p, 'd>;
 
-    fn expect(self, play: &'p mut Play<'d>) -> Expect<'p, 'd> {
+    fn expect(self, play: &'p mut Play<'d>, soft: bool) -> Expect<'p, 'd> {
         Expect {
             play,
+            soft,
             by: self,
             negated: false,
             message: None,
@@ -216,28 +218,66 @@ impl<'p, 'd: 'p> Subject<'p, 'd> for By {
 impl<'p, 'd: 'p> Subject<'p, 'd> for &str {
     type Expect = Expect<'p, 'd>;
 
-    fn expect(self, play: &'p mut Play<'d>) -> Expect<'p, 'd> {
-        By::from(self).expect(play)
+    fn expect(self, play: &'p mut Play<'d>, soft: bool) -> Expect<'p, 'd> {
+        By::from(self).expect(play, soft)
     }
 }
 
 impl<'p, 'd: 'p> Subject<'p, 'd> for String {
     type Expect = Expect<'p, 'd>;
 
-    fn expect(self, play: &'p mut Play<'d>) -> Expect<'p, 'd> {
-        By::from(self).expect(play)
+    fn expect(self, play: &'p mut Play<'d>, soft: bool) -> Expect<'p, 'd> {
+        By::from(self).expect(play, soft)
     }
 }
 
 impl<'p, 'd: 'p> Subject<'p, 'd> for Canvas {
     type Expect = ExpectCanvas<'p, 'd>;
 
-    fn expect(self, play: &'p mut Play<'d>) -> ExpectCanvas<'p, 'd> {
+    fn expect(self, play: &'p mut Play<'d>, soft: bool) -> ExpectCanvas<'p, 'd> {
         ExpectCanvas {
             play,
+            soft,
             message: None,
             within: None,
         }
+    }
+}
+
+/// What [`Play::soft`] gives: the play's checks,
+/// each letting the play go on when it fails.
+#[must_use = "it checks nothing until one of its checks is called"]
+pub struct Soft<'p, 'd> {
+    play: &'p mut Play<'d>,
+}
+
+impl<'p, 'd> Soft<'p, 'd> {
+    /// [`Play::expect`], softly.
+    pub fn expect<S: Subject<'p, 'd>>(self, subject: S) -> S::Expect {
+        subject.expect(self.play, true)
+    }
+
+    /// [`Play::expect_value`], softly.
+    ///
+    /// # Errors
+    /// When a frame cannot be drawn.
+    #[track_caller]
+    pub fn expect_value<T: Debug, K>(
+        self,
+        poll: impl FnMut(&Play<'d>) -> T,
+        expected: impl Expected<T, K>,
+    ) -> PlayResult {
+        self.play
+            .value_settles(poll, expected, Location::caller(), true)
+    }
+
+    /// [`Play::expect_action`], softly.
+    ///
+    /// # Errors
+    /// When a frame cannot be drawn.
+    #[track_caller]
+    pub fn expect_action<K>(self, expected: impl Expected<String, K>) -> PlayResult {
+        self.play.action_comes(expected, Location::caller(), true)
     }
 }
 
@@ -245,7 +285,32 @@ impl<'d> Play<'d> {
     /// Expect something of a widget, `p.expect("Name").to_have_value("Ada")?`,
     /// or of the canvas, `p.expect(Canvas).to_match_screenshot("saved")?`.
     pub fn expect<'p, S: Subject<'p, 'd>>(&'p mut self, subject: S) -> S::Expect {
-        subject.expect(self)
+        let soft = self.softly;
+        subject.expect(self, soft)
+    }
+
+    /// Check what comes next softly, `p.soft().expect("Name").to_have_value("Ada")?`:
+    /// when it fails, the play goes on, and fails at its end with every such failure.
+    ///
+    /// Only the check's own verdict is soft.
+    /// A frame that can't be drawn while it waits still ends the play.
+    pub fn soft(&mut self) -> Soft<'_, 'd> {
+        Soft { play: self }
+    }
+
+    /// Run `body` with every check in it [soft](Self::soft),
+    /// a helper's too: `p.softly(|p| shows_total(p, 42))?`.
+    ///
+    /// # Errors
+    /// Whatever ended `body` early,
+    /// such as a gesture that failed.
+    pub fn softly(&mut self, body: impl FnOnce(&mut Self) -> PlayResult) -> PlayResult {
+        let was = std::mem::replace(&mut self.softly, true);
+        // Caught, or a play that handles the panic
+        // would go on with every check soft.
+        let outcome = self.caught(body);
+        self.softly = was;
+        outcome
     }
 
     /// Draw frames until `poll` returns a value `expected` accepts,
@@ -259,10 +324,19 @@ impl<'d> Play<'d> {
     #[track_caller]
     pub fn expect_value<T: Debug, K>(
         &mut self,
-        mut poll: impl FnMut(&Self) -> T,
+        poll: impl FnMut(&Self) -> T,
         expected: impl Expected<T, K>,
     ) -> PlayResult {
-        let at = Location::caller();
+        self.value_settles(poll, expected, Location::caller(), self.softly)
+    }
+
+    fn value_settles<T: Debug, K>(
+        &mut self,
+        mut poll: impl FnMut(&Self) -> T,
+        expected: impl Expected<T, K>,
+        at: &'static Location<'static>,
+        soft: bool,
+    ) -> PlayResult {
         let start = self.frame;
         let mut waited = 0;
         loop {
@@ -287,7 +361,7 @@ impl<'d> Play<'d> {
                     message: None,
                     kept: None,
                 };
-                return self.checked(check, start, at, holds, false);
+                return self.checked(check, start, at, holds, false, soft);
             }
             self.frame(Vec::new()).map_err(|error| error.located(at))?;
             waited += 1;
@@ -302,7 +376,15 @@ impl<'d> Play<'d> {
     /// the error lists what it did report.
     #[track_caller]
     pub fn expect_action<K>(&mut self, expected: impl Expected<String, K>) -> PlayResult {
-        let at = Location::caller();
+        self.action_comes(expected, Location::caller(), self.softly)
+    }
+
+    fn action_comes<K>(
+        &mut self,
+        expected: impl Expected<String, K>,
+        at: &'static Location<'static>,
+        soft: bool,
+    ) -> PlayResult {
         let start = self.frame;
         let mut waited = 0;
         loop {
@@ -318,7 +400,7 @@ impl<'d> Play<'d> {
                     message: None,
                     kept: None,
                 };
-                return self.checked(check, start, at, holds, false);
+                return self.checked(check, start, at, holds, false, soft);
             }
             self.frame(Vec::new()).map_err(|error| error.located(at))?;
             waited += 1;
@@ -702,6 +784,7 @@ impl Expect<'_, '_> {
                 .then(|| "a snapshot has no opposite to expect with `.not()`".to_owned()),
             message: self.message,
             within: self.within,
+            soft: self.soft,
         };
         asked.run(self.play, Of::Tree { by: Some(&self.by) }, at)
     }
@@ -767,6 +850,7 @@ impl Expect<'_, '_> {
     ) -> PlayResult {
         let Self {
             play,
+            soft,
             by,
             negated,
             message,
@@ -795,7 +879,7 @@ impl Expect<'_, '_> {
                     message,
                     kept: None,
                 };
-                return play.checked(check, start, at, passed, found.is_empty());
+                return play.checked(check, start, at, passed, found.is_empty(), soft);
             }
             play.frame(Vec::new()).map_err(|error| error.located(at))?;
             waited += 1;

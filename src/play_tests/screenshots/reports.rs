@@ -161,6 +161,29 @@ fn a_play_that_opts_out_of_its_video_is_reported_with_its_images_and_no_player()
 }
 
 #[test]
+fn every_picture_that_fails_softly_is_in_the_report_with_a_video_or_without() {
+    let dir = scratch("reports-soft");
+    std::fs::create_dir_all(&dir).expect("made");
+    take(red, soft::takes_two, &dir);
+    for own in [None, Some(Video::Off)] {
+        let (checked, result) = reported_with(blue, soft::takes_two, own, &dir, Video::Failing);
+        checked.outcome(false).expect_err("both are another colour");
+        assert_eq!(result["verdict"], "failed");
+        assert_eq!(result["video"].is_null(), own.is_some());
+        let failure = result["failure"]["text"].as_str().expect("a failure");
+        let links = links(&dir);
+        for name in ["greeting", "farewell"] {
+            let check = format!(r#"matches screenshot "{name}""#);
+            assert!(failure.contains(&check), "{failure}");
+            for kind in ["", ".new", ".diff"] {
+                let file = format!("{name}.glow{kind}.png");
+                assert!(links.iter().any(|link| link.ends_with(&file)), "{links:?}");
+            }
+        }
+    }
+}
+
+#[test]
 fn a_line_of_the_log_says_where_the_video_shows_it_begin() {
     let dir = scratch("reports-seek");
     std::fs::create_dir_all(&dir).expect("made");

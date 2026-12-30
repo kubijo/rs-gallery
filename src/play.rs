@@ -1,10 +1,14 @@
 //! Plays: scripts that drive a scene through its accessibility tree,
 //! finding widgets by label or role rather than by position.
 //!
-//! A play is compiled into the scenes dylib, which has its own copy of every crate.
-//! AccessKit hashes its node map with foldhash, seeded per copy,
-//! so only the host can search a tree the host built.
-//! Queries cross the [`PlayDriver`] vtable as a [`By`] and return owned [`Found`]s.
+//! A play is compiled into the scenes dylib, which has
+//! its own copy of every crate.
+//!
+//! AccessKit hashes its node map with foldhash, seeded
+//! per copy, so only the host can search a tree the host built.
+//!
+//! Queries cross the [`PlayDriver`] vtable
+//! as a [`By`] and return owned [`Found`]s.
 //!
 //! Each gesture is a fixed sequence of frames,
 //! so a play draws the same frames on any machine.
@@ -34,7 +38,7 @@ mod shortcut;
 pub(crate) mod snapshot;
 pub(crate) mod tree;
 
-pub use expect::{Expect, Expected, Subject};
+pub use expect::{Expect, Expected, Soft, Subject};
 use log::{Check, Entry, Outcome, What};
 pub use screenshot::{Canvas, ExpectCanvas, Screenshot};
 
@@ -72,7 +76,7 @@ inventory::collect!(PlayEntry);
 /// What a play, a step or a gesture came to.
 pub type PlayResult = Result<(), PlayError>;
 
-/// Why a play stopped, where in its source, and in which step.
+/// Why a play failed, where in its source, and in which step.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct PlayError {
     reason: String,
@@ -82,8 +86,10 @@ pub struct PlayError {
     at: Option<SourceAt>,
     /// The labels in the tree when a widget could not be found.
     on_screen: Vec<String>,
-    /// The check that failed, when a matcher is what stopped it.
+    /// The check that failed, when it was one.
     check: Option<Box<Check>>,
+    /// Whether the play's log shows an entry it can come from.
+    logged: bool,
 }
 
 /// A line in a play's or a scene's source.
@@ -112,6 +118,7 @@ impl PlayError {
             at: None,
             on_screen: Vec::new(),
             check: None,
+            logged: false,
         }
     }
 
@@ -133,6 +140,15 @@ impl PlayError {
 
     pub(crate) fn on_screen(&self) -> &[String] {
         &self.on_screen
+    }
+
+    pub(crate) fn is_logged(&self) -> bool {
+        self.logged
+    }
+
+    pub(crate) fn logged(mut self) -> Self {
+        self.logged = true;
+        self
     }
 
     /// Blame `step`, unless a step inside it was already blamed.
@@ -576,7 +592,8 @@ fn points(bounds: Option<accesskit::Rect>, pixels_per_point: f32) -> egui::Rect 
 /// Gestures take a [`By`] and wait, a frame at a time,
 /// until exactly one widget matches.
 ///
-/// [`query`](Self::query), [`get`](Self::get) and their kin read the tree.
+/// [`query`](Self::query), [`get`](Self::get)
+/// and their kin read the tree.
 pub struct Play<'d> {
     driver: &'d mut dyn PlayDriver,
     /// The play's function, as its [`PlayEntry`] names it.
@@ -588,7 +605,17 @@ pub struct Play<'d> {
     log: Vec<Entry>,
     /// Labels of the steps now running, outermost first.
     open: Vec<String>,
-    /// Steps finished so far, which numbers their screenshots.
+    /// The [soft](Self::soft) checks
+    /// that failed, in order.
+    soft: Vec<PlayError>,
+    /// Whether an `expect` is soft without
+    /// saying so, as in [`softly`](Self::softly).
+    softly: bool,
+    /// Whether an entry of the log failed
+    /// for more than a soft check.
+    failed_hard: bool,
+    /// Steps finished so far,
+    /// which numbers their screenshots.
     steps_done: usize,
     wait_frames: u32,
     pace: Pace,
@@ -619,7 +646,8 @@ pub(crate) struct Cover {
     pub(crate) order: egui::Order,
     /// Its title, when it is a window.
     pub(crate) window: Option<String>,
-    /// It lies beneath the widget, whose own area takes no presses.
+    /// It lies beneath the widget,
+    /// whose own area takes no presses.
     pub(crate) beneath: bool,
 }
 
@@ -813,7 +841,8 @@ impl KnobsSet {
 pub(crate) struct PlayRun {
     pub(crate) log: Vec<Entry>,
     pub(crate) frames: u32,
-    pub(crate) failure: Option<PlayError>,
+    /// All that failed it, in order; none when it passed.
+    pub(crate) failures: Vec<PlayError>,
 }
 
 /// How much of a scene's clock one of a play's frames is: a 60th of a second, headless and live
@@ -872,6 +901,8 @@ impl Pace {
 }
 /// Most frames a play's last knob keys get to land in once it is over.
 const TAIL_FRAMES: u32 = 8;
+/// Between a step's label and that of a step inside it, in the path they make.
+const WITHIN: &str = " › ";
 
 /// Run `play`, its panic caught by the `std` this copy of gallery links,
 /// which is the only one that can catch it.
@@ -890,31 +921,48 @@ pub(crate) fn run(entry: &PlayEntry, driver: &mut dyn PlayDriver) -> PlayRun {
         actions: Vec::new(),
         log: Vec::new(),
         open: Vec::new(),
+        soft: Vec::new(),
+        softly: false,
+        failed_hard: false,
         steps_done: 0,
         wait_frames: DEFAULT_WAIT_FRAMES,
         pace: Pace::default(),
         knobs_set: KnobsSet::default(),
     };
     // A `#[play]` catches its own panics, in the copy of gallery that raised them.
-    // This catches one from an entry built by hand, and leaves the hook loud:
-    // a panic from gallery's own code under a scenes dylib aborts, and should say why first.
-    let mut failure = match panic::catch_unwind(AssertUnwindSafe(|| (entry.run)(&mut play))) {
-        Ok(Ok(())) => None,
-        Ok(Err(error)) => Some(error),
-        Err(panic) => Some(panicked(panic)),
-    };
-    // A failure the driver kept that no look or frame came after to say,
-    // as on a stop while paused after the last step.
-    if failure.is_none()
-        && let Some(why) = play.driver.take_failure()
-    {
-        failure = Some(play.driver_error(why));
+    // This catches one from an entry built by hand or from the winding up,
+    // and leaves the hook loud: a panic from gallery's own code
+    // under a scenes dylib aborts, and should say why first.
+    let ended = panic::catch_unwind(AssertUnwindSafe(|| {
+        (entry.run)(&mut play).and_then(|()| play.wind_up())
+    }))
+    .unwrap_or_else(|panic| Err(panicked(panic)));
+    let mut failures = play.soft;
+    if let Err(mut error) = ended {
+        // Not told by the error itself, which the play may have reworded.
+        error.logged = play.failed_hard;
+        failures.push(error);
     }
-    // A knob may come and go as the scene changes, so a key is held to account
-    // only once the play is over, and only if its last value never landed.
-    if failure.is_none() {
+    PlayRun {
+        log: play.log,
+        frames: play.frame,
+        failures,
+    }
+}
+
+impl Play<'_> {
+    /// Fail for what shows only once the play's body is over.
+    ///
+    /// A knob may come and go as the scene changes, so a key is held to account
+    /// only here, and only if its last value never landed.
+    fn wind_up(&mut self) -> PlayResult {
+        // A failure the driver kept that no look or frame came after to say,
+        // as on a stop while paused after the last step.
+        if let Some(why) = self.driver.take_failure() {
+            return Err(self.driver_error(why));
+        }
         // Only the play's own keys: the shot's were checked before it began.
-        let unseen = |play: &Play<'_>| {
+        let unseen = |play: &Self| {
             let mut unseen: Vec<_> = play
                 .driver
                 .unlanded()
@@ -928,35 +976,23 @@ pub(crate) fn run(entry: &PlayEntry, driver: &mut dyn PlayDriver) -> PlayRun {
         // Keys set after the play's last frame get frames to land in while they keep landing:
         // one may declare another's knob, or widen its range.
         // A frame judges what earlier frames declared, so two must land nothing before giving up.
-        let mut left = unseen(&play);
+        let mut left = unseen(self);
         let mut idle = 0;
         for _ in 0..TAIL_FRAMES {
             if left.is_empty() || idle == 2 {
                 break;
             }
-            if let Err(error) = play.frame(Vec::new()) {
-                failure = Some(error);
-                break;
-            }
-            let now = unseen(&play);
+            self.frame(Vec::new())?;
+            let now = unseen(self);
             idle = if now.len() < left.len() { 0 } else { idle + 1 };
             left = now;
         }
-        if failure.is_none() {
-            failure = left
-                .into_iter()
-                .next()
-                .map(|(at, left)| left.into_error().located(at));
+        match left.into_iter().next() {
+            Some((at, left)) => Err(left.into_error().located(at)),
+            None => Ok(()),
         }
     }
-    PlayRun {
-        log: play.log,
-        frames: play.frame,
-        failure,
-    }
-}
 
-impl Play<'_> {
     /// A named part of the script, logged and traced as one.
     /// A panic inside it is reported as the step's failure, naming the step.
     ///
@@ -975,7 +1011,7 @@ impl Play<'_> {
             .chain([&label])
             .cloned()
             .collect::<Vec<_>>()
-            .join(" › ");
+            .join(WITHIN);
         self.entered(What::Step { label, path }, Location::caller(), body)
     }
 
@@ -991,6 +1027,7 @@ impl Play<'_> {
         body: impl FnOnce(&mut Self) -> PlayResult,
     ) -> PlayResult {
         let index = self.log.len();
+        let soft_before = self.soft.len();
         let opens_step = matches!(what, What::Step { .. });
         if let What::Step { label, .. } = &what {
             self.open.push(label.clone());
@@ -1018,14 +1055,12 @@ impl Play<'_> {
             self.steps_done += 1;
             self.driver.end_step();
         }
+        self.failed_hard |= outcome.is_err();
+        let passed = outcome.is_ok() && self.soft.len() == soft_before;
         let entry = &mut self.log[index];
         entry.frames.end = self.frame;
         entry.trace = trace;
-        entry.outcome = Some(if outcome.is_ok() {
-            Outcome::Passed
-        } else {
-            Outcome::Failed
-        });
+        entry.outcome = Some(passed.into());
         self.driver.logged(index, &self.log[index]);
         outcome.map_err(|error| {
             let error = error.located(at);
@@ -1043,7 +1078,8 @@ impl Play<'_> {
         caught(|| body(self)).and_then(|outcome| outcome)
     }
 
-    /// Log a finished check, and fail with it when its `outcome` is a failure.
+    /// Log a finished check, and fail with it when its `outcome` is a failure,
+    /// at once or, if it is `soft`, at the play's end.
     /// `nothing_matched` puts the labels on screen into the failure.
     fn checked(
         &mut self,
@@ -1052,6 +1088,7 @@ impl Play<'_> {
         at: &Location<'_>,
         outcome: impl Into<Outcome>,
         nothing_matched: bool,
+        soft: bool,
     ) -> PlayResult {
         let outcome = outcome.into();
         self.log.push(Entry {
@@ -1072,7 +1109,15 @@ impl Play<'_> {
             error = error.seeing(self.driver.labels());
         }
         error.check = Some(Box::new(check));
-        Err(error)
+        if !soft {
+            self.failed_hard = true;
+            return Err(error);
+        }
+        if !self.open.is_empty() {
+            error = error.in_step(&self.open.join(WITHIN));
+        }
+        self.soft.push(error.logged());
+        Ok(())
     }
 
     /// The widgets `by` matches, or a panic that fails the play with why they can't be read.
@@ -1178,7 +1223,7 @@ impl Play<'_> {
                     kept: None,
                 };
                 return self
-                    .checked(check, start, at, held, true)
+                    .checked(check, start, at, held, true, false)
                     .map_err(|mut error| {
                         // The condition is a closure with nothing to name it by,
                         // so the wait is what the failure reports; the log keeps the check.

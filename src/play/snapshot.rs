@@ -131,6 +131,7 @@ pub(super) struct Asked {
     pub(super) misused: Option<String>,
     pub(super) message: Option<String>,
     pub(super) within: Option<u32>,
+    pub(super) soft: bool,
 }
 
 impl Asked {
@@ -183,8 +184,9 @@ impl Asked {
             ref verdict => (verdict.passes() || taken).into(),
         };
         let nothing_matched = look.verdict == Verdict::Unmatched(Unmatched::Nothing);
+        let soft = self.soft;
         let check = self.check(actual, kept);
-        play.checked(check, start, at, outcome, nothing_matched)
+        play.checked(check, start, at, outcome, nothing_matched, soft)
     }
 
     /// Fail the check for `reason` before anything
@@ -196,8 +198,9 @@ impl Asked {
         start: u32,
         at: &'static Location<'static>,
     ) -> PlayResult {
+        let soft = self.soft;
         let check = self.check(Some(reason), Kept::default());
-        play.checked(check, start, at, false, false)
+        play.checked(check, start, at, false, false, soft)
     }
 
     fn check(self, actual: Option<String>, kept: Kept) -> Check {
