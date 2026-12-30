@@ -29,8 +29,10 @@ pub trait CatalogGlobals: Default + Serialize + DeserializeOwned + 'static {
 /// A global control's label, typed with its value.
 /// Use one key in [`CatalogGlobals::controls`] and [`SceneCtx::set_global`](crate::SceneCtx::set_global).
 ///
-/// ```ignore
-/// const LANGUAGE: GlobalKey<Language> = GlobalKey::new("Language");
+/// ```
+/// use gallery::GlobalKey;
+///
+/// const SCALE: GlobalKey<f32> = GlobalKey::new("Scale");
 /// ```
 ///
 /// A key of the wrong type doesn't compile:

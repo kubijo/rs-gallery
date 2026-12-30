@@ -1,3 +1,5 @@
+use gallery_build::Video;
+
 use super::*;
 use crate::video::decode;
 
@@ -236,6 +238,8 @@ fn recorded_in(
             name: "plays",
             module_path: "reference",
             file: file!(),
+            // Only for a catalog's tests: a capture ignores it.
+            video: Some(Video::Off),
             run,
         })
         .into_iter()

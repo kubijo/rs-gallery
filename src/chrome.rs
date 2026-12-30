@@ -5,10 +5,6 @@ use crate::theme::{self, line, size, space, state, surface, text};
 
 /// A panel's header: a band [`size::HEADER`] tall with its gutter under it,
 /// a title and a note at its start, and its controls laid out from its end.
-///
-/// ```ignore
-/// Bar::titled("Actions").show(ui, |ui| ui.button("Clear").clicked());
-/// ```
 #[derive(Clone, Copy)]
 pub(crate) struct Bar<'a> {
     fill: egui::Color32,
@@ -180,10 +176,6 @@ fn snapped(ui: &egui::Ui, at: f32) -> (f32, f32) {
 
 /// A cell with one icon on it, clicked as a button:
 /// square and as tall as its bar or row, or across a rect it is given.
-///
-/// ```ignore
-/// IconCell::new(&icons.pop_out, "Pop out").glyph(size::GLYPH).show(ui).clicked()
-/// ```
 #[derive(Clone, Copy)]
 pub(crate) struct IconCell<'a> {
     icon: &'a crate::svg::Icon,

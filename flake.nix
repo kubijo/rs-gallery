@@ -220,6 +220,8 @@
                   ];
                 }
                 "(cd tools && pytest -q)"
+                # nextest, which `gallery-test` runs, runs no doctests.
+                "cargo test --doc --workspace --features kotlin"
                 {
                   name = "tests under coverage";
                   # One step: the gate keeps going after a failure, and a report built

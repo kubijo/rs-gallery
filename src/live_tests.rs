@@ -231,6 +231,7 @@ fn entry(name: &'static str, run: fn(&mut Play<'_>) -> PlayResult) -> PlayEntry 
         name,
         module_path: "m",
         file: file!(),
+        video: None,
         run,
     }
 }

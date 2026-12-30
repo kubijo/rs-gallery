@@ -322,6 +322,7 @@ fn reference_plays() -> Vec<PlayEntry> {
         name: "hover_it",
         module_path: "reference",
         file: file!(),
+        video: None,
         run: hover_it,
     }]
 }

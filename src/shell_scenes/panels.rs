@@ -126,6 +126,7 @@ fn interactions(ctx: &mut SceneCtx, ui: &mut Ui) {
             name,
             module_path: "shell_scenes::panels",
             file: file!(),
+            video: None,
             run: |_| Ok(()),
         })
         .to_vec()

@@ -10,16 +10,37 @@ content and any popup or window over it. A canvas too small for them grows to ho
 grown:
 
 ```rust
-p.expect(Canvas).to_match_screenshot("saved")?;
-p.expect(Canvas).to_match_screenshot(Screenshot::named("menu-open").tolerance(400))?;
+use gallery::prelude::*;
+
+#[scene]
+fn form(ctx: &mut SceneCtx, ui: &mut Ui) {
+    let saved = ctx.toggle("saved", false);
+    stage!(ctx, ui, |ui| {
+        if ui.button("Save").clicked() {
+            saved.set(true);
+        }
+        if saved.get() {
+            ui.label("Saved");
+        }
+        ui.menu_button("More", |ui| ui.button("Discard"));
+    });
+}
+
+#[play(form)]
+fn saves(p: &mut Play) -> PlayResult {
+    p.click("Save")?;
+    p.expect(Canvas).to_match_screenshot("saved")?;
+    p.click("More")?;
+    p.expect(Canvas)
+        .to_match_screenshot(Screenshot::named("menu-open").tolerance(400))
+}
 ```
 
 References sit beside the play's file, by module, play and the check's name, one per renderer, since wgpu and glow never
-draw a pixel alike: `__snapshots__/form/saves_after_a_moment/saved.wgpu.png`. The check's name is lower-cased and
-dashed, `"Menu open"` as `menu-open`; the module and the play are as written. Of two scene files with one name the
-second in the build is numbered, as `form_1`, so adding or renaming one can move the other's references. The tests run
-every play at 1280×720 and scale 1 with the scene's own knobs and the catalog's own `prose_scale`, so a reference means
-one thing.
+draw a pixel alike: `__snapshots__/form/saves/saved.wgpu.png`. The check's name is lower-cased and dashed, `"Menu open"`
+as `menu-open`; the module and the play are as written. Of two scene files with one name the second in the build is
+numbered, as `form_1`, so adding or renaming one can move the other's references. The tests run every play at 1280×720
+and scale 1 with the scene's own knobs and the catalog's own `prose_scale`, so a reference means one thing.
 
 A canvas that already matches passes without drawing a frame. Otherwise frames are drawn until the scene stops asking
 for them, as a shot's `settle` does, and that frame is judged. A canvas not settled when the wait budget runs out is
@@ -60,15 +81,38 @@ fonts and drivers leave it alone, and a change reads as lines in a review. It is
 what is inside it:
 
 ```rust
-p.expect(Canvas).to_match_accesskit_snapshot("saved")?;
-p.expect("Settings").to_match_accesskit_snapshot("settings")?; // a window, by its title
+use gallery::prelude::*;
+
+#[scene]
+fn form(ctx: &mut SceneCtx, ui: &mut Ui) {
+    let name = ctx.text("name", "");
+    let label = ui.label("Name");
+    let mut typed = name.get();
+    let field = ui.text_edit_singleline(&mut typed);
+    if field.labelled_by(label.id).changed() {
+        name.set(typed);
+    }
+    let settings = egui::Window::new("Settings").collapsible(false);
+    settings.show(ui.ctx(), |ui| ui.checkbox(&mut true, "Newsletter"));
+}
+
+#[play(form)]
+fn says_what_is_filled_in(p: &mut Play) -> PlayResult {
+    p.fill("Name", "Ada")?;
+    p.expect(Canvas).to_match_accesskit_snapshot("saved")?;
+    p.expect("Settings").to_match_accesskit_snapshot("settings") // a window, by its title
+}
 ```
 
 The reference is JSON in the shape `egui_inspection_tools` gives a tree for `egui_mcp`, without its ids and with the
-states it leaves out, named as AccessKit names them:
+states it leaves out, named as AccessKit names them. This is `saved`:
 
 ```json
 [
+  {
+    "role": "Label",
+    "value": "Name"
+  },
   {
     "role": "TextInput",
     "label": "Name",

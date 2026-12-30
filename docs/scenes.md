@@ -41,17 +41,29 @@ What else the context gives a scene:
 The canvas is plain, so a scene reads as a **document**: prose between its stages, written as Markdown.
 
 ```rust
-ctx.prose(ui, "
-    ## How much the mask covers
+use gallery::prelude::*;
 
-    Wholly unless told: `mask_opacity(0.82)` leaves the corners showing through.
+#[scene]
+fn round(ctx: &mut SceneCtx, ui: &mut Ui) {
+    ctx.prose(
+        ui,
+        "
+        ## How much the mask covers
 
-    | opacity | corners       |
-    | ------: | ------------- |
-    |     1.0 | covered       |
-    |    0.82 | faintly there |
-");
-ctx.stage(ui, round.mask_opacity(0.82), |ui| face(ui));
+        Wholly unless told: `mask_opacity(0.82)` leaves the corners showing through.
+
+        | opacity | corners       |
+        | ------: | ------------- |
+        |     1.0 | covered       |
+        |    0.82 | faintly there |
+        ",
+    );
+    let round = Stage::from(120).padding(0).mask(Mask::Circle);
+    ctx.stage(ui, round.mask_opacity(0.82), |ui| {
+        ui.painter()
+            .rect_filled(ui.max_rect(), 0.0, egui::Color32::DARK_GREEN);
+    });
+}
 ```
 
 It draws headings, paragraphs, bullet, numbered and task lists, block quotes, tables, rules and fenced code, with
@@ -135,12 +147,25 @@ stage says how wide it will be before it is drawn: `spec.outer_size(content)` is
 content and its padding, with the caption above not counted. [`flow.scene.rs`](../template/flow.scene.rs) lays five out.
 
 ```rust
-ctx.flow(
-    ui,
-    frames,
-    |frame| frame.stage.outer_size(frame.size).x,
-    |ctx, ui, frame| ctx.stage(ui, frame.stage, |ui| frame.draw(ui)),
-);
+use gallery::prelude::*;
+
+#[scene]
+fn mixed_widths(ctx: &mut SceneCtx, ui: &mut Ui) {
+    let blocks = [(360.0, 60.0), (120.0, 120.0), (240.0, 160.0)].map(|size| {
+        let size = egui::Vec2::from(size);
+        (size, Stage::Fixed(size).padding(8))
+    });
+    ctx.flow(
+        ui,
+        blocks,
+        |(size, stage)| stage.outer_size(*size).x,
+        |ctx, ui, (size, stage)| {
+            ctx.stage(ui, stage, |ui| {
+                ui.label(format!("{} wide", size.x));
+            });
+        },
+    );
+}
 ```
 
 `matrix_with` counts its columns by the default padding, whatever its cells' stages ask for.

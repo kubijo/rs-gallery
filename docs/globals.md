@@ -4,10 +4,10 @@ Define catalog-wide controls with `CatalogGlobals`. Gallery renders the controls
 the consumer decides how the value affects the preview. The generated demo has the runnable version in
 [`globals.scene.rs`](../template/globals.scene.rs).
 
-```rust
+```rust,test_harness
 use std::sync::LazyLock;
 
-use gallery::{CatalogGlobals, GlobalControls, Icon};
+use gallery::prelude::*;
 use serde::{Deserialize, Serialize};
 
 static LIGHT_ICON: LazyLock<Icon> =
@@ -15,9 +15,9 @@ static LIGHT_ICON: LazyLock<Icon> =
 static DARK_ICON: LazyLock<Icon> =
     LazyLock::new(|| Icon::from_svg(include_bytes!("assets/theme-dark.svg")));
 static ENGLISH_ICON: LazyLock<Icon> =
-    LazyLock::new(|| Icon::from_svg(include_bytes!("assets/language-english.svg")));
+    LazyLock::new(|| Icon::from_svg_colored(include_bytes!("assets/language-english.svg")).rounded());
 static FINNISH_ICON: LazyLock<Icon> =
-    LazyLock::new(|| Icon::from_svg(include_bytes!("assets/language-finnish.svg")));
+    LazyLock::new(|| Icon::from_svg_colored(include_bytes!("assets/language-finnish.svg")).rounded());
 
 #[derive(Clone, Copy, Default, PartialEq, Deserialize, Serialize)]
 pub enum Theme {
@@ -59,24 +59,24 @@ impl CatalogGlobals for Globals {
         );
     }
 
-    fn prepare(&self, ui: &mut gallery::egui::Ui) {
+    fn prepare(&self, ui: &mut Ui) {
         let style = ui.ctx().style_of(match self.theme {
-            Theme::Light => gallery::egui::Theme::Light,
-            Theme::Dark => gallery::egui::Theme::Dark,
+            Theme::Light => egui::Theme::Light,
+            Theme::Dark => egui::Theme::Dark,
         });
         ui.set_style(style);
     }
 }
 
-gallery::scenes_dylib!(Globals);
-```
+// A generated catalog leaves this out: its `lib.rs`
+// has `gallery::scenes_dylib!(globals::Globals);`.
+gallery::catalog_globals!(Globals);
 
-```rust
 #[scene]
-fn translated(ctx: &mut SceneCtx, ui: &mut Ui, globals: &crate::Globals) {
+fn translated(ctx: &mut SceneCtx, ui: &mut Ui, globals: &Globals) {
     let greeting = match globals.language {
-        crate::Language::English => "Hello",
-        crate::Language::Finnish => "Hei",
+        Language::English => "Hello",
+        Language::Finnish => "Hei",
     };
     stage!(ctx, ui, |ui| {
         ui.label(greeting);
@@ -84,12 +84,16 @@ fn translated(ctx: &mut SceneCtx, ui: &mut Ui, globals: &crate::Globals) {
 }
 ```
 
+In a generated catalog this replaces `globals.scene.rs`. The template's other scenes call `stage` of its `impl Globals`:
+keep that block, or delete those scenes.
+
+`catalog_globals!`, at the crate's root, is for a host that links its scenes into its own binary and hands
+`gallery::run` the `Linked` source, in place of `launch!` and a scenes dylib.
+
 `prepare` styles content inside stages, including stages in two-argument scenes. Gallery keeps its canvas and stage
-chrome on the host style. A host that links its scenes into its own binary and hands `gallery::run` the `Linked` source,
-in place of `launch!` and a scenes dylib, registers the type with `gallery::catalog_globals!(Globals)`. `icon_buttons`
-places SVG choices in the window bar; each option's label identifies captures and reloads and supplies its tooltip and
-accessibility name. Other controls stay in the controls panel. Apply themes with `Ui::set_style` so they remain inside
-staged content.
+chrome on the host style. `icon_buttons` places SVG choices in the window bar; each option's label identifies captures
+and reloads and supplies its tooltip and accessibility name. Other controls stay in the controls panel. Apply themes
+with `Ui::set_style` so they remain inside staged content.
 
 A scene's own switcher writes a global back with `ctx.set_global(LANGUAGE, value)`, using the key its control was
 declared with: `const LANGUAGE: GlobalKey<Language> = GlobalKey::new("Language");`. It renders on the next frame; recipe

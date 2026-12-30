@@ -119,6 +119,7 @@ fn catalog(
             name,
             module_path: "plays",
             file: file!(),
+            video: None,
             run,
         })
         .collect();

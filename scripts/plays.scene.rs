@@ -272,7 +272,8 @@ fn compares_with_a_reference_never_taken(p: &mut Play) -> PlayResult {
 
 /// Fails: its reference in `__snapshots__/` was altered on purpose (a brightened button,
 /// a shifted label, a blur, a circle and a `v2`), so the diff shows each kind of change.
-#[play(todo)]
+/// Its pictures say all there is to see, so it leaves no video.
+#[play(todo, video = "off")]
 fn differs_from_its_reference(p: &mut Play) -> PlayResult {
     add(p, "Write docs")?;
     p.expect(Canvas).to_match_screenshot("one task")
@@ -280,7 +281,8 @@ fn differs_from_its_reference(p: &mut Play) -> PlayResult {
 
 /// Passes, tolerated: its reference is the altered one above,
 /// and its budget allows more pixels than differ.
-#[play(todo)]
+/// It leaves a video all the same.
+#[play(todo, video = "always")]
 fn tolerates_what_its_budget_allows(p: &mut Play) -> PlayResult {
     add(p, "Write docs")?;
     p.expect(Canvas)

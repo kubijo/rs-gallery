@@ -152,10 +152,16 @@ impl RenderTarget {
 /// Enable `FRAMEBUFFER_SRGB` around the draw and the write encodes, cancelling the decode
 /// to within a least-significant bit, the encode and the decode rounding independently:
 ///
-/// ```ignore
-/// gl.enable(glow::FRAMEBUFFER_SRGB);
-/// // ...draw...
-/// gl.disable(glow::FRAMEBUFFER_SRGB);
+/// ```
+/// use glow::HasContext as _;
+///
+/// fn encoded(gl: &glow::Context, draw: impl FnOnce()) {
+///     // SAFETY: `gl` was made from `gl_loader`, whose context is current here.
+///     unsafe { gl.enable(glow::FRAMEBUFFER_SRGB) };
+///     draw();
+///     // SAFETY: as above.
+///     unsafe { gl.disable(glow::FRAMEBUFFER_SRGB) };
+/// }
 /// ```
 ///
 /// A scene computing in linear light wants it off, which is the default.

@@ -28,7 +28,7 @@ use crate::{
 ///
 /// In `tests/scenes.rs`, declared with `harness = false`:
 ///
-/// ```ignore
+/// ```no_run
 /// gallery::test_main!(gallery::Renderer::Wgpu);
 /// ```
 ///
@@ -315,6 +315,7 @@ mod tests {
             name,
             module_path: "plays",
             file: file!(),
+            video: None,
             run,
         };
         let plays = [play("passes", passes), play("fails", fails)];

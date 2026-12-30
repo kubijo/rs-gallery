@@ -433,6 +433,7 @@ impl SceneSource for Dial {
             name: "waits",
             module_path: "app",
             file: file!(),
+            video: None,
             run: waits,
         }]
     }

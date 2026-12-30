@@ -130,9 +130,10 @@ shell-scenes = []
 egui_kittest = { version = "0.38", features = ["snapshot"] }
 mp4 = "0.14"
 
-# Test-only, never linked: puts the femtovg demo's glow in Cargo.lock,
+# Test-only: puts the femtovg demo's glow in Cargo.lock,
 # so `femtovg_demo_pins_a_glow_version_distinct_from_eframe`
 # can assert that it isn't eframe's, which is 0.17.
+# Only `Offscreen`'s doc example is built with it.
 # Not through femtovg 0.29.1, which pulls it in the demo: its heavy tree would land
 # in the audit, with the unmaintained ttf-parser (RUSTSEC-2026-0192).
 # gallery itself pins no glow version.

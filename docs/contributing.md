@@ -16,15 +16,18 @@ What is planned is in [`TODO.md`](TODO.md).
 just dev::validate
 ```
 
-It formats, and fails if that changed a file, lints, runs clippy three ways, the Python tools' tests and the crates'
-tests under coverage, then the demo's plays through a real scenes dylib and its recordings and composables on both
-backends. Some of those plays are meant to fail and show as failures on the way; the last line says whether the run
-passed. The coverage report lands in `.tmp/coverage/`.
+It formats, and fails if that changed a file, lints, runs clippy three ways, the Python tools' tests, the doctests and
+the crates' tests under coverage, then the demo's plays through a real scenes dylib and its recordings and composables
+on both backends. Some of those plays are meant to fail and show as failures on the way; the last line says whether the
+run passed. The coverage report lands in `.tmp/coverage/`.
 
 The tests compare renders against the images in `tests/snapshots/`, drawn by the Mesa software renderer the flake pins.
 `gallery-test` is the test run on that renderer, and takes nextest's arguments. A plain `cargo nextest run` draws on the
 machine's own GPU where its drivers load, and those images then differ. `just dev::snapshots` takes the current renders
 as the references; look at them first.
+
+The Rust examples in the README, the guides and the API docs are doctests, so write each one complete, its imports
+included. A new guide goes in `src/guides.rs`.
 
 `just dev::format` formats alone, `just dev::docs` builds the API docs, `just dev::audit` checks advisories and licences
 against [`deny.toml`](../deny.toml), which excepts only zbus 5 and its crates, pinned by egui's accessibility, and

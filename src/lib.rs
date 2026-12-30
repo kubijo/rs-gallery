@@ -41,6 +41,7 @@ pub use egui;
 /// while `install_image_loaders` is not gated at all — so a host that forgets
 /// `features = ["extras-svg"]` gets a call that compiles and installs nothing.
 pub use egui_extras;
+pub use gallery_build::Video;
 pub use gallery_macros::{play, scene};
 /// Macro plumbing: `#[scene]` expands to `::gallery::inventory::submit!`.
 /// Not meant to be named.
@@ -55,6 +56,8 @@ mod diagnostic;
 mod fonts;
 mod globals;
 mod glow_capture;
+#[cfg(doctest)]
+mod guides;
 mod handle;
 mod hot;
 mod interactions;
@@ -183,8 +186,8 @@ inventory::collect!(SceneGroupMeta);
 /// Declare a scene file's group title — its place
 /// in the sidebar tree. Once per file.
 ///
-/// ```ignore
-/// scene_meta! { title: "Components / Greeting" }
+/// ```
+/// gallery::scene_meta! { title: "Components / Greeting" }
 /// ```
 #[macro_export]
 macro_rules! scene_meta {
@@ -203,13 +206,22 @@ macro_rules! scene_meta {
 
 /// [`SceneCtx::stage`], with the size spelled the short way.
 ///
-/// ```ignore
-/// stage!(ctx, ui, |ui| ui.button("Save"));            // fits its content
-/// stage!(ctx, ui, (300.0, 200.0), |ui| scroll(ui));   // a pinned viewport
-/// stage!(ctx, ui, (300, 200), |ui| scroll(ui));       // ...however the numbers are written
-/// stage!(ctx, ui, 200, |ui| avatar(ui));              // a square
-/// stage!(ctx, ui, fill, |ui| dashboard(ui));          // the whole canvas
-/// stage!(ctx, ui, scroll, |ui| sheet(ui));            // ...and scrolls once it overflows
+/// ```
+/// use gallery::prelude::*;
+///
+/// fn card(ui: &mut Ui) {
+///     ui.label("A card");
+/// }
+///
+/// #[scene]
+/// fn sizes(ctx: &mut SceneCtx, ui: &mut Ui) {
+///     stage!(ctx, ui, card);                   // fits its content
+///     stage!(ctx, ui, (300.0, 200.0), card);   // a pinned viewport
+///     stage!(ctx, ui, (300, 200), card);       // ...however the numbers are written
+///     stage!(ctx, ui, 200, card);              // a square
+///     stage!(ctx, ui, fill, card);             // the whole canvas
+///     stage!(ctx, ui, scroll, card);           // ...and scrolls once it overflows
+/// }
 /// ```
 #[macro_export]
 macro_rules! stage {
@@ -563,9 +575,11 @@ impl Settings {
     /// Fold sidebar folders on the first frame: `true` for all of them,
     /// or the top-level names to fold and leave the rest open.
     ///
-    /// ```ignore
-    /// Settings::new(Renderer::Glow).collapsed(true)
-    /// Settings::new(Renderer::Glow).collapsed(["Components", "Layout"])
+    /// ```
+    /// use gallery::{Renderer, Settings};
+    ///
+    /// let all = Settings::new(Renderer::Glow).collapsed(true);
+    /// let two = Settings::new(Renderer::Glow).collapsed(["Components", "Layout"]);
     /// ```
     #[must_use]
     pub fn collapsed(mut self, which: impl Into<Collapsed>) -> Self {
@@ -3020,6 +3034,21 @@ mod tests {
                 .exists(),
             "Nix vendors recursively parse every Cargo.toml in a Git dependency"
         );
+    }
+
+    #[test]
+    fn every_guides_examples_are_doctests() {
+        let listed = include_str!("guides.rs");
+        let docs = camino::Utf8Path::new(env!("CARGO_MANIFEST_DIR")).join("docs");
+        let mut missing: Vec<_> = docs
+            .read_dir_utf8()
+            .expect("the guides")
+            .map(|entry| entry.expect("a guide").file_name().to_owned())
+            .filter(|name| name.ends_with(".md"))
+            .filter(|name| !listed.contains(&format!(r#""../docs/{name}""#)))
+            .collect();
+        missing.sort();
+        assert!(missing.is_empty(), "src/guides.rs lacks {missing:?}");
     }
 
     #[test]

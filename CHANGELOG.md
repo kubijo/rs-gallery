@@ -14,6 +14,9 @@ Upgrading from 0.17: [docs/MIGRATING.md](docs/MIGRATING.md#from-017).
 - **Breaking: a play can rest after each gesture**, by `Pace`'s new `rest_frames`, so a recording with `hold = 0` keeps
   animations going between them ([recording](docs/recording.md#a-plays-recording)). A `Pace` written out in full needs
   the field, and `Pace::showcase()` rests half a second ([migrating](docs/MIGRATING.md#the-pace-of-plays)).
+- **Breaking: a play can set whether its test keeps a video**, overriding `[tests] video`:
+  `#[play(light, video = "off")]` ([videos](docs/testing.md#videos)). A `PlayEntry` written out by hand needs the new
+  field ([migrating](docs/MIGRATING.md#plays-registered-by-hand)).
 - **Breaking: `gallery::launch!` runs the window as a child process.** A host's own code around the macro runs in both,
   and a debugger needs the new `--one-process` ([migrating](docs/MIGRATING.md#the-windows-own-process)).
 - **A scene that crashes the window** no longer ends the run: the window opens again with that scene held back and a

@@ -13,12 +13,23 @@ A handle is a cheap `Clone` that needs no `ctx` to write, so a fully controlled 
 writing its change event back. The scene plays the parent that owns the state, and the panel follows:
 
 ```rust
-let power = ctx.toggle("power", false);
-stage!(ctx, ui, Stage::Fit, |ui| {
-    Switch::new(power.get())
-        .on_change({ let power = power.clone(); move |on| { power.set(on); } })
-        .show(ui);
-});
+use gallery::prelude::*;
+
+fn switch(ui: &mut Ui, mut on: bool, on_change: Box<dyn Fn(bool)>) {
+    if ui.checkbox(&mut on, "Power").changed() {
+        on_change(on);
+    }
+}
+
+#[scene]
+fn controlled(ctx: &mut SceneCtx, ui: &mut Ui) {
+    let power = ctx.toggle("power", false);
+    let changed = power.clone();
+    let on_change = Box::new(move |on| {
+        changed.set(on);
+    });
+    stage!(ctx, ui, |ui| switch(ui, power.get(), on_change));
+}
 ```
 
 A write lands in the knob store when the scene returns. A handle kept past its frame refuses writes.
