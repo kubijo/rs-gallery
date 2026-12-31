@@ -53,6 +53,8 @@ tasks.test {
     // As gallery's own JVM is. One with a display
     // reads the clipboard of whoever runs the tests.
     systemProperty("java.awt.headless", "true")
+    // Skiko loads a native library, of which Java 24 and later warn.
+    jvmArgs("--enable-native-access=ALL-UNNAMED")
     // Under `--quiet` a failure is otherwise
     // only a link to an HTML report.
     testLogging.quiet {
