@@ -444,6 +444,26 @@ const STAGE_LEADING_TIGHTEN: f32 = 2.0;
 const STAGE_CAPTION_SPACING: f32 = -2.0;
 const STAGE_TRAILING_SPACE: f32 = 6.0;
 
+/// Where [`hide_captions`] leaves word, as a bare `bool`:
+/// stages are drawn by the scenes' own copy of this crate,
+/// in which a type of this one's would be another.
+const HIDE_CAPTIONS_ID: &str = "gallery-hide-captions";
+
+/// The AccessKit author id of a stage's fold button without
+/// its caption, by which an accessibility reference leaves it out.
+pub(crate) const HIDDEN_TOGGLE: &str = "gallery-hidden-toggle";
+
+/// Have stages drawn in `ctx` from here on without the caption above them,
+/// so that a change to gallery's own row fails no reference of a component.
+pub(crate) fn hide_captions(ctx: &egui::Context) {
+    ctx.data_mut(|data| data.insert_temp(egui::Id::unique(HIDE_CAPTIONS_ID), true));
+}
+
+fn captions_hidden(ui: &egui::Ui) -> bool {
+    ui.data(|data| data.get_temp(egui::Id::unique(HIDE_CAPTIONS_ID)))
+        .unwrap_or(false)
+}
+
 /// What a [`render_pass`](SceneCtx::render_pass) scene shows where it cannot draw.
 const PASS_NEEDS_WGPU: &str = "render_pass() needs the wgpu renderer";
 
@@ -576,7 +596,7 @@ impl<'a> SceneCtx<'a> {
         // and a parent laying out in a row would otherwise set them beside each other.
         ui.vertical(|ui| {
             ui.set_style(stage_style);
-            if stack_spacing && follows_content {
+            if stack_spacing && follows_content && !captions_hidden(ui) {
                 // Pull the badge into the preceding label's ordinary item gap.
                 ui.add_space(-STAGE_LEADING_TIGHTEN);
             }
@@ -706,28 +726,42 @@ impl<'a> SceneCtx<'a> {
             mask_opacity,
         } = spec;
         let mut open = ui.data(|d| d.get_temp::<bool>(id)).unwrap_or(true);
+        let (direction, action) = if open {
+            (crate::Caret::Down, "Collapse stage")
+        } else {
+            (crate::Caret::Right, "Expand stage")
+        };
+        let described = |toggle: egui::Response| {
+            toggle.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, action));
+            toggle.on_hover_text(action)
+        };
 
         // The badge sits above the stage but reports a size `Fit` only knows
         // once drawn, so keep the position and paint the text in afterwards.
-        let badge_at = ui
-            .horizontal(|ui| {
+        let badge_at = if captions_hidden(ui) {
+            // Tab still stops at the toggle, so a play that goes on from there
+            // does the same in a test as in a window. It takes no clicks:
+            // egui would hand it those near the stage's corner.
+            let nowhere = egui::Rect::from_min_size(ui.cursor().min, egui::Vec2::ZERO);
+            let sense = egui::Sense::focusable_noninteractive();
+            let toggle = described(ui.interact(nowhere, id.with("toggle"), sense));
+            ui.ctx()
+                .accesskit_node_builder(toggle.id, |node| node.set_author_id(HIDDEN_TOGGLE));
+            None
+        } else {
+            let row = ui.horizontal(|ui| {
                 // The 12-point hit target has blank space around the painted caret.
                 ui.spacing_mut().item_spacing.x = STAGE_CAPTION_SPACING;
-                let (direction, action) = if open {
-                    (crate::Caret::Down, "Collapse stage")
-                } else {
-                    (crate::Caret::Right, "Expand stage")
-                };
                 let toggle = crate::caret(ui, direction);
                 let center_y = toggle.rect.center().y;
-                toggle.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, action));
-                if toggle.on_hover_text(action).clicked() {
+                if described(toggle).clicked() {
                     open = !open;
                     ui.data_mut(|d| d.insert_temp(id, open));
                 }
                 egui::pos2(ui.cursor().min.x, center_y)
-            })
-            .inner;
+            });
+            Some(row.inner)
+        };
 
         // `fill` is passed in rather than read off `ui`: inside a scroll area the available width
         // shrinks the moment the bar appears, and a stage that resized to it would take the bar
@@ -824,13 +858,15 @@ impl<'a> SceneCtx<'a> {
                 Self::cover_outside_circle(ui, backdrop_rect, content, mask_opacity);
             }
         }
-        ui.painter().text(
-            badge_at,
-            egui::Align2::LEFT_CENTER,
-            format!("{:.0}×{:.0}", content.width(), content.height()),
-            egui::FontId::proportional(10.0),
-            ui.visuals().weak_text_color(),
-        );
+        if let Some(badge_at) = badge_at {
+            ui.painter().text(
+                badge_at,
+                egui::Align2::LEFT_CENTER,
+                format!("{:.0}×{:.0}", content.width(), content.height()),
+                egui::FontId::proportional(10.0),
+                ui.visuals().weak_text_color(),
+            );
+        }
     }
 
     /// Paint over what of `stage` lies outside the circle inscribed

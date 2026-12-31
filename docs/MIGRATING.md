@@ -55,13 +55,16 @@ A play can fail where it passed:
 - `By::new().role(Role::Label)` no longer finds a link, which is a `Role::Link`;
 - a widget drawn with `add_visible(false, …)` is gone from the tree, so `to_exist` fails and `to_be_absent` holds;
 - a widget `labelled_by` a label so hidden can't be found, not even by role, and fails every look-up by name in its
-  scene and any snapshot of the scene's whole tree: name the widget with `accessible_name` instead.
+  scene and any snapshot of the scene's whole tree: name the widget with `accessible_name` instead;
+- a click on "Collapse stage" fails in a test as out of sight, as tests draw stages [without their caption](testing.md).
 
 References need taking again:
 
-- images, as egui's rows are taller, its dark theme's buttons darker, and its inline code and tables look different;
+- images, as egui's rows are taller, its dark theme's buttons darker, and its inline code and tables look different, and
+  as a catalog's tests now draw stages [without their caption](testing.md);
 - accessibility trees, where popups, menus and tooltips have roles of their own and sit under what opened them, hover
-  texts are descriptions, and a resizable panel has its edge, a `Splitter` named "Resize panel".
+  texts are descriptions, and a resizable panel has its edge, a `Splitter` named "Resize panel". A stage's "Collapse
+  stage" button is no longer in them.
 
 Some of what egui and eframe did unasked is behind features now. Gallery turns them on; an app built without it names
 them itself:

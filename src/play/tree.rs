@@ -8,6 +8,7 @@ use kittest::{AccessKitNode, Queryable as _};
 use serde::{Deserialize, Serialize};
 
 use super::{By, TreeNode, snapshot::Unmatched};
+use crate::context::HIDDEN_TOGGLE;
 
 /// A flag is omitted when false, which is the state of nearly every widget.
 #[derive(Serialize, Deserialize)]
@@ -99,7 +100,7 @@ fn written(widgets: &[Widget]) -> String {
 /// egui makes such a node for every `Ui`. The eight it makes to resize
 /// a window by are left out too, whatever egui calls them.
 fn widgets(node: &AccessKitNode<'_>) -> Vec<Widget> {
-    if node.is_hidden() {
+    if node.is_hidden() || node.author_id() == Some(HIDDEN_TOGGLE) {
         return Vec::new();
     }
     let widget = widget(node);

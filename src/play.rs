@@ -531,11 +531,15 @@ pub(crate) fn tree_labels_within(
     let inside = |node: &AccessKitNode<'_>| {
         within.is_none_or(|within| points(node.bounding_box(), pixels_per_point).intersects(within))
     };
+    // As a stage's fold button is in a catalog's tests.
+    let no_size = |node: &AccessKitNode<'_>| {
+        let bounds = node.bounding_box();
+        bounds.is_some_and(|bounds| bounds.width() <= 0.0 || bounds.height() <= 0.0)
+    };
     let mut labels: Vec<String> = root
-        .query_all(
-            kittest::By::new()
-                .predicate(move |node| label(node).is_some_and(|l| !l.is_empty()) && inside(node)),
-        )
+        .query_all(kittest::By::new().predicate(move |node| {
+            label(node).is_some_and(|l| !l.is_empty()) && inside(node) && !no_size(node)
+        }))
         .filter_map(|found| label(&found.node))
         .collect();
     let mut seen = std::collections::HashSet::new();

@@ -21,7 +21,9 @@ A panic in a paint callback of the scene's (`egui_wgpu::Callback`, `egui_glow::C
 is raised while the frame is rendered, not drawn, and the dylib's `std` and the host's can't catch each other's panics.
 It ends the process, a capture's or the window's too, after its message and a line naming the scene.
 
-A play's [snapshots](snapshots.md) are compared here, and nowhere else.
+A play's [snapshots](snapshots.md) are compared here, and nowhere else. Stages are drawn without their caption, the row
+above each with its size and the button that folds it, so that no reference depends on how gallery draws that. Tab still
+stops at the button, but no play can click it, and a reference of the accessibility tree leaves it out.
 
 ## The report
 
