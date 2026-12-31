@@ -4,10 +4,12 @@
 //! The scenes come from the same dylib the window loads,
 //! built the same way, so a test crosses the boundary the window does.
 
-use std::{cell::RefCell, mem::ManuallyDrop, process::ExitCode, sync::Arc};
+mod threads;
+
+use std::{cell::RefCell, mem::ManuallyDrop, panic::resume_unwind, process::ExitCode, sync::Arc};
 
 use camino::Utf8Path;
-use libtest_mimic::{Arguments, Failed, Trial};
+use libtest_mimic::{Arguments, Conclusion, Failed, Trial};
 
 use crate::{
     GlobalEntry, Manifest, PlayEntry, Renderer, SceneSource as _,
@@ -22,6 +24,7 @@ use crate::{
     tree::scene_key,
     verdicts::{self, Results, Tested},
 };
+use threads::Threads;
 
 /// A catalog's test binary:
 ///  - `smoke::<scene>` for every scene
@@ -122,15 +125,7 @@ pub fn __test_main(
         prose_scale,
     });
 
-    let trials = tests
-        .into_iter()
-        .map(|test| {
-            let catalog = Arc::clone(&catalog);
-            let kind = test.kind();
-            Trial::test(test.name.clone(), move || catalog.run(&test)).with_kind(kind)
-        })
-        .collect();
-    let conclusion = libtest_mimic::run(&args, trials);
+    let conclusion = run(&args, tests, &catalog);
     let page = catalog.results.close();
     // Under nextest every test is a process, and would say so.
     if let Some(page) = page
@@ -140,6 +135,26 @@ pub fn __test_main(
         anstream::eprintln!("report: {}", crate::style::path_on_stderr(&page));
     }
     conclusion.exit_code()
+}
+
+fn run(args: &Arguments, tests: Vec<Test>, catalog: &Arc<Catalog>) -> Conclusion {
+    let threads = Arc::new(Threads::default());
+    let trials = tests
+        .into_iter()
+        .map(|test| {
+            let (catalog, threads) = (Arc::clone(catalog), Arc::clone(&threads));
+            let (name, kind) = (test.name.clone(), test.kind());
+            let run = move || {
+                threads
+                    .run(move || catalog.run(&test))
+                    .unwrap_or_else(|panic| resume_unwind(panic))
+            };
+            Trial::test(name, run).with_kind(kind)
+        })
+        .collect();
+    let conclusion = libtest_mimic::run(args, trials);
+    threads.join();
+    conclusion
 }
 
 /// The references a play that passed has taken, for the terminal:
@@ -216,7 +231,7 @@ thread_local! {
     ///
     /// Never dropped: dropping it while the thread's locals are torn down reaches for others
     /// already gone, and the test binary aborts with "thread local panicked on drop".
-    /// The worker threads last until the process ends, which reclaims it.
+    /// The process ends soon after the thread, and reclaims it.
     static SESSION: RefCell<Option<ManuallyDrop<Session>>> = const { RefCell::new(None) };
 }
 
@@ -296,7 +311,14 @@ fn shot(scene: String, play: Option<&str>) -> Shot {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::Mutex;
+    use std::{
+        sync::{
+            Mutex,
+            atomic::{AtomicBool, Ordering},
+        },
+        thread,
+        time::Duration,
+    };
 
     use gallery_build::Video;
 
@@ -497,6 +519,41 @@ mod tests {
                 { "role": "Label", "value": "Hello" },
             ])
         );
+    }
+
+    #[test]
+    fn a_run_ends_only_once_its_threads_have_cleaned_up() {
+        static CLEANED_UP: AtomicBool = AtomicBool::new(false);
+        struct Slow;
+        impl Drop for Slow {
+            fn drop(&mut self) {
+                thread::sleep(Duration::from_millis(300));
+                CLEANED_UP.store(true, Ordering::SeqCst);
+            }
+        }
+        thread_local! {
+            static KEPT: Slow = const { Slow };
+        }
+        fn keeps(_: &mut SceneCtx<'_>, ui: &mut egui::Ui) {
+            KEPT.with(|_| ui.label("Hello"));
+        }
+        for threads in [2, 1] {
+            CLEANED_UP.store(false, Ordering::SeqCst);
+            let dir = tempfile::tempdir().expect("a directory");
+            let dir = Utf8Path::from_path(dir.path()).expect("UTF-8");
+            let (catalog, _) = catalog_of(dir, keeps, |p| p.expect("Hello").to_exist());
+            let tests = tests_of(&catalog.manifest, &[]);
+            let args = Arguments {
+                test_threads: Some(threads),
+                quiet: true,
+                ..Arguments::default()
+            };
+            assert!(!run(&args, tests, &Arc::new(catalog)).has_failed());
+            assert!(
+                CLEANED_UP.load(Ordering::SeqCst),
+                "with {threads} at a time, the run ended first"
+            );
+        }
     }
 
     #[test]

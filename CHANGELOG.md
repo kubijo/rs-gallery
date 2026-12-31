@@ -31,6 +31,8 @@ Upgrading from 0.17: [docs/MIGRATING.md](docs/MIGRATING.md#from-017).
   ([soft checks](docs/plays.md#soft-checks)).
 - **A test that takes a reference** names it in the terminal under `cargo test`, also when its play passes. nextest
   hides what a passing test says.
+- **A catalog's test run waits for its threads before it exits.** It could crash after its last test, where a scene kept
+  something of OpenGL's in a thread local: the driver was unloaded while that was being dropped.
 - **Compose Multiplatform composables on a stage**: `ctx.compose_stage` draws one from a Gradle module of the catalog's,
   named with its JDK and Gradle in `[kotlin]`; on the GPU under glow and under wgpu on Vulkan, else on the CPU. It takes
   the pointer and the keyboard, plays and AccessKit snapshots see what is in it, and `--hot` reloads it. Behind the
