@@ -2756,13 +2756,21 @@ fn asks_for_a_driver(why: &eframe::Error) -> Option<diagnostic::Diagnostic> {
     else {
         return None;
     };
-    let told = diagnostic::Diagnostic::new("wgpu found nothing to draw the window with")
-        .hint("check that there is a graphics driver that it can find")
-        .hint(
-            "in a dev shell of Nix's outside NixOS, name the machine's: \
-             https://github.com/kubijo/rs-gallery/blob/main/docs/window.md#graphics-drivers-under-nix",
-        );
+    let told = diagnostic::Diagnostic::new("wgpu found nothing to draw the window with");
+    let told = look_for_a_driver(told)
+        .hint("if there is one, check that it can show a window on this display");
     Some(told)
+}
+
+/// `failure`, of wgpu finding nothing to draw with, and what to do about it.
+fn look_for_a_driver(failure: diagnostic::Diagnostic) -> diagnostic::Diagnostic {
+    failure
+        .hint("check that there is a graphics driver that it can find")
+        .hint(concat!(
+            "in a dev shell of Nix's outside NixOS, name the machine's, ",
+            r#"as under "Graphics drivers under Nix" in "#,
+            "https://github.com/kubijo/rs-gallery/blob/main/docs/window.md",
+        ))
 }
 
 /// Wait for `thread` to end, for `grace` at most.
@@ -3081,9 +3089,13 @@ mod tests {
             let told = told.plain();
             assert!(told.contains("a graphics driver"), "{told}");
             assert!(
-                told.contains("window.md#graphics-drivers-under-nix"),
+                told.contains(r#""Graphics drivers under Nix" in https://"#),
                 "{told}"
             );
+            assert!(told.contains("on this display"), "{told}");
+            // Beside the panel's frame and what is set in beneath "help:".
+            let fits = |word: &str| word.len() + 12 <= 80;
+            assert!(told.split_whitespace().all(fits), "{told}");
         }
         let other = eframe::Error::Wgpu(WgpuError::NoSurfaceFormatsAvailable);
         assert!(asks_for_a_driver(&other).is_none(), "there is a driver");

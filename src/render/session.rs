@@ -147,7 +147,16 @@ fn make_wgpu_state(
     std::panic::catch_unwind(AssertUnwindSafe(|| {
         egui_kittest::wgpu::create_render_state(setup, wgpu_render_options())
     }))
-    .map_err(|panic| Diagnostic::new(format!("{action}: {}", panic_message(&panic))))
+    .map_err(|panic| {
+        let why = panic_message(&panic);
+        let failure = Diagnostic::new(format!("{action}: {why}"));
+        // As `default_wgpu_setup` says it: the error itself is lost in the panic.
+        if why.contains("No adapter found") {
+            crate::look_for_a_driver(failure)
+        } else {
+            failure
+        }
+    })
 }
 
 pub(crate) fn panic_message(panic: &Box<dyn std::any::Any + Send>) -> String {
@@ -202,5 +211,35 @@ impl Session {
         Err(Diagnostic::new(format!(
             "a {width:.0}×{height:.0} capture target exceeds this renderer's {limit}×{limit} limit"
         )))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use eframe::egui_wgpu::{WgpuSetup, WgpuSetupCreateNew, wgpu::Backends};
+
+    use super::*;
+
+    #[test]
+    fn a_headless_run_with_nothing_to_draw_with_asks_for_a_driver() {
+        let told = |change: fn(&mut WgpuSetupCreateNew)| {
+            let mut setup = egui_kittest::wgpu::default_wgpu_setup();
+            let WgpuSetup::CreateNew(new) = &mut setup else {
+                panic!("it opens a device of its own")
+            };
+            change(new);
+            let failure = make_wgpu_state(setup, "open it").err().expect("it fails");
+            failure.plain()
+        };
+        let nothing = told(|new| new.instance_descriptor.backends = Backends::empty());
+        assert!(nothing.contains("open it"), "{nothing}");
+        assert!(nothing.contains("a graphics driver"), "{nothing}");
+        let other = told(|new| {
+            new.native_adapter_selector = Some(Arc::new(|_, _| Err("none is wanted".to_owned())));
+        });
+        assert!(other.contains("none is wanted"), "{other}");
+        assert!(!other.contains("a graphics driver"), "{other}");
     }
 }

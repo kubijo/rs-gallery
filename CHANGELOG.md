@@ -5,6 +5,11 @@ so a minor release may carry a breaking change.
 
 ## [Unreleased]
 
+- **A test or a capture that wgpu finds nothing to draw with** ends with the hint a window has, to look for the graphics
+  driver. It said only "No adapter found".
+- **The hint to look for the graphics driver** fits a terminal of 80 columns, where its link broke the frame around it.
+  For a window, it also says to check that a driver which is there can show one.
+
 ## [0.18.0] - 2026-12-31
 
 Upgrading from 0.17: [docs/MIGRATING.md](docs/MIGRATING.md#from-017).
