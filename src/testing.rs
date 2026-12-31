@@ -244,6 +244,10 @@ impl Catalog {
         shot: &Shot,
         open: impl FnOnce(Renderer) -> Result<Session, Diagnostic>,
     ) -> Checked {
+        let setup = |ctx: &egui::Context| {
+            (self.setup)(ctx);
+            crate::context::hide_captions(ctx);
+        };
         SESSION.with_borrow_mut(|session| {
             let session = match session {
                 Some(session) => session,
@@ -257,7 +261,7 @@ impl Catalog {
                 self.globals,
                 &self.plays,
                 session,
-                &self.setup,
+                &setup,
                 shot,
                 &self.testing,
             )
@@ -375,6 +379,42 @@ mod tests {
         (catalog, tests, warned)
     }
 
+    /// [`catalog`], with `render` for its scene and `run` for its play "passes".
+    fn catalog_of(
+        dir: &Utf8Path,
+        render: fn(&mut SceneCtx<'_>, &mut egui::Ui),
+        run: fn(&mut Play<'_>) -> PlayResult,
+    ) -> (Catalog, Vec<Test>) {
+        let (mut catalog, tests, _) = catalog(dir);
+        let scene = catalog.manifest.scenes[0];
+        catalog.manifest = Arc::new(Manifest {
+            scenes: vec![SceneEntry { render, ..scene }],
+            groups: Vec::new(),
+        });
+        catalog.plays = Arc::new([PlayEntry {
+            run,
+            ..catalog.plays[0]
+        }]);
+        (catalog, tests)
+    }
+
+    /// What `run` on a scene drawn by `render` comes to in a test.
+    fn played(
+        dir: &Utf8Path,
+        render: fn(&mut SceneCtx<'_>, &mut egui::Ui),
+        run: fn(&mut Play<'_>) -> PlayResult,
+    ) -> Result<(), String> {
+        let (catalog, tests) = catalog_of(dir, render, run);
+        let shot = shot(tests[1].scene.clone(), Some("passes"));
+        catalog.shoot(&shot, Session::open).outcome(false)
+    }
+
+    fn staged(ctx: &mut SceneCtx<'_>, ui: &mut egui::Ui) {
+        ctx.stage(ui, crate::Stage::Fit, |ui| {
+            ui.label("Hello");
+        });
+    }
+
     #[test]
     fn a_test_passes_or_fails_as_its_scene_and_play_do() {
         let dir = tempfile::tempdir().expect("a directory");
@@ -396,6 +436,67 @@ mod tests {
         assert_eq!(*warned.lock().expect("no panic"), Vec::<String>::new());
         let page = std::fs::read_to_string(page).expect("read");
         assert!(page.contains("<title>1 failed"), "{page}");
+    }
+
+    #[test]
+    fn a_stage_has_no_caption_in_a_test_but_is_the_tab_stop_it_is_in_a_window() {
+        fn looks(p: &mut Play<'_>) -> PlayResult {
+            p.expect_value(|p| p.get("Collapse stage").rect.height(), 0.0)?;
+            // The scene's margin of 16 and the stage's padding of 16.
+            p.expect_value(|p| p.get("Hello").rect.top(), 32.0)?;
+            p.press("Tab")?;
+            p.expect("Collapse stage").to_be_focused()
+        }
+        let dir = tempfile::tempdir().expect("a directory");
+        let dir = Utf8Path::from_path(dir.path()).expect("UTF-8");
+        played(dir, staged, looks).expect("it looks as said");
+    }
+
+    #[test]
+    fn a_failure_lists_no_button_that_is_not_drawn_as_on_screen() {
+        fn looks(p: &mut Play<'_>) -> PlayResult {
+            p.expect("Goodbye").within(0).to_exist()
+        }
+        let dir = tempfile::tempdir().expect("a directory");
+        let dir = Utf8Path::from_path(dir.path()).expect("UTF-8");
+        let failure = played(dir, staged, looks).expect_err("there is no such label");
+        assert!(failure.contains("Hello"), "{failure}");
+        assert!(!failure.contains("Collapse stage"), "{failure}");
+    }
+
+    #[test]
+    fn an_accessibility_reference_leaves_out_gallerys_button_and_nothing_of_the_scenes() {
+        fn sizeless(ctx: &mut SceneCtx<'_>, ui: &mut egui::Ui) {
+            let nowhere = egui::Rect::from_min_size(ui.cursor().min, egui::Vec2::ZERO);
+            let sense = egui::Sense::focusable_noninteractive();
+            ui.interact(nowhere, ui.scope_id().with("skip"), sense)
+                .widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Skip"));
+            staged(ctx, ui);
+        }
+        fn looks(p: &mut Play<'_>) -> PlayResult {
+            p.expect(crate::Canvas).to_match_accesskit_snapshot("tree")
+        }
+        let dir = tempfile::tempdir().expect("a directory");
+        let dir = Utf8Path::from_path(dir.path()).expect("UTF-8");
+        let (mut catalog, tests) = catalog_of(dir, sizeless, looks);
+        catalog.testing.snapshots = Snapshots {
+            update: Update::All,
+            dir: Some(dir.join("refs")),
+            ..Snapshots::default()
+        };
+        let shot = shot(tests[1].scene.clone(), Some("passes"));
+        let checked = catalog.shoot(&shot, Session::open);
+        checked.outcome(false).expect("the reference is taken");
+        let taken = dir.join("refs/passes/tree.accesskit.json");
+        let taken = std::fs::read_to_string(taken).expect("the reference");
+        let taken: serde_json::Value = serde_json::from_str(&taken).expect("JSON");
+        assert_eq!(
+            taken,
+            serde_json::json!([
+                { "role": "Button", "label": "Skip" },
+                { "role": "Label", "value": "Hello" },
+            ])
+        );
     }
 
     #[test]
