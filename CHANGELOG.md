@@ -5,6 +5,8 @@ so a minor release may carry a breaking change.
 
 ## [Unreleased]
 
+## [0.18.0] - 2026-12-31
+
 Upgrading from 0.17: [docs/MIGRATING.md](docs/MIGRATING.md#from-017).
 
 - **Breaking: egui 0.38.** Scenes move with it, and so does a host that declares egui itself. Some plays need a change
